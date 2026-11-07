@@ -35,11 +35,11 @@ the next game. No title is verified at 60 FPS by this initial campaign entry.
 | Hyrule Warriors: Age of Imprisonment | Measured stationary gameplay at 2x; graphics gate blocked by native shader rejection | Backlog: reproduce rejected fragment shader at instruction 0xf0, validate full shader and scene, then independent baseline boots |
 | Other Hyrule Warriors title | Input blocked: no second Hyrule Warriors package found in ~/Switch2 | Identify intended title and locate legal installed game data; continue with available titles |
 | Mario Tennis Fever | Queued; existing packaged-title smoke route available | Validate match route on current build, baseline match and menu smoke |
-| Pokémon Pokopia | Ersteinrichtung/intro reached; no gameplay measurement | Resume pokopia-intro-language-set-20261107; reach gameplay and inspect sky/geometry |
+| Pokémon Pokopia | First cave gameplay measured; broader validation pending | Verify saved-state reload, then measure outside/heavy scenes and investigate startup service assertion |
 | Star Fox | Queued; legacy route available | Reproduce crash separately from timing; preserve bundle and move on if blocked |
 | Super Mario Bros. Wonder | Queued; overworld filesystem seeds available | Establish level and overworld routes; distinguish guest frame cap from slow emulation |
 | Yoshi and the Mysterious Book | Queued; local package and historical stage seeds available | Verify package/demo identity before reusing saves; validate level one and level two rendering |
-| Donkey Kong Bananza | Queued; legacy route available | Validate save/route and select heavy area; distinguish native cap and host limits |
+| Donkey Kong Bananza | Ingot Isle gameplay measured; pacing experiment in progress | Compare stable-swap diagnostic with default, then independent repeated runs and speed/graphics gates |
 | Kirby Air Riders | Queued; legacy race route available | Recheck reported race-load crash, capture evidence if blocked |
 | Kirby and the Forgotten Land | Identification pending: KirbySwitch2.nup exists but filename is insufficient | Verify title identity and save compatibility before route recording |
 
@@ -152,3 +152,88 @@ Filesystem seed pokopia-intro-language-set-20261107 saved successfully, ID
 8f0bacec6934872de4c69532724938d861ae6b99fce850fe63f2fb36df188b65.
 The seed records language/setup progress; it is not a RAM save-state and
 must be checked on reboot. Next: advance intro and save gameplay entry.
+
+## 2026-11-07: Pokopia first-cave diagnostic
+
+Run 20261107-164226-b69a3144, source/binary unchanged, 1x handheld. The prior
+intro-language seed returns to language selection; it did NOT prove persistent
+setup progress. Advanced setup and verified movement in the first cave.
+Checkpoint pokopia-cave-walking-v1 passed (RMSE 0.01812). Single 60 s stationary
+window before profiling: 3,599 system-frame work samples, mean 16.666 ms, p95
+18.532 ms, p99 19.803 ms, maximum 25.667 ms, none over 33.33 ms. These work
+statistics are not physical display intervals. Native 600-present log windows
+advance in roughly 10 s, consistent with 60/s. This light wall-facing scene is
+not representative of the outside world and does not establish full-game success.
+
+Later diagnostic host sampling: about 3.04 CPU core equivalents, RSS 11.23 GB,
+device-wide GPU busy 29–31%, VRAM 3.35 GB. Sampling was under CPU profiling;
+it does not establish unprofiled utilization or exclusive per-process GPU cost.
+Perf recorded data but default report/script generation timed out. A bounded
+flat report recovered successfully with no lost samples reported; largest
+individual self-sample entries include GPU split back loop (2.55%), sched_yield
+(2.05%), split Drain (1.68%), WaitForWriters (1.31%). These are diagnostic CPU
+cost leads, not a critical-path proof. Raw artifact: perf-flat-recovered.txt in run.
+
+Errors retained: startup IUserShimScopedObject command 1 assertion, and unmapped
+48-byte read near teardown. Neither is silently treated as a graphics pass.
+No optimization promoted. Raw results: pokopia-cave-20261107.json.
+Input route pokopia-first-cave-exploration-v1 is recorded, not replay-validated.
+Seed pokopia-first-cave-tested-20261107 saved after clean stop; only SYDAT.BIN
+was visible before stopping, so persistent gameplay progress still needs reboot
+verification. A filesystem seed does not resume RAM at the measured scene.
+
+## 2026-11-07: Bananza Ingot Isle baseline diagnostic
+
+Historical dk-maintainer save copied into stopped isolated run only, original preserved.
+Immutable seed bananza-maintainer-import-20261107:
+56e57703f9e5b9669e5622032646f8151c0decdb9fde6eb8cbe1d17617a4c1cd.
+Bananza version 3.2.0, DLC 1.0.0, 1x handheld; RX 9070 XT / RADV 26.99.99.
+Run 20261107-165157-c3f26d25 uses EDEN_NX2_HITCH_TRACE=1.
+Continued File 1, Ingot Isle, moved forward 300 ms; tunnel scene, fur, rock
+surfaces, lighting and HUD visible. Checkpoint bananza-ingot-tunnel-v1 passes
+(RMSE 0.00891). Route bananza-maintainer-tunnel-entry-v1 recorded with final checkpoint.
+
+Single 60 s diagnostic window: 2,931 complete native service intervals; mean
+20.465 ms, p50 16.705 ms, p95 33.402 ms, p99 33.537 ms, maximum 39.370 ms.
+Native service cadence estimate 48.86/s; no physical display FPS claim.
+Mean phase costs: external 1.197 ms, fence 3.167 ms, composite 0.003 ms, pace
+16.095 ms. Phase statistics exclude zero entries and are not a GPU execution
+profile. Raw result: bananza-tunnel-baseline-20261107.json.
+
+Log shows frequent 1/2 swap-interval transitions. Existing EDEN_NX2_SWAP_STABLE
+option is the next isolated hypothesis: require 120 unchanged presents before
+honouring interval >1. This preserves sustained low-rate requests while testing
+whether transient requests produce avoidable pacing. Must validate game speed,
+visuals, independent repeated A/B and no-trace runs before any default change.
+Startup IUserShimScopedObject assertion is present here too; no shader rejection
+was seen in the inspected initial gameplay log. Full gate remains pending.
+
+### Bananza first candidate (not promoted)
+
+Run 20261107-165701-dc3bbdf2 replays the same recorded entry route against the
+same immutable seed and binary; only EDEN_NX2_SWAP_STABLE=120 differs. Hitch
+trace remains enabled in both. Single 60 s stationary gameplay window: 3,594
+complete native intervals; mean 16.692 ms, p50 16.659 ms, p95 18.235 ms, p99
+20.309 ms, maximum 30.254 ms; no interval over 33.33 ms. Native cadence estimate
+59.91/s. Mean phase times (nonzero): external 2.489 ms, fence 3.168 ms, composite
+0.003 ms, pacing 11.790 ms, service 14.201 ms. The large observed change is
+consistent with transient two-vblank pacing being responsible for lost throughput.
+It is not a proven production gain or full-game 60 FPS result.
+
+Automatic final checkpoint failed at RMSE 0.0376142 > 0.02 and route aborted.
+The reference ROI includes animated illuminated rock behind the objective text.
+Full screenshot still shows the expected tunnel, DK, fur, lighting, HUD and punch
+tutorial, but a single visual inspection does not replace the failed route guard
+or independent correctness tests. Raw results: bananza-swapstable-candidate-20261107.json.
+
+Next: select a tighter/stable scene guard based on inspected reference images,
+validate replay on both arms, collect >=3 alternating independent runs per arm
+and a repeat batch. Validate movement/animation/cutscene duration against wall
+time, audio sync, sustained native 30 requests and both handheld/docked scenes.
+Then repeat without Hitch trace. Check default-profile regression and Tennis menu
+before any production setting/code change. Existing global default remains unchanged.
+
+| Variant | Runs | Native cadence estimate | Gate | Verdict |
+| --- | ---: | ---: | --- | --- |
+| default swap handling, Hitch trace | 1 | 48.86/s | startup unimplemented service assertion; independent correctness pending | diagnostic baseline |
+| swap-stable 120, Hitch trace | 1 | 59.91/s | final automated image mismatch | rejected for promotion; repeat candidate |

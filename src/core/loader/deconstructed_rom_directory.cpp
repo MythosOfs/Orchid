@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <string_view>
 #include "common/logging.h"
 #include "common/random.h"
@@ -211,35 +212,6 @@ FileSys::VirtualDir FindLooseBaseDirectory(const FileSys::VirtualDir& exefs_dir)
     return storage != nullptr ? storage->GetSubdirectory("base") : nullptr;
 }
 
-// Program index 0 of a running consolidated Switch 2 Edition package
-// (<version>/program1 or <version>/program/program1): the Switch 1 program of the same
-// version, whose RomFS is that version's romfs/ over base/romfs. A wrapped package uses a
-// program/0 sibling when the dump has one. nullptr for any other program.
-FileSys::VirtualDir FindEditionProgramZeroRomFS(const FileSys::VirtualDir& exefs_dir) {
-    const auto package = exefs_dir != nullptr ? exefs_dir->GetParentDirectory() : nullptr;
-    if (package == nullptr || !EqualsIgnoreCase(package->GetName(), "program1")) {
-        return nullptr;
-    }
-    auto version = package->GetParentDirectory();
-    if (version != nullptr && EqualsIgnoreCase(version->GetName(), "program")) {
-        if (const auto zero = FindLooseRomFSDirectory(version->GetSubdirectory("0"))) {
-            return zero;
-        }
-        version = version->GetParentDirectory();
-    }
-    std::vector<FileSys::VirtualDir> tiers;
-    for (const auto& tier : {FindLooseRomFSDirectory(version),
-                             FindLooseRomFSDirectory(FindLooseBaseDirectory(exefs_dir))}) {
-        if (tier != nullptr) {
-            tiers.push_back(tier);
-        }
-    }
-    if (tiers.size() <= 1) {
-        return tiers.empty() ? nullptr : tiers.front();
-    }
-    return FileSys::LayeredVfsDirectory::MakeLayeredDirectory(std::move(tiers));
-}
-
 FileSys::VirtualDir FindSubdirectory(const FileSys::VirtualDir& parent, std::string_view name) {
     if (parent == nullptr) {
         return nullptr;
@@ -291,6 +263,71 @@ FileSys::VirtualFile Switch1MainInPackage(const FileSys::VirtualDir& package) {
         return wrapped;
     }
     return PackageMainFile(package);
+}
+
+// Version folder of the newest Switch 1 update in the dump holding exefs_dir: updates/ first,
+// then the upgrade/ alias, newest version first. nullptr when the dump keeps none.
+FileSys::VirtualDir NewestSwitch1Update(const FileSys::VirtualDir& exefs_dir) {
+    const auto storage = FindSidecarDirs(exefs_dir).back();
+    for (const auto name : {std::string_view{"updates"}, std::string_view{"upgrade"}}) {
+        for (const auto& [version, version_dir] :
+             OrderedUpdateVersionDirs(FindSubdirectory(storage, name))) {
+            if (Switch1MainInPackage(version_dir) != nullptr) {
+                return version_dir;
+            }
+        }
+    }
+    return nullptr;
+}
+
+// Program index 0 of a running consolidated Switch 2 Edition package
+// (<version>/program1 or <version>/program/program1): the Switch 1 program of the same
+// version, whose RomFS is that version's romfs/ over base/romfs. A wrapped package uses a
+// program/0 sibling when the dump has one. nullptr for any other program.
+FileSys::VirtualDir FindEditionProgramZeroRomFS(const FileSys::VirtualDir& exefs_dir) {
+    const auto package = exefs_dir != nullptr ? exefs_dir->GetParentDirectory() : nullptr;
+    if (package == nullptr || !EqualsIgnoreCase(package->GetName(), "program1")) {
+        return nullptr;
+    }
+    auto version = package->GetParentDirectory();
+    if (version != nullptr && EqualsIgnoreCase(version->GetName(), "program")) {
+        if (const auto zero = FindLooseRomFSDirectory(version->GetSubdirectory("0"))) {
+            return zero;
+        }
+        version = version->GetParentDirectory();
+    }
+    // Without a Switch 1 program in its own version folder, program 0 is the dump's newest
+    // Switch 1 update (updates/<v>/exefs next to an upgrade/<v>/program1 edition).
+    const auto switch1_update = Switch1MainInPackage(version) == nullptr
+                                    ? NewestSwitch1Update(exefs_dir)
+                                    : nullptr;
+    std::vector<FileSys::VirtualDir> tiers;
+    for (const auto& tier : {FindLooseRomFSDirectory(version),
+                             FindLooseRomFSDirectory(switch1_update),
+                             FindLooseRomFSDirectory(FindLooseBaseDirectory(exefs_dir))}) {
+        if (tier != nullptr) {
+            tiers.push_back(tier);
+        }
+    }
+    if (tiers.size() <= 1) {
+        return tiers.empty() ? nullptr : tiers.front();
+    }
+    return FileSys::LayeredVfsDirectory::MakeLayeredDirectory(std::move(tiers));
+}
+
+// A program1 package whose version folder also holds the Switch 1 program (program/0 or the
+// version's own exefs/). Only then is program1/romfs the edition's whole volume; otherwise it
+// stays layered over the update and base data like before.
+bool HasSwitch1ProgramBeside(const FileSys::VirtualDir& exefs_dir) {
+    const auto package = exefs_dir != nullptr ? exefs_dir->GetParentDirectory() : nullptr;
+    if (package == nullptr || !EqualsIgnoreCase(package->GetName(), "program1")) {
+        return false;
+    }
+    auto version = package->GetParentDirectory();
+    if (version != nullptr && EqualsIgnoreCase(version->GetName(), "program")) {
+        version = version->GetParentDirectory();
+    }
+    return Switch1MainInPackage(version) != nullptr;
 }
 
 bool IsWithinDirectory(FileSys::VirtualDir dir, const FileSys::VirtualDir& parent) {
@@ -369,6 +406,9 @@ FileSys::VirtualFile FindLooseProgramMain(const FileSys::VirtualFile& main,
         if (const auto legacy = PackageMainFile(version)) {
             return legacy;
         }
+        if (const auto update = Switch1MainInPackage(NewestSwitch1Update(exefs))) {
+            return update;
+        }
         const auto base = Switch1MainInPackage(FindLooseBaseDirectory(exefs));
         if (base != nullptr && base_romfs_only != nullptr) {
             *base_romfs_only = true;
@@ -399,8 +439,12 @@ FileSys::VirtualFile FindLooseProgramMain(const FileSys::VirtualFile& main,
                 }
             }
         }
+        return nullptr;
     }
-    return nullptr;
+
+    // Multi-program titles dumped as numbered program/<n> folders.
+    return numbered_program ? ProgramIndexMain(package_parent, std::to_string(program_index))
+                            : nullptr;
 }
 
 namespace {
@@ -420,11 +464,12 @@ namespace {
 // copied anywhere: the layered mount aliases the tier files and the built image keeps
 // lazy views into them.
 //
-// Exception: a consolidated program1 package with its own romfs/ and a program 0 beside it
-// mounts that romfs alone, as on hardware; the game reaches the Switch 1 data through
-// program index 0 (FindLooseSiblingPrograms). Games probe for this: Super Mario Bros. Wonder
-// mounts program 0 and its upgrade pack only when content:/System/AddressTable is missing,
-// and without them its Switch 2 heap table is absent and boot ends in a null allocation.
+// Exception: a consolidated program1 package with its own romfs/ and a Switch 1 program in the
+// same version folder (HasSwitch1ProgramBeside) mounts that romfs alone, as on hardware; the
+// game reaches the Switch 1 data through program index 0 (FindLooseSiblingPrograms). Games
+// probe for this: Super Mario Bros. Wonder mounts program 0 and its upgrade pack only when
+// content:/System/AddressTable is missing, and without them its Switch 2 heap table is
+// absent and boot ends in a null allocation.
 FileSys::VirtualFile FindLooseRomFS(const FileSys::VirtualDir& exefs_dir,
                                    bool base_romfs_only = false) {
     if (exefs_dir == nullptr) {
@@ -451,8 +496,7 @@ FileSys::VirtualFile FindLooseRomFS(const FileSys::VirtualDir& exefs_dir,
 
     // 1. Program tier: the romfs/ extraction folder next to the running exefs/ folder.
     FileSys::VirtualDir program_romfs = FindLooseRomFSDirectory(parent);
-    const bool own_volume =
-        program_romfs != nullptr && FindEditionProgramZeroRomFS(exefs_dir) != nullptr;
+    const bool own_volume = program_romfs != nullptr && HasSwitch1ProgramBeside(exefs_dir);
 
     // 2. and 3. live at the storage root of the game, which the sidecar walk finds for
     // both <game>/program/1/... and <game>/base/program/1/... dump layouts.

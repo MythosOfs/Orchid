@@ -474,7 +474,7 @@ Result IApplicationFunctions::ExecuteProgram(ProgramSpecifyKind kind, u64 value)
 
     // Copy user channel ownership into the system so that it will be preserved
     system.GetUserChannel() = m_applet->user_channel_launch_parameter;
-    system.ExecuteProgram(value);
+    system.ExecuteProgram(ExecuteProgramIndex(kind, value, m_applet->program_id));
     R_SUCCEED();
 }
 
@@ -484,9 +484,9 @@ Result IApplicationFunctions::CreateApplicationAndRequestToStart(u64 application
 
     if (application_id == 0 ||
         FileSys::GetBaseTitleID(application_id) == FileSys::GetBaseTitleID(m_applet->program_id)) {
-        const auto program_index = application_id == 0
-                                       ? 0
-                                       : application_id - FileSys::GetBaseTitleID(application_id);
+        // Application id 0 names the running application, so it keeps the running program.
+        const auto program_index =
+            ProgramIndexOf(application_id == 0 ? m_applet->program_id : application_id);
 
         system.GetUserChannel() = m_applet->user_channel_launch_parameter;
         system.ExecuteProgram(program_index);

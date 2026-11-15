@@ -493,6 +493,17 @@ TEST_CASE("Loose program1 packages mount their own RomFS and serve the Switch 1 
         CHECK(tree->GetFile("update.bin"));
         CHECK(tree->GetFile("base.bin"));
     }
+    SECTION("a program1 RomFS without a Switch 1 program beside it stays layered") {
+        const auto program1 = game / "updates/65536/program1";
+        LooseTestDirectory::Put(game / "updates/65536/romfs/update.bin", "update");
+        LooseTestDirectory::ExeFS(program1 / "exefs", "native edition");
+        LooseTestDirectory::Put(program1 / "romfs/own.bin", "own");
+
+        const auto tree = compose(program1 / "exefs");
+        CHECK(tree->GetFile("own.bin"));
+        CHECK(tree->GetFile("update.bin"));
+        CHECK(tree->GetFile("base.bin"));
+    }
     SECTION("a program1 with nothing beside it keeps its layered RomFS") {
         fs::remove_all(game / "base");
         const auto program1 = game / "updates/65536/program1";
@@ -526,20 +537,22 @@ TEST_CASE("ExecuteProgram restarts switch between the edition and its Switch 1 p
     REQUIRE(switch_params.switched_program_index);
     CHECK(*switch_params.switched_program_index == 1);
 
-    // The requested program remains explicit when its ID/index is zero, even if the previous
-    // program ID is unavailable (Android) or is already program 0 (a same-index restart).
-    switch_params.previous_program_index = 1;
+    // An explicit index 0 stays explicit (not "no switch").
     switch_params.SetApplicationInitiatedProgramSwitch(0);
     REQUIRE(switch_params.switched_program_index);
     CHECK(*switch_params.switched_program_index == 0);
-    switch_params.previous_program_index = 0;
-    switch_params.SetApplicationInitiatedProgramSwitch(0);
-    REQUIRE(switch_params.switched_program_index);
-    CHECK(*switch_params.switched_program_index == 0);
-    switch_params.previous_program_index = -1;
-    switch_params.SetApplicationInitiatedProgramSwitch(0);
-    REQUIRE(switch_params.switched_program_index);
-    CHECK(*switch_params.switched_program_index == 0);
+
+    // A restart keeps the running program; only ExecuteProgram switches.
+    using Service::AM::ProgramSpecifyKind;
+    constexpr u64 running_edition = 0x040015100B514001ULL;
+    CHECK(Service::AM::ExecuteProgramIndex(ProgramSpecifyKind::RestartProgram, 0,
+                                           running_edition) == 1);
+    CHECK(Service::AM::ExecuteProgramIndex(ProgramSpecifyKind::RestartProgram, 0,
+                                           0x040015100B514000ULL) == 0);
+    CHECK(Service::AM::ExecuteProgramIndex(ProgramSpecifyKind::ExecuteProgram, 0,
+                                           running_edition) == 0);
+    CHECK(Service::AM::ExecuteProgramIndex(ProgramSpecifyKind::ExecuteProgram, 1,
+                                           0x040015100B514000ULL) == 1);
 
     LooseTestDirectory t;
     const auto game = t.root / "Wonder";
@@ -570,12 +583,6 @@ TEST_CASE("ExecuteProgram restarts switch between the edition and its Switch 1 p
     CHECK(main_of(version / "program1/exefs/main", 1) == "edition");
     CHECK(main_of(version / "exefs/main", 0) == "update");
     CHECK(main_of(version / "program1/exefs/main", 2).empty());
-    CHECK(main_of(version / "program1/exefs/main", *switch_params.switched_program_index) ==
-          "update");
-    switch_params.previous_program_index = 0;
-    switch_params.SetApplicationInitiatedProgramSwitch(0);
-    CHECK(main_of(version / "program1/exefs/main", *switch_params.switched_program_index) ==
-          "update");
 
     SECTION("without an updated Switch 1 program the base one runs") {
         fs::remove_all(version / "exefs");
@@ -634,6 +641,37 @@ TEST_CASE("ExecuteProgram restarts switch between the edition and its Switch 1 p
         const auto loader = Loader::GetLoader(
             system, open(version / "program1/exefs/main"), 0, 0, std::size_t{0});
         CHECK(loader == nullptr);
+    }
+    SECTION("an edition under upgrade/ switches to the Switch 1 update under updates/") {
+        fs::remove_all(game / "updates");
+        const auto edition = game / "upgrade/327680/program1";
+        LooseTestDirectory::ExeFS(edition / "exefs", "edition");
+        LooseTestDirectory::ExeFS(game / "updates/65536/exefs", "older update");
+        LooseTestDirectory::ExeFS(game / "updates/131072/exefs", "switch1 update");
+        LooseTestDirectory::Put(game / "updates/131072/romfs/update.bin", "update");
+
+        bool base_romfs_only = true;
+        const auto selected =
+            Loader::FindLooseProgramMain(open(edition / "exefs/main"), 0, &base_romfs_only);
+        REQUIRE(selected);
+        const auto bytes = selected->ReadAllBytes();
+        CHECK(std::string{bytes.begin(), bytes.end()} == "switch1 update");
+        CHECK_FALSE(base_romfs_only);
+
+        // The program 0 data the running edition can open carries the same update tier.
+        const auto entries = Loader::FindLooseSiblingPrograms(
+            vfs.OpenDirectory((edition / "exefs").string(), FileSys::OpenMode::Read),
+            0x040015100B514001ULL);
+        REQUIRE(entries.size() == 1);
+        CHECK(entries.front().second->GetFile("update.bin"));
+        CHECK(entries.front().second->GetFile("base.bin"));
+    }
+    SECTION("numbered program folders resolve further program indices") {
+        const auto programs = version / "program";
+        LooseTestDirectory::ExeFS(programs / "0/exefs", "zero");
+        LooseTestDirectory::ExeFS(programs / "2/exefs", "two");
+        CHECK(main_of(programs / "0/exefs/main", 2) == "two");
+        CHECK(main_of(programs / "0/exefs/main", 3).empty());
     }
     SECTION("program index one searches wrapped program1 and upgrade aliases") {
         fs::remove_all(game / "updates");

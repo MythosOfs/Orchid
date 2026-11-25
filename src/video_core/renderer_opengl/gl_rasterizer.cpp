@@ -411,10 +411,14 @@ void RasterizerOpenGL::DispatchCompute() {
     auto indirect_address = kepler_compute->GetIndirectComputeAddress();
     if (indirect_address) {
         // DispatchIndirect
-        const auto [buffer, offset] =
+        const auto indirect =
             VideoCommon::ObtainIndirectBuffer(buffer_cache, *indirect_address);
-        glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, buffer->Handle());
-        glDispatchComputeIndirect(static_cast<GLintptr>(offset));
+        if (!indirect) {
+            LOG_WARNING(HW_GPU, "Skipped indirect compute dispatch on an unmapped grid");
+            return;
+        }
+        glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, indirect->first->Handle());
+        glDispatchComputeIndirect(static_cast<GLintptr>(indirect->second));
         return;
     }
     glDispatchCompute(qmd.grid_dim_x, qmd.grid_dim_y, qmd.grid_dim_z);
@@ -1417,7 +1421,6 @@ AccelerateDMA::AccelerateDMA(BufferCache& buffer_cache_, TextureCache& texture_c
 
 bool AccelerateDMA::BufferCopy(GPUVAddr src_address, GPUVAddr dest_address, u64 amount) {
     std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
-    texture_cache.DownloadGpuMemory(dest_address, amount);
     boost::container::small_vector<std::pair<DAddr, size_t>, 4> gpu_written;
     if (!buffer_cache.DMACopy(src_address, dest_address, amount, &gpu_written)) {
         return false;

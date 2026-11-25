@@ -164,6 +164,17 @@ public:
     boost::container::small_vector<std::pair<DAddr, std::size_t>, 32> GetSubmappedDeviceRange(
         GPUVAddr gpu_addr, std::size_t size) const;
 
+    struct SubmappedCopyPiece {
+        DAddr src_dev;
+        DAddr dst_dev;
+        std::size_t offset;
+        std::size_t size;
+        bool src_mapped;
+    };
+
+    [[nodiscard]] boost::container::small_vector<SubmappedCopyPiece, 32>
+    GetSubmappedCopyPieces(GPUVAddr src_gpu, GPUVAddr dst_gpu, std::size_t size) const;
+
     GPUVAddr Map(GPUVAddr gpu_addr, DAddr dev_addr, std::size_t size,
                  PTEKind kind = PTEKind::INVALID, bool is_big_pages = true);
     GPUVAddr MapSparse(GPUVAddr gpu_addr, std::size_t size, bool is_big_pages = true);

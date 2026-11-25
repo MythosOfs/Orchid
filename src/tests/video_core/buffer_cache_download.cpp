@@ -23,6 +23,7 @@
 #include "core/memory.h"
 #include "shader_recompiler/exception.h"
 #include "video_core/buffer_cache/buffer_cache.h"
+#include "video_core/buffer_cache/indirect_buffer.h"
 #include "video_core/buffer_cache/memory_tracker_base.h"
 #include "video_core/compute_binding_diagnostic.h"
 #include "video_core/control/channel_state.h"
@@ -1957,4 +1958,213 @@ TEST_CASE("BufferCache: DMACopy reports the destination spans the copy lands GPU
     written.clear();
     CHECK(cache->DMACopy(src_gpu, dst_gpu, 0x1000, &written));
     CHECK(written.empty());
+}
+
+TEST_CASE("BufferCache: DMACopy covers every mapped run and zero-fills source holes",
+          "[video_core][buffer_cache][dma_copy]") {
+    const bool old_multi_core = Settings::values.use_multi_core.GetValue();
+    SCOPE_EXIT {
+        Settings::values.use_multi_core.SetValue(old_multi_core);
+    };
+    Settings::values.use_multi_core.SetValue(false);
+    Core::System system;
+    system.Initialize();
+    Kernel::KProcess process(system.Kernel());
+    SCOPE_EXIT {
+        system.Kernel().UnregisterKernelObject(&process);
+    };
+    auto& cpu = process.GetMemory();
+    auto& table = process.GetPageTable().GetImpl();
+    table.Resize(32, 12);
+    cpu.SetCurrentPageTable(process);
+    constexpr u64 phys = 0x80000, guest = 0x200000, src_dev_a = 0x40000, src_dev_b = 0x80000,
+                    dst_dev = 0xA0000, extent = 0x10000;
+    system.DeviceMemory().buffer.ClearBackingRegion(phys, 8 * extent, 0);
+    cpu.MapMemoryRegion(table, Common::ProcessAddress{guest}, 8 * extent,
+                        Common::PhysicalAddress{Core::DramMemoryMap::Base + phys},
+                        Common::MemoryPermission::ReadWrite, false);
+    Tegra::MaxwellDeviceMemoryManager manager(system.DeviceMemory());
+    const auto asid = manager.RegisterProcess(&cpu);
+    manager.Map(src_dev_a, guest, 8 * extent, asid);
+    Tegra::GPU gpu(system, false, false);
+    BindingRasterizer rasterizer(gpu);
+    Tegra::MemoryManager address_space(system, manager);
+    address_space.BindRasterizer(&rasterizer);
+    FixtureRuntime runtime;
+    auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+    cache->SetAddressSpace(address_space);
+    cache->EnableChannelState();
+
+    constexpr GPUVAddr src_gpu = 0x100000, dst_gpu = 0x300000;
+    constexpr u64 page = 0x1000;
+    address_space.Map(src_gpu, src_dev_a, page, Tegra::PTEKind::PITCH, false);
+    address_space.Map(src_gpu + 2 * page, src_dev_b, page, Tegra::PTEKind::PITCH, false);
+    address_space.Map(dst_gpu, dst_dev, 3 * page, Tegra::PTEKind::PITCH, false);
+
+    std::vector<u8> first(page, 0xAA), second(page, 0xBB);
+    manager.WriteBlockUnsafe(src_dev_a, first.data(), page);
+    manager.WriteBlockUnsafe(src_dev_b, second.data(), page);
+    cache->Obtain(src_dev_a, page);
+    cache->Obtain(src_dev_b, page);
+    FixtureBuffer* dst = cache->Obtain(dst_dev, 3 * page);
+    std::fill(dst->bytes.begin(), dst->bytes.end(), 0xFF);
+
+    boost::container::small_vector<std::pair<DAddr, size_t>, 4> written;
+    CHECK(cache->DMACopy(src_gpu, dst_gpu, 3 * page, &written));
+
+    std::vector<u8> out(3 * page);
+    manager.ReadBlockUnsafe(dst_dev, out.data(), out.size());
+    CHECK(std::ranges::all_of(out.begin(), out.begin() + page, [](u8 v) { return v == 0xAA; }));
+    CHECK(std::ranges::all_of(out.begin() + page, out.begin() + 2 * page,
+                              [](u8 v) { return v == 0; }));
+    CHECK(std::ranges::all_of(out.begin() + 2 * page, out.end(),
+                              [](u8 v) { return v == 0xBB; }));
+    u64 src_copies = 0;
+    for (const auto& [src_cpu, src_offset] : runtime.copied) {
+        if (src_cpu == src_dev_a || src_cpu == src_dev_b) {
+            ++src_copies;
+        }
+    }
+    CHECK(src_copies == 2);
+    CHECK_FALSE(runtime.out_of_bounds);
+}
+
+TEST_CASE("BufferCache: DMACopy snapshots overlapping source and destination",
+          "[video_core][buffer_cache][dma_copy]") {
+    const bool old_multi_core = Settings::values.use_multi_core.GetValue();
+    SCOPE_EXIT {
+        Settings::values.use_multi_core.SetValue(old_multi_core);
+    };
+    Settings::values.use_multi_core.SetValue(false);
+    Core::System system;
+    system.Initialize();
+    Kernel::KProcess process(system.Kernel());
+    SCOPE_EXIT {
+        system.Kernel().UnregisterKernelObject(&process);
+    };
+    auto& cpu = process.GetMemory();
+    auto& table = process.GetPageTable().GetImpl();
+    table.Resize(32, 12);
+    cpu.SetCurrentPageTable(process);
+    constexpr u64 phys = 0x80000, guest = 0x200000, base_dev = 0x40000, extent = 0x8000;
+    system.DeviceMemory().buffer.ClearBackingRegion(phys, 4 * extent, 0);
+    cpu.MapMemoryRegion(table, Common::ProcessAddress{guest}, 4 * extent,
+                        Common::PhysicalAddress{Core::DramMemoryMap::Base + phys},
+                        Common::MemoryPermission::ReadWrite, false);
+    Tegra::MaxwellDeviceMemoryManager manager(system.DeviceMemory());
+    const auto asid = manager.RegisterProcess(&cpu);
+    manager.Map(base_dev, guest, 4 * extent, asid);
+    Tegra::GPU gpu(system, false, false);
+    BindingRasterizer rasterizer(gpu);
+    Tegra::MemoryManager address_space(system, manager);
+    address_space.BindRasterizer(&rasterizer);
+    FixtureRuntime runtime;
+    auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+    cache->SetAddressSpace(address_space);
+    cache->EnableChannelState();
+
+    constexpr GPUVAddr src_gpu = 0x100000, dst_gpu = 0x300000;
+    constexpr u64 shift = 0x4000;
+    address_space.Map(src_gpu, base_dev, extent, Tegra::PTEKind::PITCH, false);
+    address_space.Map(dst_gpu, base_dev + shift, extent, Tegra::PTEKind::PITCH, false);
+
+    std::vector<u8> payload(extent);
+    for (u64 i = 0; i < extent; ++i) {
+        payload[i] = static_cast<u8>(i % 251);
+    }
+    manager.WriteBlockUnsafe(base_dev, payload.data(), payload.size());
+    cache->Obtain(base_dev, extent);
+    cache->Obtain(base_dev + shift, extent);
+
+    CHECK(cache->DMACopy(src_gpu, dst_gpu, extent, nullptr));
+
+    std::vector<u8> out(extent);
+    manager.ReadBlockUnsafe(base_dev + shift, out.data(), out.size());
+    CHECK(out == payload);
+    CHECK(std::ranges::any_of(runtime.copied,
+                              [](const auto& op) { return op.first == 0; }));
+    CHECK_FALSE(runtime.out_of_bounds);
+}
+
+TEST_CASE("BufferCache: DMACopy rejects unmapped and untracked requests without bookkeeping",
+          "[video_core][buffer_cache][dma_copy]") {
+    Core::System system;
+    Tegra::GPU gpu(system, false, false);
+    BindingRasterizer rasterizer(gpu);
+    Core::DeviceMemory physical;
+    Tegra::MaxwellDeviceMemoryManager manager(physical);
+    Tegra::MemoryManager address_space(system, manager);
+    address_space.BindRasterizer(&rasterizer);
+    FixtureRuntime runtime;
+    auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+    cache->SetAddressSpace(address_space);
+    cache->EnableChannelState();
+
+    constexpr GPUVAddr src_gpu = 0x100000, dst_gpu = 0x300000;
+    constexpr DAddr src_dev = 0x40000, dst_dev = 0x80000;
+    constexpr u64 extent = 0x1000;
+    address_space.Map(src_gpu, src_dev, extent, Tegra::PTEKind::PITCH, false);
+    address_space.Map(dst_gpu, dst_dev, extent, Tegra::PTEKind::PITCH, false);
+
+    CHECK_FALSE(cache->DMACopy(src_gpu, 0x500000, extent, nullptr));
+    CHECK_FALSE(cache->DMACopy(0x500000, dst_gpu, extent, nullptr));
+    CHECK_FALSE(cache->DMACopy(src_gpu, dst_gpu, extent, nullptr));
+
+    FixtureBuffer* dst = cache->Obtain(dst_dev, extent);
+    std::fill(dst->bytes.begin(), dst->bytes.end(), 0x77);
+    CHECK(cache->DMACopy(src_gpu, dst_gpu, extent, nullptr));
+    CHECK(std::ranges::all_of(dst->bytes.begin(), dst->bytes.begin() + extent,
+                              [](u8 v) { return v == 0; }));
+    CHECK_FALSE(runtime.out_of_bounds);
+}
+
+TEST_CASE("BufferCache: ObtainIndirectBuffer rejects unmapped and misaligned ranges",
+          "[video_core][buffer_cache][indirect_buffer]") {
+    const bool old_multi_core = Settings::values.use_multi_core.GetValue();
+    SCOPE_EXIT {
+        Settings::values.use_multi_core.SetValue(old_multi_core);
+    };
+    Settings::values.use_multi_core.SetValue(false);
+    Core::System system;
+    system.Initialize();
+    Kernel::KProcess process(system.Kernel());
+    SCOPE_EXIT {
+        system.Kernel().UnregisterKernelObject(&process);
+    };
+    auto& cpu = process.GetMemory();
+    auto& table = process.GetPageTable().GetImpl();
+    table.Resize(32, 12);
+    cpu.SetCurrentPageTable(process);
+    constexpr u64 phys = 0x80000, guest = 0x200000, dev = 0x40000, page = 0x1000;
+    system.DeviceMemory().buffer.ClearBackingRegion(phys, 2 * page, 0);
+    cpu.MapMemoryRegion(table, Common::ProcessAddress{guest}, 2 * page,
+                        Common::PhysicalAddress{Core::DramMemoryMap::Base + phys},
+                        Common::MemoryPermission::ReadWrite, false);
+    Tegra::MaxwellDeviceMemoryManager manager(system.DeviceMemory());
+    const auto asid = manager.RegisterProcess(&cpu);
+    manager.Map(dev, guest, 2 * page, asid);
+    Tegra::GPU gpu(system, false, false);
+    BindingRasterizer rasterizer(gpu);
+    Tegra::MemoryManager address_space(system, manager);
+    address_space.BindRasterizer(&rasterizer);
+    FixtureRuntime runtime;
+    auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+    cache->SetAddressSpace(address_space);
+    cache->EnableChannelState();
+
+    constexpr GPUVAddr args_gpu = 0x100000;
+    address_space.Map(args_gpu, dev, page, Tegra::PTEKind::PITCH, false);
+
+    CHECK_FALSE(VideoCommon::ObtainIndirectBuffer(*cache, 0x500000).has_value());
+    CHECK_FALSE(VideoCommon::ObtainIndirectBuffer(*cache, args_gpu + 2).has_value());
+
+    const auto indirect = VideoCommon::ObtainIndirectBuffer(*cache, args_gpu);
+    REQUIRE(indirect.has_value());
+    CHECK(indirect->second % sizeof(u32) == 0);
+    CHECK(indirect->first->SizeBytes() >= indirect->second + 12);
+
+    cache->ObtainWritten(dev, page);
+    const auto again = VideoCommon::ObtainIndirectBuffer(*cache, args_gpu);
+    REQUIRE(again.has_value());
+    CHECK(cache->IsRegionGpuModified(dev, 12));
 }

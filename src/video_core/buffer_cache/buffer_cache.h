@@ -7,6 +7,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -323,86 +324,230 @@ template <class P>
 bool BufferCache<P>::DMACopy(
     GPUVAddr src_address, GPUVAddr dest_address, u64 amount,
     boost::container::small_vector<std::pair<DAddr, size_t>, 4>* gpu_written_dest) {
-    const std::optional<DAddr> cpu_src_address = gpu_memory->GpuToCpuAddress(src_address);
-    const std::optional<DAddr> cpu_dest_address = gpu_memory->GpuToCpuAddress(dest_address);
-    if (!cpu_src_address || !cpu_dest_address) {
+    if (amount > std::numeric_limits<u32>::max()) {
         return false;
     }
-    const bool source_dirty = IsRegionRegistered(*cpu_src_address, amount);
-    const bool dest_dirty = IsRegionRegistered(*cpu_dest_address, amount);
-    if (!source_dirty && !dest_dirty) {
+    const auto pieces = gpu_memory->GetSubmappedCopyPieces(
+        src_address, dest_address, static_cast<size_t>(amount));
+    if (pieces.empty()) {
         return false;
     }
-
-    ClearDownload(*cpu_dest_address, amount);
-    MarkVertexBuffersStale(*cpu_dest_address, amount);
-    // Guest memory gets the copy below (the scoped write at the end), which holds every byte the
-    // source has in guest memory: command list pages in the destination read those from it, and
-    // their copies are stale (zortos293/Lichii#805 34656e8225). The bytes copied from GPU-written
-    // source ranges are noted as GPU writes after this.
-    Nx2NoteListHostWrite(*cpu_dest_address, amount);
-
-    BufferId buffer_a;
-    BufferId buffer_b;
-    do {
-        channel_state->has_deleted_buffers = false;
-        buffer_a = FindBuffer(*cpu_src_address, static_cast<u32>(amount), false);
-        buffer_b = FindBuffer(*cpu_dest_address, static_cast<u32>(amount), false);
-    } while (channel_state->has_deleted_buffers);
-    auto& src_buffer = slot_buffers[buffer_a];
-    auto& dest_buffer = slot_buffers[buffer_b];
-    SynchronizeBuffer(src_buffer, *cpu_src_address, static_cast<u32>(amount));
-    SynchronizeBuffer(dest_buffer, *cpu_dest_address, static_cast<u32>(amount));
-    std::array copies{BufferCopy{
-        .src_offset = src_buffer.Offset(*cpu_src_address),
-        .dst_offset = dest_buffer.Offset(*cpu_dest_address),
-        .size = amount,
-    }};
-
-    boost::container::small_vector<std::pair<DAddr, size_t>, 4> tmp_intervals;
-    auto mirror = [&](DAddr base_address, DAddr base_address_end) {
-        const u64 size = base_address_end - base_address;
-        const DAddr diff = base_address - *cpu_src_address;
-        const DAddr new_base_address = *cpu_dest_address + diff;
-        tmp_intervals.push_back({new_base_address, size});
-        QueueDownload(new_base_address, size);
-    };
-    gpu_modified_ranges.ForEachInRange(*cpu_src_address, amount, mirror);
-    // This subtraction in this order is important for overlapping copies.
-    gpu_modified_ranges.Subtract(*cpu_dest_address, amount);
-    const bool has_new_downloads = tmp_intervals.size() != 0;
-    for (const auto& pair : tmp_intervals) {
-        gpu_modified_ranges.Add(pair.first, pair.second);
-        approx_gpu_modified_ranges.Subtract(pair.first, pair.second);
-        NoteExactGpuWrite(pair.first, pair.second);
-        if (Tegra::g_nx2_ampere.load(std::memory_order_relaxed)) {
-            Tegra::Nx2MarkGpuWritten(pair.first, pair.second);
-            Nx2NoteListWrite(buffer_b, pair.first, pair.second);
+    boost::container::small_vector<bool, 8> needs_device(pieces.size(), false);
+    bool tracked = false;
+    for (std::size_t i = 0; i < pieces.size(); ++i) {
+        const auto& piece = pieces[i];
+        needs_device[i] =
+            (piece.src_mapped && IsRegionRegistered(piece.src_dev, piece.size)) ||
+            IsRegionRegistered(piece.dst_dev, piece.size);
+        tracked |= needs_device[i];
+    }
+    if (!tracked) {
+        // Untracked copies get the guest-side memcpy fallback in maxwell_dma, which is
+        // equivalent here: no buffer or image state exists to keep in sync.
+        return false;
+    }
+    bool aliased = false;
+    for (const auto& dst_piece : pieces) {
+        const DAddr dst_end = dst_piece.dst_dev + dst_piece.size;
+        for (const auto& src_piece : pieces) {
+            if (src_piece.src_mapped && src_piece.src_dev < dst_end &&
+                dst_piece.dst_dev < src_piece.src_dev + src_piece.size) {
+                aliased = true;
+            }
         }
     }
-    const auto& copy = copies[0];
-    src_buffer.MarkUsage(copy.src_offset, copy.size);
-    dest_buffer.MarkUsage(copy.dst_offset, copy.size);
-    runtime.CopyBuffer(dest_buffer, src_buffer, copies, true);
+    for (const auto& piece : pieces) {
+        ClearDownload(piece.dst_dev, piece.size);
+        MarkVertexBuffersStale(piece.dst_dev, piece.size);
+        // Guest memory gets the copy below (the scoped writes at the end), which holds every byte
+        // the source has in guest memory: command list pages in the destination read those from
+        // it, and their copies are stale (zortos293/Lichii#805 34656e8225). The bytes copied from
+        // GPU-written source ranges are noted as GPU writes after this.
+        Nx2NoteListHostWrite(piece.dst_dev, piece.size);
+    }
+    boost::container::small_vector<BufferId, 8> src_buffer_ids(pieces.size(), NULL_BUFFER_ID);
+    boost::container::small_vector<BufferId, 8> dst_buffer_ids(pieces.size(), NULL_BUFFER_ID);
+    do {
+        channel_state->has_deleted_buffers = false;
+        for (std::size_t i = 0; i < pieces.size(); ++i) {
+            if (!needs_device[i]) {
+                continue;
+            }
+            const auto& piece = pieces[i];
+            if (piece.src_mapped) {
+                src_buffer_ids[i] =
+                    FindBuffer(piece.src_dev, static_cast<u32>(piece.size), false);
+            }
+            dst_buffer_ids[i] = FindBuffer(piece.dst_dev, static_cast<u32>(piece.size), false);
+        }
+    } while (channel_state->has_deleted_buffers);
+    for (std::size_t i = 0; i < pieces.size(); ++i) {
+        if (!needs_device[i]) {
+            continue;
+        }
+        const auto& piece = pieces[i];
+        if (piece.src_mapped) {
+            SynchronizeBuffer(slot_buffers[src_buffer_ids[i]], piece.src_dev,
+                              static_cast<u32>(piece.size));
+        }
+        SynchronizeBuffer(slot_buffers[dst_buffer_ids[i]], piece.dst_dev,
+                          static_cast<u32>(piece.size));
+    }
+    struct MirroredInterval {
+        DAddr addr;
+        size_t size;
+        std::size_t piece;
+    };
+    boost::container::small_vector<MirroredInterval, 4> mirrored;
+    for (std::size_t i = 0; i < pieces.size(); ++i) {
+        const auto& piece = pieces[i];
+        if (!needs_device[i] || !piece.src_mapped) {
+            continue;
+        }
+        gpu_modified_ranges.ForEachInRange(piece.src_dev, piece.size,
+                                           [&](DAddr base_address, DAddr base_address_end) {
+                                               const DAddr dst = piece.dst_dev + (base_address - piece.src_dev);
+                                               mirrored.push_back({dst, base_address_end - base_address, i});
+                                               QueueDownload(dst, base_address_end - base_address);
+                                           });
+    }
+    // This subtraction in this order is important for overlapping copies.
+    for (const auto& piece : pieces) {
+        gpu_modified_ranges.Subtract(piece.dst_dev, piece.size);
+    }
+    const bool has_new_downloads = mirrored.size() != 0;
+    for (const auto& interval : mirrored) {
+        gpu_modified_ranges.Add(interval.addr, interval.size);
+        approx_gpu_modified_ranges.Subtract(interval.addr, interval.size);
+        NoteExactGpuWrite(interval.addr, interval.size);
+        memory_tracker.MarkRegionAsGpuModified(interval.addr, interval.size);
+        if (Tegra::g_nx2_ampere.load(std::memory_order_relaxed)) {
+            Tegra::Nx2MarkGpuWritten(interval.addr, interval.size);
+            Nx2NoteListWrite(dst_buffer_ids[interval.piece], interval.addr, interval.size);
+        }
+    }
+    for (std::size_t i = 0; i < pieces.size(); ++i) {
+        if (!needs_device[i]) {
+            continue;
+        }
+        const auto& piece = pieces[i];
+        Buffer& dest_buffer = slot_buffers[dst_buffer_ids[i]];
+        const BufferCopy copy{
+            .src_offset =
+                piece.src_mapped ? slot_buffers[src_buffer_ids[i]].Offset(piece.src_dev) : 0,
+            .dst_offset = dest_buffer.Offset(piece.dst_dev),
+            .size = piece.size,
+        };
+        if (piece.src_mapped) {
+            slot_buffers[src_buffer_ids[i]].MarkUsage(copy.src_offset, copy.size);
+        }
+        dest_buffer.MarkUsage(copy.dst_offset, copy.size);
+        if (!aliased) {
+            if (piece.src_mapped) {
+                runtime.CopyBuffer(dest_buffer, slot_buffers[src_buffer_ids[i]],
+                                   std::span{&copy, 1}, true);
+            } else {
+                runtime.ClearBuffer(dest_buffer, static_cast<u32>(copy.dst_offset),
+                                    copy.size, 0);
+            }
+        }
+    }
+    if (aliased) {
+        auto staging = runtime.DownloadStagingBuffer(static_cast<size_t>(amount));
+        size_t stage_off = staging.offset;
+        for (std::size_t i = 0; i < pieces.size(); ++i) {
+            const auto& piece = pieces[i];
+            if (!needs_device[i] || !piece.src_mapped) {
+                continue;
+            }
+            Buffer& src_buffer = slot_buffers[src_buffer_ids[i]];
+            const BufferCopy stage_copy{
+                .src_offset = src_buffer.Offset(piece.src_dev),
+                .dst_offset = stage_off,
+                .size = piece.size,
+            };
+            runtime.CopyBuffer(staging.buffer, src_buffer, std::span{&stage_copy, 1}, true);
+            stage_off += piece.size;
+        }
+        runtime.Finish();
+        stage_off = staging.offset;
+        for (std::size_t i = 0; i < pieces.size(); ++i) {
+            const auto& piece = pieces[i];
+            if (!needs_device[i]) {
+                continue;
+            }
+            Buffer& dest_buffer = slot_buffers[dst_buffer_ids[i]];
+            if (piece.src_mapped) {
+                const BufferCopy dest_copy{
+                    .src_offset = stage_off,
+                    .dst_offset = dest_buffer.Offset(piece.dst_dev),
+                    .size = piece.size,
+                };
+                runtime.CopyBuffer(dest_buffer, staging.buffer, std::span{&dest_copy, 1},
+                                   true);
+                stage_off += piece.size;
+            } else {
+                runtime.ClearBuffer(dest_buffer,
+                                    static_cast<u32>(dest_buffer.Offset(piece.dst_dev)),
+                                    piece.size, 0);
+            }
+        }
+    }
     if (gpu_written_dest) {
-        *gpu_written_dest = tmp_intervals;
+        for (const auto& interval : mirrored) {
+            gpu_written_dest->push_back({interval.addr, interval.size});
+        }
     }
     if (has_new_downloads) {
-        memory_tracker.MarkRegionAsGpuModified(*cpu_dest_address, amount);
         // Balanced/Accurate fences wait for the copy here so the download queued for it is ready
         // at the next fence. A full host GPU wait on the GPU thread: only where a download at
         // fences follows. Switch 2 titles copy most GPU-written ranges without one (read traps
         // flush them on demand), and Mario Tennis Fever runs with Balanced fences by default.
         const bool should_sync =
             Settings::IsGPUFenceBehaviorBalanced() || Settings::IsGPUFenceBehaviorAccurate();
-        if (should_sync && HasFenceDownload(*cpu_dest_address, amount)) {
-            runtime.Finish();
+        if (should_sync) {
+            for (const auto& interval : mirrored) {
+                if (HasFenceDownload(interval.addr, interval.size)) {
+                    runtime.Finish();
+                    break;
+                }
+            }
         }
     }
-
-    Tegra::Memory::DeviceGuestMemoryScoped<u8, Tegra::Memory::GuestMemoryFlags::UnsafeReadWrite>
-        tmp(device_memory, *cpu_src_address, amount, &tmp_buffer);
-    tmp.SetAddressAndSize(*cpu_dest_address, amount);
+    if (aliased) {
+        // Snapshot all source bytes before writing any destination: overlapping pieces would
+        // otherwise read bytes a previous piece just wrote.
+        tmp_buffer.resize_destructive(static_cast<size_t>(amount));
+        size_t guest_off = 0;
+        for (const auto& piece : pieces) {
+            if (piece.src_mapped) {
+                device_memory.ReadBlockUnsafe(piece.src_dev,
+                                              tmp_buffer.data() + guest_off, piece.size);
+            } else {
+                std::memset(tmp_buffer.data() + guest_off, 0, piece.size);
+            }
+            guest_off += piece.size;
+        }
+        guest_off = 0;
+        for (const auto& piece : pieces) {
+            device_memory.WriteBlockUnsafe(piece.dst_dev, tmp_buffer.data() + guest_off,
+                                           piece.size);
+            guest_off += piece.size;
+        }
+    } else {
+        for (const auto& piece : pieces) {
+            if (piece.src_mapped) {
+                Tegra::Memory::DeviceGuestMemoryScoped<
+                    u8, Tegra::Memory::GuestMemoryFlags::UnsafeReadWrite>
+                    tmp(device_memory, piece.src_dev, piece.size, &tmp_buffer);
+                tmp.SetAddressAndSize(piece.dst_dev, piece.size);
+            } else {
+                tmp_buffer.resize_destructive(piece.size);
+                std::memset(tmp_buffer.data(), 0, piece.size);
+                device_memory.WriteBlockUnsafe(piece.dst_dev, tmp_buffer.data(), piece.size);
+            }
+        }
+    }
     return true;
 }
 

@@ -1245,15 +1245,15 @@ void RasterizerVulkan::DispatchCompute() {
     auto indirect_address = kepler_compute->GetIndirectComputeAddress();
     if (indirect_address) {
         // DispatchIndirect
-        const auto [buffer, offset] =
+        const auto indirect =
             VideoCommon::ObtainIndirectBuffer(buffer_cache, *indirect_address);
-        if (buffer->Handle() == VK_NULL_HANDLE) {
+        if (!indirect) {
             LOG_WARNING(HW_GPU, "Skipped indirect compute dispatch on an unmapped grid");
             return;
         }
         scheduler.RequestOutsideRenderPassOperationContext();
-        scheduler.Record([pipeline, indirect_buffer = buffer->Handle(),
-                          indirect_offset = offset](vk::CommandBuffer cmdbuf) {
+        scheduler.Record([pipeline, indirect_buffer = indirect->first->Handle(),
+                          indirect_offset = indirect->second](vk::CommandBuffer cmdbuf) {
             if (!pipeline->IsBound()) {
                 return;
             }
@@ -1925,7 +1925,6 @@ bool AccelerateDMA::BufferClear(GPUVAddr src_address, u64 amount, u32 value) {
 
 bool AccelerateDMA::BufferCopy(GPUVAddr src_address, GPUVAddr dest_address, u64 amount) {
     std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
-    texture_cache.DownloadGpuMemory(dest_address, amount);
     buffer_cache.Nx2CollectListCopies(true);
     boost::container::small_vector<std::pair<DAddr, size_t>, 4> gpu_written;
     const bool copied = buffer_cache.DMACopy(src_address, dest_address, amount, &gpu_written);

@@ -915,6 +915,47 @@ MemoryManager::GetSubmappedDeviceRange(GPUVAddr gpu_addr, std::size_t size) cons
     return result;
 }
 
+boost::container::small_vector<MemoryManager::SubmappedCopyPiece, 32>
+MemoryManager::GetSubmappedCopyPieces(GPUVAddr src_gpu, GPUVAddr dst_gpu,
+                                      std::size_t size) const {
+    const auto src_pos = GetSubmappedRange(src_gpu, size);
+    const auto src_dev_runs = GetSubmappedDeviceRange(src_gpu, size);
+    const auto dst_pos = GetSubmappedRange(dst_gpu, size);
+    const auto dst_dev_runs = GetSubmappedDeviceRange(dst_gpu, size);
+    boost::container::small_vector<SubmappedCopyPiece, 32> pieces;
+    std::size_t src_at = 0;
+    for (std::size_t d = 0; d < dst_dev_runs.size(); ++d) {
+        std::size_t run_off = dst_pos[d].first - dst_gpu;
+        const std::size_t run_end = run_off + dst_pos[d].second;
+        DAddr dst_dev = dst_dev_runs[d].first;
+        while (run_off < run_end) {
+            while (src_at < src_pos.size() &&
+                   src_pos[src_at].first - src_gpu + src_pos[src_at].second <= run_off) {
+                ++src_at;
+            }
+            std::size_t piece_end = run_end;
+            DAddr src_dev = 0;
+            bool mapped = false;
+            if (src_at < src_pos.size()) {
+                const std::size_t src_start = src_pos[src_at].first - src_gpu;
+                const std::size_t src_end = src_start + src_pos[src_at].second;
+                if (src_start <= run_off) {
+                    mapped = true;
+                    src_dev = src_dev_runs[src_at].first + (run_off - src_start);
+                    piece_end = (std::min)(run_end, src_end);
+                } else {
+                    piece_end = (std::min)(run_end, src_start);
+                }
+            }
+            const std::size_t piece_size = piece_end - run_off;
+            pieces.push_back({src_dev, dst_dev, run_off, piece_size, mapped});
+            dst_dev += piece_size;
+            run_off = piece_end;
+        }
+    }
+    return pieces;
+}
+
 template <bool is_gpu_address>
 void MemoryManager::GetSubmappedRangeImpl(GPUVAddr gpu_addr, std::size_t size, boost::container::small_vector<std::pair<std::conditional_t<is_gpu_address, GPUVAddr, DAddr>, std::size_t>, 32>& result)
     const {

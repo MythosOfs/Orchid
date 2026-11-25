@@ -1179,41 +1179,67 @@ void TextureCache<P>::MarkImageWritten(ImageId image_id, Image& image, DAddr cpu
 template <class P>
 void TextureCache<P>::WriteDmaCopy(GPUVAddr src_addr, GPUVAddr dest_addr, size_t size,
                                    std::span<const std::pair<DAddr, size_t>> gpu_written_dest) {
-    const std::optional<DAddr> src = gpu_memory->GpuToCpuAddress(src_addr);
-    const std::optional<DAddr> dest = gpu_memory->GpuToCpuAddress(dest_addr);
-    if (!src || !dest) {
+    const auto pieces = gpu_memory->GetSubmappedCopyPieces(src_addr, dest_addr, size);
+    if (pieces.empty()) {
         return;
     }
     boost::container::small_vector<std::pair<DAddr, size_t>, 8> unheld(gpu_written_dest.begin(),
                                                                      gpu_written_dest.end());
-    ForEachImageInRegion(*src, size, [&](ImageId, Image& image) {
-        if (False(image.flags & ImageFlagBits::GpuModified)) {
-            return;
+    const auto note_unheld = [&unheld, &pieces](std::size_t src_off, std::size_t range_size) {
+        for (const auto& piece : pieces) {
+            const std::size_t lo = piece.offset;
+            const std::size_t hi = piece.offset + piece.size;
+            const std::size_t end = src_off + range_size;
+            if (src_off < hi && lo < end) {
+                const std::size_t begin = (std::max)(src_off, lo);
+                unheld.emplace_back(piece.dst_dev + (begin - lo),
+                                    (std::min)(end, hi) - begin);
+            }
         }
-        const DAddr begin = (std::max)(static_cast<DAddr>(image.cpu_addr), *src);
-        const DAddr end = (std::min)(static_cast<DAddr>(image.cpu_addr_end), *src + size);
-        unheld.emplace_back(*dest + (begin - *src), end - begin);
-    });
-    const DAddr dest_end = *dest + size;
-    ForEachImageInRegion(*dest, size, [&](ImageId image_id, Image& image) {
-        const bool takes_unheld = std::ranges::any_of(unheld, [&image](const auto& range) {
-            return range.first < image.cpu_addr_end && image.cpu_addr < range.first + range.second;
+    };
+    for (const auto& piece : pieces) {
+        if (!piece.src_mapped) {
+            continue;
+        }
+        const GPUVAddr piece_gpu = src_addr + piece.offset;
+        ForEachImageInRegion(piece.src_dev, piece.size, [&](ImageId, Image& image) {
+            if (False(image.flags & ImageFlagBits::GpuModified)) {
+                return;
+            }
+            ForEachSparseSegment(image, [&](GPUVAddr seg_gpu, DAddr, size_t seg_size) {
+                const GPUVAddr seg_end = seg_gpu + seg_size;
+                const GPUVAddr piece_end = piece_gpu + piece.size;
+                if (seg_gpu >= piece_end || seg_end <= piece_gpu) {
+                    return;
+                }
+                note_unheld((std::max)(seg_gpu, piece_gpu) - src_addr,
+                            (std::min)(seg_end, piece_end) -
+                                (std::max)(seg_gpu, piece_gpu));
+            });
         });
-        const bool keeps_gpu_contents = True(image.flags & ImageFlagBits::GpuModified) &&
-                                        (image.cpu_addr < *dest || image.cpu_addr_end > dest_end);
-        if (!takes_unheld && !keeps_gpu_contents) {
-            MarkImageWritten(image_id, image, *dest, size);
-        }
-    });
-}
-
-template <class P>
-void TextureCache<P>::DownloadGpuMemory(GPUVAddr gpu_addr, size_t size) {
-    for (const auto& [device_addr, piece_size] : gpu_memory->GetSubmappedDeviceRange(gpu_addr,
-                                                                                   size)) {
-        if (IsRegionGpuModified(device_addr, piece_size)) {
-            DownloadMemory(device_addr, piece_size);
-        }
+    }
+    const GPUVAddr dest_end = dest_addr + size;
+    for (const auto& piece : pieces) {
+        ForEachImageInRegion(piece.dst_dev, piece.size, [&](ImageId image_id, Image& image) {
+            bool takes_unheld = false;
+            bool fully_covered = true;
+            ForEachSparseSegment(image, [&](GPUVAddr seg_gpu, DAddr seg_dev, size_t seg_size) {
+                for (const auto& range : unheld) {
+                    if (range.first < seg_dev + seg_size &&
+                        seg_dev < range.first + range.second) {
+                        takes_unheld = true;
+                    }
+                }
+                if (seg_gpu < dest_addr || seg_gpu + seg_size > dest_end) {
+                    fully_covered = false;
+                }
+            });
+            if (takes_unheld) {
+                MarkModification(image);
+            } else if (fully_covered || False(image.flags & ImageFlagBits::GpuModified)) {
+                MarkImageWritten(image_id, image, piece.dst_dev, piece.size);
+            }
+        });
     }
 }
 

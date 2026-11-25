@@ -141,3 +141,34 @@ TEST_CASE("MemoryManager: GetSubmappedDeviceRange splits non-contiguous device r
     CHECK(small[0] == std::pair<DAddr, std::size_t>{0xE0000, 0x2000});
     CHECK(small[1] == std::pair<DAddr, std::size_t>{0xF0000, 0x1000});
 }
+
+TEST_CASE("MemoryManager: GetSubmappedCopyPieces zips offset-aligned device runs",
+          "[video_core][memory_manager]") {
+    Fixture f;
+    f.memory.Map(0x100000, 0x40000, 0x2000, Tegra::PTEKind::INVALID, false);
+    f.memory.Map(0x103000, 0x80000, 0x1000, Tegra::PTEKind::INVALID, false);
+    f.memory.Map(0x200000, 0x60000, 0x1000, Tegra::PTEKind::INVALID, false);
+    f.memory.Map(0x202000, 0x90000, 0x2000, Tegra::PTEKind::INVALID, false);
+    const auto pieces = f.memory.GetSubmappedCopyPieces(0x100000, 0x200000, 0x4000);
+    REQUIRE(pieces.size() == 3);
+    CHECK(pieces[0].src_dev == 0x40000);
+    CHECK(pieces[0].dst_dev == 0x60000);
+    CHECK(pieces[0].offset == 0);
+    CHECK(pieces[0].size == 0x1000);
+    CHECK(pieces[0].src_mapped);
+    CHECK_FALSE(pieces[1].src_mapped);
+    CHECK(pieces[1].dst_dev == 0x90000);
+    CHECK(pieces[1].offset == 0x2000);
+    CHECK(pieces[1].size == 0x1000);
+    CHECK(pieces[2].src_dev == 0x80000);
+    CHECK(pieces[2].dst_dev == 0x91000);
+    CHECK(pieces[2].offset == 0x3000);
+    CHECK(pieces[2].size == 0x1000);
+    CHECK(pieces[2].src_mapped);
+
+    CHECK(f.memory.GetSubmappedCopyPieces(0x100000, 0x500000, 0x1000).empty());
+    const auto swapped = f.memory.GetSubmappedCopyPieces(0x500000, 0x200000, 0x1000);
+    REQUIRE(swapped.size() == 1);
+    CHECK_FALSE(swapped[0].src_mapped);
+    CHECK(swapped[0].dst_dev == 0x60000);
+}

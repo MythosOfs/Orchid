@@ -11,6 +11,7 @@
 #include <string_view>
 #include <utility>
 
+#include <boost/container/small_vector.hpp>
 #include <glad/glad.h>
 
 #include "common/assert.h"
@@ -18,6 +19,7 @@
 #include "common/math_util.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
+#include "video_core/buffer_cache/indirect_buffer.h"
 #include "video_core/control/channel_state.h"
 #include "video_core/engines/kepler_compute.h"
 #include "video_core/engines/maxwell_3d.h"
@@ -409,10 +411,8 @@ void RasterizerOpenGL::DispatchCompute() {
     auto indirect_address = kepler_compute->GetIndirectComputeAddress();
     if (indirect_address) {
         // DispatchIndirect
-        static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;
-        const auto post_op = VideoCommon::ObtainBufferOperation::DiscardWrite;
         const auto [buffer, offset] =
-            buffer_cache.ObtainBuffer(*indirect_address, 12, sync_info, post_op);
+            VideoCommon::ObtainIndirectBuffer(buffer_cache, *indirect_address);
         glBindBuffer(GL_DISPATCH_INDIRECT_BUFFER, buffer->Handle());
         glDispatchComputeIndirect(static_cast<GLintptr>(offset));
         return;
@@ -1416,8 +1416,14 @@ AccelerateDMA::AccelerateDMA(BufferCache& buffer_cache_, TextureCache& texture_c
     : buffer_cache{buffer_cache_}, texture_cache{texture_cache_} {}
 
 bool AccelerateDMA::BufferCopy(GPUVAddr src_address, GPUVAddr dest_address, u64 amount) {
-    std::scoped_lock lock{buffer_cache.mutex};
-    return buffer_cache.DMACopy(src_address, dest_address, amount);
+    std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
+    texture_cache.DownloadGpuMemory(dest_address, amount);
+    boost::container::small_vector<std::pair<DAddr, size_t>, 4> gpu_written;
+    if (!buffer_cache.DMACopy(src_address, dest_address, amount, &gpu_written)) {
+        return false;
+    }
+    texture_cache.WriteDmaCopy(src_address, dest_address, amount, gpu_written);
+    return true;
 }
 
 bool AccelerateDMA::BufferClear(GPUVAddr src_address, u64 amount, u32 value) {

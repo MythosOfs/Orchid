@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include "core/core.h"
@@ -770,7 +771,8 @@ void IGeneralService::SetNetworkProfile(HLERequestContext& ctx) {
     const auto* np = reinterpret_cast<const NifmNetworkProfileData*>(data.data());
 
     PendingProfile prof{};
-    prof.ssid_len = np->wireless_setting_data.ssid_length;
+    prof.ssid_len = std::min<u8>(np->wireless_setting_data.ssid_length,
+                                 static_cast<u8>(prof.ssid.size()));
     std::memcpy(prof.ssid.data(), np->wireless_setting_data.ssid.data(), prof.ssid_len);
     std::memcpy(prof.passphrase.data(), np->wireless_setting_data.passphrase.data(),
                 sizeof(prof.passphrase));
@@ -820,11 +822,12 @@ void IGeneralService::GetScanDataV2(HLERequestContext& ctx) {
         const Network::ScanData& s = scans[i];
         auto& ap = rows[i];
 
-        ap.ssid_len = s.ssid_len;
-        std::memcpy(ap.ssid, s.ssid, s.ssid_len);
+        ap.ssid_len = std::min<u8>(s.ssid_len, static_cast<u8>(sizeof(ap.ssid)));
+        std::memcpy(ap.ssid, s.ssid, ap.ssid_len);
         ap.strength = to_bars(s.quality);
 
-        bool is_connected = std::strncmp(net_state.ssid, ap.ssid, ap.ssid_len) == 0 &&
+        bool is_connected = ap.ssid_len < sizeof(net_state.ssid) &&
+                            std::strncmp(net_state.ssid, ap.ssid, ap.ssid_len) == 0 &&
                             net_state.ssid[ap.ssid_len] == '\0';
 
         ap.visible = (is_connected) ? 0 : 1;

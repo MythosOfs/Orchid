@@ -7656,3 +7656,47 @@ a5ec91989 SokolskyNikita/Lichii: Merge of HyperCed macOS/Hypervisor PR #1970; ma
 df46b3775 zortos293/Eglantine: NVN graphics slot declared sizes already honored; Orchid's graphics SSBO path always reads the 16-byte descriptor and StorageBufferSizeLimit uses packed_size up to the kind extent (native bare-pointer sizing applies only to compute).
 894f2c119 Djihads80/Eglantine: Alternate of df46b37751 (same batch, take one); skipped for the same reason, graphics descriptors already honor the declared size word.
 13557c329 zortos293/Eglantine: 65 KiB per-access global-memory routing rewrite targeting an Intel ANV compile hang in Ocarina of Time (#1756); outside Orchid target scope and untestable on Linux RADV host.
+5c7717780 zortos293/Eglantine: Already in main: GetSpan validates every page of the returned span (local 18acb4add0 plus 32a48f0d50 cover the fork's span check).
+58e418db6 zortos293/Eglantine: Already in main: same guest span validation as 5c77177805, covered by local 18acb4add0 and 32a48f0d50.
+ddde5afa3 myshadowww/Lichii: Follow-up of 5c77177805/58e418db65 needing AddressSpaceContains inside GetSpan; main's GetSpan validates every page directly so the addressed gap does not exist.
+d4acca920 zortos293/Eglantine: Already in main: dynarmic code-page invalidation on guest writes is local c721dbaa6b; the remaining fork delta is telemetry.
+9c0d8e06d Amnesia1000/Fritchii: Same fix as d4acca9200 plus a post-copy generation recheck whose failure path only logs counters; main's stale cached_code_generation already forces a refetch (c721dbaa6b).
+4209ee397 joebenberry-afk/Eglantine: Source unreachable: fork repository deleted, commit not fetchable from GitHub or pinned objects.
+73e456354 joebenberry-afk/Eglantine: Source unreachable: repository deleted; it was the alternate of 19e0ca02a, whose fix was ported instead.
+5a374c3a8 joebenberry-afk/Eglantine: Source unreachable: repository deleted; equivalent guest index bounds checks were applied from the ledger description (nvhost_ctrl, nifm, cdma_pusher).
+3e124c2ee zortos293/Eglantine: Source unreachable: commit rewritten upstream, not fetchable from GitHub or pinned objects.
+68dd96d67 Takoroka/Eglantine: Commit not fetchable from the fork remote or pinned objects; no usable description in the ledgers to reconstruct from.
+c24b81e20 luizIK/Kizuna: Duplicate packaging of Lichii #1458/#1459: the #1459 half was ported via a75fda8a9/0b06b1998, the #1458 half (release device ranges inside a span) is already in main's Nx2Release erase_if.
+ffc85c1a4 pavelgajdo/Hokkaido: Smaller alternative to the DMA image coherency chain; the full chain c84935f1e + 36bfb77158 + 47d2368099 + 5565d0b10 was ported instead (WriteDmaCopy marks each destination image with unheld-range awareness, not a blanket WriteGpuMemory).
+5497913a8 cridus/Lichii-for-duskbloods-cridus: Simpler remark-after-store variant; the ledger prefers 1b76672aa as the representative.
+1c143b26a conongnang/Lichii: Stale alternative of the GpuToCpuAddress translation cache (Takoroka 4a0ca4ab7); also carries an env switch EDEN_NX2_NO_TRANSLATION_CACHE.
+f06929ddb elkarbeenus/LakuenPlay: Same subject as 1c143b26a: stale alternative of the translation cache ported from Takoroka 4a0ca4ab7.
+e714dae0f Hydro74000/Edlws: Alternate of deferred page untracking; the ledger names 2dad3dbec as the representative.
+b68bcbf31 rikomusicx-lgtm/Ocarina2: Alternate of deferred page untracking; the ledger names 2dad3dbec as the representative.
+fa5fa150b rikomusicx-lgtm/Ocarina2: Duplicate of the HeapMapper shared_ptr lifetime part of edee10424.
+44de08517 danieljesus/Lichii: Duplicate of 2e12f417f (CPU write lock contention wait).
+a308f9f4b Amnesia1000/Fritchii: Needs retained_image_keepers plus a tick in PendingImageDownload (pending_download.h), infrastructure main lacks; blocked on that base.
+e0ce804b8 Amnesia1000/Fritchii: Same fix as zortos293 043c2ce162 (NULL_IMAGE_VIEW_ID treated as a bound view in UpdateRenderTargets); ledger designates 043c2ce162 as the representative.
+1b76672aa Amnesia1000/Fritchii: Deferred: remark-after-store (g_pages_tracked_generation bump in Gather/UpdatePagesCachedCount plus NoteStoredWrite after stores) needs mutation coverage of the store window; not landed in this dispatch.
+460425c13 Amnesia1000/Fritchii: Deferred: MemoryManager::Unmap member page_stash sharing across calls; small fix but the Unmap audit was not finished in this dispatch.
+4a0ca4ab7 Takoroka/Eglantine: Deferred: GpuToCpuAddress translation cache is a performance feature needing an A/B measurement and the TrackMappingUpdate counters as base.
+c6bc83c4b Takoroka/Eglantine: Deferred: single-page const-buffer fast path builds on the 4a0ca4ab7 translation cache; same A/B requirement.
+2dad3dbec zortos293/Eglantine: Deferred: deferred page untracking changes page lifetime; needs GPU-slot validation of no stale tracked pages after unmap.
+cb27c0f26 ElisonSz/Lichii: Deferred: High risk per ledger; replaces read_trap_generation semantics and requires a GPU A/B against real read traps.
+edee10424 zortos293/Eglantine: Deferred: NX2 HeapMapper shared_ptr lifetime is portable but its variants d6fc9769e/1769f3a27 need a joined decision on mapper ownership.
+be573e405 Takoroka/Eglantine: Deferred: page-table entry-write race mutex; low risk but not landed in this dispatch.
+27726edf5 Hydro74000/Edlws: Deferred: unmap all GPU ranges on nx2 destroy; teardown-path change needs a device-teardown test harness.
+0f8c5d503 zortos293/Eglantine: Deferred: SMMU block recycle changes address allocation; needs GPU-slot validation.
+0334f1f9d Diriande/Fritchii: Deferred: SMMU block recycle variant; same GPU validation requirement as 0f8c5d503.
+2b87033b9 zortos293/Eglantine: Deferred: High risk sparse backing deadlock fix; needs a reproduction or GPU evidence before taking.
+45e977719 conongnang/Lichii: Deferred: guest-write collect variant; overlaps the ported dirty-memory gather paths and needs a dedicated diff against them (env switch must be dropped).
+2e12f417f liomaroliveira/Lichii: Deferred: CPU write lock contention wait; contention A/B evidence required.
+c2bcbee17 Knartzpirat/Eglantine: Deferred: take only the DownloadImageIntoBuffer synchronous finish plus DmaImageId forced-full-sync skip; synchronous readback cost needs an A/B.
+cd6c464d9 zortos293/Eglantine: Deferred: texture lifetime coordinated entry; the three-commit chain (cd6c464d96/0b48a2f74d/d589f95322) needs a dedicated pass.
+0b48a2f74 zortos293/Eglantine: Deferred: part of the texture lifetime chain with cd6c464d96/d589f95322; dedicated pass required.
+d589f9532 zortos293/Eglantine: Deferred: part of the texture lifetime chain with cd6c464d96/0b48a2f74d; dedicated pass required.
+b2fa1e0d3 atmanli/Lichii: Deferred: one-line TransitionImageLayout reorder (barrier before ExchangeInitialization); verified same shape in main but not landed in this dispatch.
+dc388ed83 danieljesus/Lichii: Needs the try/restore around uploads from 64ea088ac6 first (main's UploadInChunks calls UnswizzleImageRows, not the fork's path); dependency unported.
+19dfa543e mastorok/Eglantine: Same fix as 4a55845462 for the ForEachSparseSegment assert-then-deref on an empty optional; representative 4a55845462 sits in the texture upload batch.
+c90904feb tasarren/Lichii: Same fix as triage 64ea088ac6 (recover from failed host scratch allocations); ledger designates 64ea088ac6 as the representative.
+689af71af rdenno/Eglantine: Deferred: sparse tiled image reuse (zero_memory/zero_offset, SparseTilesShareZeroBlock, Image::ResetTiles, SparseTilesUnmap) is a multi-symbol feature absent in main; needs its own port review.

@@ -101,7 +101,9 @@ void CDmaPusher::ExecuteCommand(u32 method, u32 arg) {
         host_processor.ProcessMethod(host1x, Host1x::Control::Method(method), arg);
         break;
     default:
-        thi_regs.reg_array[method] = arg;
+        if (method < ThiRegisters::NUM_REGS) {
+            thi_regs.reg_array[method] = arg;
+        }
         switch (static_cast<ThiMethod>(method)) {
         case ThiMethod::IncSyncpt: {
             const auto syncpoint_id = u32(arg & 0xFF);

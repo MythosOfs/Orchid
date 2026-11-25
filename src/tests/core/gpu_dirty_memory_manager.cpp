@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <functional>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -79,4 +80,54 @@ TEST_CASE("GPUDirtyMemoryManager: a gather during a report reports the write aga
     gathered.clear();
     manager.Gather(gather);
     CHECK(gathered == Written{{addr, 0x40}});
+}
+
+TEST_CASE("GPUDirtyMemoryManager: writes crossing a page boundary are recorded",
+          "[core][gpu_dirty_memory]") {
+    Core::GPUDirtyMemoryManager manager;
+    Written gathered;
+    std::function<void(PAddr, size_t)> gather = [&](PAddr addr, size_t size) {
+        gathered.emplace_back(addr, size);
+    };
+
+    manager.Collect(0x7F8, 0x400);
+    manager.Gather(gather);
+
+    bool saw_first_page = false;
+    bool saw_second_page = false;
+    for (const auto& [addr, size] : gathered) {
+        if (addr < 0x800) {
+            REQUIRE(addr + size <= 0x800);
+            saw_first_page = true;
+        } else {
+            REQUIRE(addr >= 0x800);
+            saw_second_page = true;
+        }
+        REQUIRE(addr >= 0x7C0);
+        REQUIRE(addr + size <= 0xC00);
+    }
+    REQUIRE(saw_first_page);
+    REQUIRE(saw_second_page);
+}
+
+TEST_CASE("GPUDirtyMemoryManager: writes larger than one page are recorded",
+          "[core][gpu_dirty_memory]") {
+    Core::GPUDirtyMemoryManager manager;
+    Written gathered;
+    std::function<void(PAddr, size_t)> gather = [&](PAddr addr, size_t size) {
+        gathered.emplace_back(addr, size);
+    };
+
+    manager.Collect(0x1000, 0x5000);
+    manager.Gather(gather);
+
+    std::set<PAddr> pages;
+    for (const auto& [addr, size] : gathered) {
+        for (PAddr a = addr; a < addr + size; a += 0x40) {
+            pages.insert(a >> 11);
+        }
+    }
+    for (PAddr page = 0x1000 >> 11; page < 0x6000 >> 11; ++page) {
+        REQUIRE(pages.count(page) == 1);
+    }
 }

@@ -20,12 +20,30 @@
 
 namespace {
 
-struct TestRuntime {};
+struct TestStagingMap {
+    std::vector<u8> bytes;
+    std::span<u8> mapped_span{};
+    size_t offset{0};
+};
+
+struct TestRuntime {
+    TestStagingMap DownloadStagingBuffer(size_t size, bool deferred = false) {
+        TestStagingMap map;
+        map.bytes.assign(size, u8{0});
+        map.mapped_span = std::span<u8>{map.bytes};
+        return map;
+    }
+    void Finish() {}
+};
 
 struct TestImage : VideoCommon::ImageBase {
     explicit TestImage(const VideoCommon::NullImageParams& params) : ImageBase(params) {}
     TestImage(TestRuntime&, const VideoCommon::ImageInfo& info, GPUVAddr gpu_addr, VAddr cpu_addr)
         : ImageBase(info, gpu_addr, cpu_addr) {}
+    template <class Copies>
+    void DownloadMemory(TestStagingMap& map, const Copies&) {
+        std::fill(map.mapped_span.begin(), map.mapped_span.end(), u8{0x5A});
+    }
 };
 
 struct TestImageView : VideoCommon::ImageViewBase {
@@ -344,4 +362,29 @@ TEST_CASE("TextureCache: WriteDmaCopy marks destination images the copy actually
         f.cache.WriteDmaCopy(src_gpu, dst_gpu, 0x8000, {});
         CHECK(Access::HasFlag(f.cache, big_image, ImageFlagBits::CpuModified));
     }
+}
+
+TEST_CASE("TextureCache: DownloadGpuMemory downloads only GPU-modified device pieces",
+          "[video_core][texture_cache][gpu_download]") {
+    using Access = VideoCommon::TextureCacheTestAccess;
+    using VideoCommon::ImageFlagBits;
+    Fixture f;
+    f.CreateChannels();
+    f.cache.BindToChannel(1);
+    constexpr GPUVAddr dirty_gpu = 0x400000, clean_gpu = 0x500000;
+    constexpr DAddr dirty_dev = 0x100000, clean_dev = 0x200000;
+    constexpr u64 extent = 0x10000;
+    f.memory.Map(dirty_gpu, dirty_dev, extent, Tegra::PTEKind::PITCH, false);
+    f.memory.Map(clean_gpu, clean_dev, extent, Tegra::PTEKind::PITCH, false);
+
+    const auto dirty_image = Access::Register(f.cache, MakeImageInfo(), dirty_gpu, dirty_dev);
+    Access::SetFlag(f.cache, dirty_image, ImageFlagBits::GpuModified);
+    Access::ClearFlag(f.cache, dirty_image, ImageFlagBits::CpuModified);
+    const auto outside_image = Access::Register(f.cache, MakeImageInfo(), clean_gpu, clean_dev);
+    Access::SetFlag(f.cache, outside_image, ImageFlagBits::GpuModified);
+
+    f.cache.DownloadGpuMemory(dirty_gpu, 0x4000);
+
+    CHECK_FALSE(Access::HasFlag(f.cache, dirty_image, ImageFlagBits::GpuModified));
+    CHECK(Access::HasFlag(f.cache, outside_image, ImageFlagBits::GpuModified));
 }

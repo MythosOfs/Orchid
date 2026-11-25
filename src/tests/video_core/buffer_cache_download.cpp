@@ -228,6 +228,11 @@ struct NativeFixtureCache : VideoCommon::BufferCache<FixtureParams> {
     VideoCommon::BufferCacheChannelInfo& Channel() {
         return *channel_info;
     }
+    FixtureBuffer* ObtainWritten(u64 device_addr, u32 size) {
+        return ObtainCPUBuffer(device_addr, size,
+                               VideoCommon::ObtainBufferSynchronize::NoSynchronize,
+                               VideoCommon::ObtainBufferOperation::MarkAsWritten).first;
+    }
     FixtureBuffer* Obtain(u64 device_addr, u32 size) {
         return ObtainCPUBuffer(device_addr, size,
                                VideoCommon::ObtainBufferSynchronize::NoSynchronize,
@@ -1891,4 +1896,65 @@ TEST_CASE("BufferCache: DMAClear writes every mapped device run and skips the ho
     std::fill(third->bytes.begin(), third->bytes.end(), 0xCC);
     CHECK_FALSE(cache->DMAClear(0x200000, 0x1000, 0));
     CHECK(std::ranges::all_of(third->bytes, [](u8 v) { return v == 0xCC; }));
+}
+
+TEST_CASE("BufferCache: DMACopy reports the destination spans the copy lands GPU-written",
+          "[video_core][buffer_cache][dma_copy]") {
+    const bool old_multi_core = Settings::values.use_multi_core.GetValue();
+    SCOPE_EXIT {
+        Settings::values.use_multi_core.SetValue(old_multi_core);
+    };
+    Settings::values.use_multi_core.SetValue(false);
+    Core::System system;
+    system.Initialize();
+    Kernel::KProcess process(system.Kernel());
+    SCOPE_EXIT {
+        system.Kernel().UnregisterKernelObject(&process);
+    };
+    auto& cpu = process.GetMemory();
+    auto& table = process.GetPageTable().GetImpl();
+    table.Resize(32, 12);
+    cpu.SetCurrentPageTable(process);
+    constexpr u64 phys = 0x80000, guest = 0x200000, src_dev = 0x40000, dst_dev = 0x80000,
+                    extent = 0x10000;
+    system.DeviceMemory().buffer.ClearBackingRegion(phys, 6 * extent, 0);
+    cpu.MapMemoryRegion(table, Common::ProcessAddress{guest}, 6 * extent,
+                        Common::PhysicalAddress{Core::DramMemoryMap::Base + phys},
+                        Common::MemoryPermission::ReadWrite, false);
+    Tegra::MaxwellDeviceMemoryManager manager(system.DeviceMemory());
+    const auto asid = manager.RegisterProcess(&cpu);
+    manager.Map(src_dev, guest, 6 * extent, asid);
+    Tegra::GPU gpu(system, false, false);
+    BindingRasterizer rasterizer(gpu);
+    Tegra::MemoryManager address_space(system, manager);
+    address_space.BindRasterizer(&rasterizer);
+    FixtureRuntime runtime;
+    auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+    cache->SetAddressSpace(address_space);
+    cache->EnableChannelState();
+
+    constexpr GPUVAddr src_gpu = 0x100000, dst_gpu = 0x300000;
+    address_space.Map(src_gpu, src_dev, extent);
+    address_space.Map(dst_gpu, dst_dev, extent);
+
+    std::vector<u8> payload(extent, 0xAA);
+    manager.WriteBlockUnsafe(src_dev, payload.data(), payload.size());
+    cache->Obtain(src_dev, extent);
+    cache->Obtain(dst_dev, extent);
+    cache->ObtainWritten(src_dev + 0x2000, 0x1000);
+
+    boost::container::small_vector<std::pair<DAddr, size_t>, 4> written;
+    CHECK(cache->DMACopy(src_gpu, dst_gpu, extent, &written));
+
+    REQUIRE(written.size() == 1);
+    CHECK(written[0] == std::pair<DAddr, size_t>{dst_dev + 0x2000, 0x1000});
+    std::vector<u8> out(extent);
+    manager.ReadBlockUnsafe(dst_dev, out.data(), out.size());
+    CHECK(std::ranges::all_of(out, [](u8 v) { return v == 0xAA; }));
+    CHECK(cache->IsRegionGpuModified(dst_dev + 0x2000, 0x1000));
+    CHECK_FALSE(cache->IsRegionGpuModified(dst_dev, 0x1000));
+
+    written.clear();
+    CHECK(cache->DMACopy(src_gpu, dst_gpu, 0x1000, &written));
+    CHECK(written.empty());
 }

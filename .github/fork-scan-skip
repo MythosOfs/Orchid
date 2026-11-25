@@ -7663,7 +7663,7 @@ d4acca920 zortos293/Eglantine: Already in main: dynarmic code-page invalidation 
 9c0d8e06d Amnesia1000/Fritchii: Same fix as d4acca9200 plus a post-copy generation recheck whose failure path only logs counters; main's stale cached_code_generation already forces a refetch (c721dbaa6b).
 4209ee397 joebenberry-afk/Eglantine: Source unreachable: fork repository deleted, commit not fetchable from GitHub or pinned objects.
 73e456354 joebenberry-afk/Eglantine: Source unreachable: repository deleted; it was the alternate of 19e0ca02a, whose fix was ported instead.
-5a374c3a8 joebenberry-afk/Eglantine: Source unreachable: repository deleted; equivalent guest index bounds checks were applied from the ledger description (nvhost_ctrl, nifm, cdma_pusher).
+5a374c3a8 joebenberry-afk/Eglantine: Source unreachable: repository deleted, upstream diff unverifiable. Not a port: the guest-index bounds guards in this branch (nvhost_ctrl event_id, nifm ssid_length, cdma_pusher/host1x-nvdec/host1x-vic reg_array) are independently implemented from the ledger's description of the missing checks; credit is to the ledger description, not to an observed upstream patch.
 3e124c2ee zortos293/Eglantine: Source unreachable: commit rewritten upstream, not fetchable from GitHub or pinned objects.
 68dd96d67 Takoroka/Eglantine: Commit not fetchable from the fork remote or pinned objects; no usable description in the ledgers to reconstruct from.
 c24b81e20 luizIK/Kizuna: Duplicate packaging of Lichii #1458/#1459: the #1459 half was ported via a75fda8a9/0b06b1998, the #1458 half (release device ranges inside a span) is already in main's Nx2Release erase_if.

@@ -1856,3 +1856,39 @@ TEST_CASE("BufferCache: fence downloads follow tiling and CPU visibility",
     }
     CHECK_FALSE(runtime.out_of_bounds);
 }
+
+TEST_CASE("BufferCache: DMAClear writes every mapped device run and skips the hole",
+          "[video_core][buffer_cache][dma_clear]") {
+    Core::System system;
+    Tegra::GPU gpu(system, false, false);
+    BindingRasterizer rasterizer(gpu);
+    Core::DeviceMemory physical;
+    Tegra::MaxwellDeviceMemoryManager manager(physical);
+    Tegra::MemoryManager address_space(system, manager);
+    address_space.BindRasterizer(&rasterizer);
+    FixtureRuntime runtime;
+    auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+    cache->SetAddressSpace(address_space);
+    cache->EnableChannelState();
+
+    constexpr GPUVAddr first_gpu = 0x100000, second_gpu = 0x300000;
+    constexpr DAddr first_dev = 0x40000, second_dev = 0x80000;
+    constexpr u64 first_size = 0x10000, second_size = 0x20000;
+    address_space.Map(first_gpu, first_dev, first_size);
+    address_space.Map(second_gpu, second_dev, second_size);
+
+    FixtureBuffer* first = cache->Obtain(first_dev, first_size);
+    FixtureBuffer* second = cache->Obtain(second_dev, second_size);
+    std::fill(first->bytes.begin(), first->bytes.end(), 0xAA);
+    std::fill(second->bytes.begin(), second->bytes.end(), 0xBB);
+
+    constexpr u64 span = second_gpu + second_size - first_gpu;
+    CHECK(cache->DMAClear(first_gpu, span / sizeof(u32), 0));
+    CHECK(std::ranges::all_of(first->bytes, [](u8 v) { return v == 0; }));
+    CHECK(std::ranges::all_of(second->bytes, [](u8 v) { return v == 0; }));
+
+    FixtureBuffer* third = cache->Obtain(first_dev, first_size);
+    std::fill(third->bytes.begin(), third->bytes.end(), 0xCC);
+    CHECK_FALSE(cache->DMAClear(0x200000, 0x1000, 0));
+    CHECK(std::ranges::all_of(third->bytes, [](u8 v) { return v == 0xCC; }));
+}

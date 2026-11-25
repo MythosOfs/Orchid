@@ -108,6 +108,7 @@ add_executable(tests
     video_core/storage_buffer_pointer_tracking.cpp
     video_core/storage_buffer_control_flow.cpp
     video_core/memory_tracker.cpp
+    video_core/memory_manager.cpp
     video_core/buffer_cache_download.cpp
     video_core/report_time.cpp
     video_core/unmapped_read_diagnostic.cpp

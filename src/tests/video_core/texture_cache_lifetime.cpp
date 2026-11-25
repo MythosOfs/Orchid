@@ -127,6 +127,18 @@ struct TextureCacheTestAccess {
                                                                cache.slot_images));
     }
 
+    static bool HasFlag(Cache& cache, ImageId image_id, ImageFlagBits flag) {
+        return True(cache.slot_images[image_id].flags & flag);
+    }
+
+    static void SetFlag(Cache& cache, ImageId image_id, ImageFlagBits flag) {
+        cache.slot_images[image_id].flags |= flag;
+    }
+
+    static void ClearFlag(Cache& cache, ImageId image_id, ImageFlagBits flag) {
+        cache.slot_images[image_id].flags &= ~flag;
+    }
+
     static bool WriteBack(Cache& cache, ImageId image_id, const std::vector<u8>& data) {
         const ImageBase& image = cache.slot_images[image_id];
         return cache.WriteBackImage(image, FullDownloadCopies(image.info), data);
@@ -279,4 +291,57 @@ TEST_CASE("IsFullClear needs the render area to reach the whole image",
     regs.surface_clip.width.Assign(64);
     regs.surface_clip.height.Assign(16);
     CHECK_FALSE(VideoCommon::TextureCacheTestAccess::IsFullClear(fixture.cache, image_id));
+}
+
+TEST_CASE("TextureCache: WriteDmaCopy marks destination images the copy actually covers",
+          "[video_core][texture_cache][dma_copy]") {
+    using Access = VideoCommon::TextureCacheTestAccess;
+    using VideoCommon::ImageFlagBits;
+    Fixture f;
+    f.CreateChannels();
+    f.cache.BindToChannel(1);
+    constexpr GPUVAddr src_gpu = 0x400000, dst_gpu = 0x500000;
+    constexpr DAddr src_dev = 0x100000, dst_dev = 0x200000;
+    constexpr u64 extent = 0x10000;
+    f.memory.Map(src_gpu, src_dev, extent, Tegra::PTEKind::PITCH, false);
+    f.memory.Map(dst_gpu, dst_dev, extent, Tegra::PTEKind::PITCH, false);
+
+    const auto make_dest_image = [&] {
+        const auto id = Access::Register(f.cache, MakeImageInfo(), dst_gpu, dst_dev);
+        Access::ClearFlag(f.cache, id, ImageFlagBits::CpuModified);
+        return id;
+    };
+    const auto written = std::vector<std::pair<DAddr, size_t>>{{dst_dev, 0x8000}};
+
+    SECTION("a plain copy marks the destination image CPU-modified") {
+        const auto dest_image = make_dest_image();
+        f.cache.WriteDmaCopy(src_gpu, dst_gpu, 0x8000, {});
+        CHECK(Access::HasFlag(f.cache, dest_image, ImageFlagBits::CpuModified));
+    }
+    SECTION("an unmapped destination leaves images alone") {
+        const auto dest_image = make_dest_image();
+        f.cache.WriteDmaCopy(src_gpu, 0x600000, 0x8000, {});
+        f.cache.WriteDmaCopy(0x600000, dst_gpu, 0x8000, {});
+        CHECK_FALSE(Access::HasFlag(f.cache, dest_image, ImageFlagBits::CpuModified));
+    }
+    SECTION("buffer-cache GPU writes over the destination stay unheld") {
+        const auto dest_image = make_dest_image();
+        f.cache.WriteDmaCopy(src_gpu, dst_gpu, 0x8000, written);
+        CHECK_FALSE(Access::HasFlag(f.cache, dest_image, ImageFlagBits::CpuModified));
+    }
+    SECTION("GPU-written source bytes mapped into the copy stay unheld") {
+        const auto dest_image = make_dest_image();
+        const auto src_image = Access::Register(f.cache, MakeImageInfo(), src_gpu, src_dev);
+        Access::SetFlag(f.cache, src_image, ImageFlagBits::GpuModified);
+        f.cache.WriteDmaCopy(src_gpu, dst_gpu, 0x8000, {});
+        CHECK_FALSE(Access::HasFlag(f.cache, dest_image, ImageFlagBits::CpuModified));
+    }
+    SECTION("GPU contents outside the copy keep the image unmarked") {
+        const auto big_image = make_dest_image();
+        Access::SetFlag(f.cache, big_image, ImageFlagBits::GpuModified);
+        f.cache.WriteDmaCopy(src_gpu, dst_gpu, 0x1000, {});
+        CHECK_FALSE(Access::HasFlag(f.cache, big_image, ImageFlagBits::CpuModified));
+        f.cache.WriteDmaCopy(src_gpu, dst_gpu, 0x8000, {});
+        CHECK(Access::HasFlag(f.cache, big_image, ImageFlagBits::CpuModified));
+    }
 }

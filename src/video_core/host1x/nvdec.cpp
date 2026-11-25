@@ -35,7 +35,9 @@ Nvdec::~Nvdec() {
 }
 
 void Nvdec::ProcessMethod(u32 method, u32 argument) {
-    regs.reg_array[method] = argument;
+    if (method < NvdecCommon::NvdecRegisters::NUM_REGS) {
+        regs.reg_array[method] = argument;
+    }
 
     switch (method) {
     case NVDEC_REG_INDEX(set_codec_id):

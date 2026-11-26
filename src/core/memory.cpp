@@ -453,6 +453,7 @@ struct Memory::Impl {
 
         const u64 num_pages = ((vaddr + size - 1) >> YUZU_PAGEBITS) - (vaddr >> YUZU_PAGEBITS) + 1;
 
+        std::scoped_lock entry_lock{entry_writes_mutex};
         current_page_table->entries.CommitRegion(vaddr >> YUZU_PAGEBITS, (vaddr >> YUZU_PAGEBITS) + num_pages);
         for (u64 i = 0; i < num_pages; ++i, vaddr += YUZU_PAGESIZE) {
             auto& entry = current_page_table->entries.GetUnchecked(vaddr >> YUZU_PAGEBITS);
@@ -532,6 +533,7 @@ struct Memory::Impl {
         // is different). This assumes the specified GPU address region is contiguous as well.
 
         const u64 num_pages = ((vaddr + size - 1) >> YUZU_PAGEBITS) - (vaddr >> YUZU_PAGEBITS) + 1;
+        std::scoped_lock entry_lock{entry_writes_mutex};
         current_page_table->entries.CommitRegion(vaddr >> YUZU_PAGEBITS, (vaddr >> YUZU_PAGEBITS) + num_pages);
         for (u64 i = 0; i < num_pages; ++i, vaddr += YUZU_PAGESIZE) {
             auto& entry = current_page_table->entries.GetUnchecked(vaddr >> YUZU_PAGEBITS);
@@ -687,6 +689,7 @@ struct Memory::Impl {
         const auto end = base + size;
         ASSERT_MSG(end <= page_table.entries.size(), "out of range mapping at {:016X}", base + page_table.entries.size());
 
+        std::scoped_lock entry_lock{entry_writes_mutex};
         if (!target) {
             ASSERT_MSG(type != Common::PageType::Memory,
                        "Mapping memory page without a pointer @ {:016x}", base * YUZU_PAGESIZE);
@@ -1115,6 +1118,7 @@ struct Memory::Impl {
     static inline std::atomic<u64> next_readback_owner{1};
     const u64 readback_owner{next_readback_owner.fetch_add(1, std::memory_order_relaxed)};
     std::mutex read_trap_mutex;
+    std::mutex entry_writes_mutex;
     std::array<Core::GPUDirtyMemoryManager::ReportedPage, Core::Hardware::NUM_CPU_CORES>
         rasterizer_write_areas{};
     std::array<Common::ScratchBuffer<u32>, Core::Hardware::NUM_CPU_CORES> scratch_buffers{};

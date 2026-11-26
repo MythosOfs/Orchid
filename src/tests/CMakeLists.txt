@@ -56,6 +56,7 @@ add_executable(tests
     core/kip_sections.cpp
     core/kip_truncated.cpp
     core/add_on_application_id.cpp
+    core/entry_writes.cpp
     core/memory_span.cpp
     core/page_heap.cpp
     core/profile_orphans.cpp

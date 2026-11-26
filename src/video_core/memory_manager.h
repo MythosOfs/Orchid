@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <source_location>
 #include <vector>
 #include <boost/container/small_vector.hpp>
@@ -277,8 +278,7 @@ private:
     Common::SparseLargeVector<u32> big_page_table_dev;
 
     std::vector<u64> big_page_continuous;
-    boost::container::small_vector<std::pair<DAddr, std::size_t>, 32> page_stash{};
-    boost::container::small_vector<std::pair<DAddr, std::size_t>, 32> page_stash2{};
+    mutable std::shared_mutex pte_guard;
 
     bool native_tiling{};
     [[nodiscard]] auto TrackMappingUpdate();

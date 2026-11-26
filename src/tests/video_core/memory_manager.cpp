@@ -2,6 +2,9 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 
 #include <algorithm>
+#include <atomic>
+#include <mutex>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -20,9 +23,21 @@ namespace {
 struct CountingRasterizer : Null::RasterizerNull {
     using Null::RasterizerNull::RasterizerNull;
     void ModifyGPUMemory(size_t, GPUVAddr addr, u64 size) override {
+        std::scoped_lock lock(calls_mutex);
         calls.emplace_back(addr, size);
     }
+    void UnmapMemory(DAddr addr, u64 size) override {
+        std::scoped_lock lock(calls_mutex);
+        unmaps.emplace_back(addr, size);
+    }
+    void InnerInvalidation(std::span<const std::pair<DAddr, std::size_t>> sequences) override {
+        std::scoped_lock lock(calls_mutex);
+        inners.assign(sequences.begin(), sequences.end());
+    }
+    std::mutex calls_mutex;
     std::vector<std::pair<GPUVAddr, u64>> calls;
+    std::vector<std::pair<DAddr, u64>> unmaps;
+    std::vector<std::pair<DAddr, std::size_t>> inners;
 };
 
 struct Fixture {
@@ -180,4 +195,133 @@ TEST_CASE("MemoryManager: GetSubmappedCopyPieces zips offset-aligned device runs
     CHECK(mid_run[0].offset == 0x1000);
     CHECK(mid_run[0].size == 0x1000);
     CHECK(mid_run[0].src_mapped);
+}
+
+TEST_CASE("MemoryManager: concurrent page-table ops keep neighbour entries and consistent walks",
+          "[video_core][memory_manager]") {
+    Fixture f;
+    constexpr GPUVAddr base_a = 0x100000, base_b = 0x108000;
+    constexpr DAddr dev_a = 0x40000, dev_b = 0x80000;
+    constexpr std::size_t extent = 0x8000;
+    constexpr int rounds = 200;
+
+    std::atomic<bool> stop{false};
+    std::atomic<bool> walk_fault{false};
+    std::thread reader([&] {
+        while (!stop.load(std::memory_order_relaxed)) {
+            for (const auto& [dev, run_size] :
+                 f.memory.GetSubmappedDeviceRange(base_a, 2 * extent)) {
+                const bool in_a = dev >= dev_a && dev + run_size <= dev_a + extent;
+                const bool in_b = dev >= dev_b && dev + run_size <= dev_b + extent;
+                if (run_size == 0 || (dev & 0xFFF) != 0 || (!in_a && !in_b)) {
+                    walk_fault.store(true, std::memory_order_relaxed);
+                    return;
+                }
+            }
+        }
+    });
+    const auto churn = [&](GPUVAddr base, DAddr dev, bool map_last) {
+        for (int i = 0; i < rounds; ++i) {
+            f.memory.Map(base, dev, extent, Tegra::PTEKind::INVALID, false);
+            f.memory.Unmap(base, extent);
+        }
+        if (map_last) {
+            f.memory.Map(base, dev, extent, Tegra::PTEKind::INVALID, false);
+        } else {
+            f.memory.Unmap(base, extent);
+        }
+    };
+    std::thread writer_a([&] { churn(base_a, dev_a, true); });
+    std::thread writer_b([&] { churn(base_b, dev_b, false); });
+    writer_a.join();
+    writer_b.join();
+    stop.store(true, std::memory_order_relaxed);
+    reader.join();
+
+    CHECK_FALSE(walk_fault.load());
+    const auto runs = f.memory.GetSubmappedDeviceRange(base_a, 2 * extent);
+    REQUIRE(runs.size() == 1);
+    CHECK(runs[0] == std::pair<DAddr, std::size_t>{dev_a, extent});
+}
+
+TEST_CASE("MemoryManager: concurrent big-page ops keep neighbour entries",
+          "[video_core][memory_manager]") {
+    Fixture f;
+    constexpr GPUVAddr base_a = 0x400000, base_b = 0x410000;
+    constexpr DAddr dev_a = 0x40000, dev_b = 0x80000;
+    constexpr std::size_t extent = 0x10000;
+    constexpr int rounds = 200;
+
+    const auto churn = [&](GPUVAddr base, DAddr dev, bool map_last) {
+        for (int i = 0; i < rounds; ++i) {
+            f.memory.Map(base, dev, extent);
+            f.memory.Unmap(base, extent);
+        }
+        if (map_last) {
+            f.memory.Map(base, dev, extent);
+        } else {
+            f.memory.Unmap(base, extent);
+        }
+    };
+    std::thread writer_a([&] { churn(base_a, dev_a, true); });
+    std::thread writer_b([&] { churn(base_b, dev_b, false); });
+    writer_a.join();
+    writer_b.join();
+
+    const auto runs = f.memory.GetSubmappedDeviceRange(base_a, 2 * extent);
+    REQUIRE(runs.size() == 1);
+    CHECK(runs[0] == std::pair<DAddr, std::size_t>{dev_a, extent});
+}
+
+TEST_CASE("MemoryManager: page-table ops report changed runs with their first address",
+          "[video_core][memory_manager]") {
+    Fixture f;
+    f.memory.Map(0x100000, 0x40000, 0x8000, Tegra::PTEKind::INVALID, false);
+    {
+        std::scoped_lock lock(f.rasterizer.calls_mutex);
+        f.rasterizer.calls.clear();
+    }
+    f.memory.Map(0x102000, 0x80000, 0x3000, Tegra::PTEKind::INVALID, false);
+    f.memory.Map(0x106000, 0x90000, 0x2000, Tegra::PTEKind::INVALID, false);
+    REQUIRE(f.rasterizer.calls.size() == 2);
+    CHECK(f.rasterizer.calls[0] == std::pair<GPUVAddr, u64>{0x102000, 0x3000});
+    CHECK(f.rasterizer.calls[1] == std::pair<GPUVAddr, u64>{0x106000, 0x2000});
+
+    f.memory.Map(0x200000, 0xA0000, 0x8000, Tegra::PTEKind::INVALID, false);
+    f.memory.Unmap(0x104000, 0x1000);
+    REQUIRE(f.rasterizer.calls.size() == 4);
+    CHECK(f.rasterizer.calls[2] == std::pair<GPUVAddr, u64>{0x200000, 0x8000});
+    CHECK(f.rasterizer.calls[3] == std::pair<GPUVAddr, u64>{0x104000, 0x1000});
+
+    f.memory.Map(0x400000, 0x40000, 0x20000);
+    f.rasterizer.calls.clear();
+    f.memory.Map(0x400000, 0x80000, 0x20000);
+    f.memory.Map(0x600000, 0xC0000, 0x10000);
+    f.memory.Unmap(0x410000, 0x10000);
+    REQUIRE(f.rasterizer.calls.size() == 3);
+    CHECK(f.rasterizer.calls[0] == std::pair<GPUVAddr, u64>{0x400000, 0x20000});
+    CHECK(f.rasterizer.calls[1] == std::pair<GPUVAddr, u64>{0x600000, 0x10000});
+    CHECK(f.rasterizer.calls[2] == std::pair<GPUVAddr, u64>{0x410000, 0x10000});
+}
+
+TEST_CASE("MemoryManager: Unmap reports the submapped device ranges",
+          "[video_core][memory_manager]") {
+    Fixture f;
+    f.memory.Map(0x100000, 0x40000, 0x10000);
+    f.memory.Map(0x120000, 0x80000, 0x10000);
+    f.memory.Unmap(0x100000, 0x30000);
+    const auto& unmaps = f.rasterizer.unmaps;
+    REQUIRE(unmaps.size() == 2);
+    CHECK(unmaps[0] == std::pair<DAddr, u64>{0x40000, 0x10000});
+    CHECK(unmaps[1] == std::pair<DAddr, u64>{0x80000, 0x10000});
+}
+
+TEST_CASE("MemoryManager: FlushCaching invalidates the submapped device ranges",
+          "[video_core][memory_manager]") {
+    Fixture f;
+    f.memory.Map(0x100000, 0x40000, 0x10000);
+    f.memory.AccumulateInvalidation(0x100040, 0x8000);
+    f.memory.FlushCaching();
+    REQUIRE(f.rasterizer.inners.size() == 1);
+    CHECK(f.rasterizer.inners[0] == std::pair<DAddr, std::size_t>{0x40040, 0x8000});
 }

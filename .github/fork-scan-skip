@@ -7678,13 +7678,11 @@ fa5fa150b rikomusicx-lgtm/Ocarina2: Duplicate of the HeapMapper shared_ptr lifet
 a308f9f4b Amnesia1000/Fritchii: Needs retained_image_keepers plus a tick in PendingImageDownload (pending_download.h), infrastructure main lacks; blocked on that base.
 e0ce804b8 Amnesia1000/Fritchii: Same fix as zortos293 043c2ce162 (NULL_IMAGE_VIEW_ID treated as a bound view in UpdateRenderTargets); ledger designates 043c2ce162 as the representative.
 1b76672aa Amnesia1000/Fritchii: Deferred: remark-after-store (g_pages_tracked_generation bump in Gather/UpdatePagesCachedCount plus NoteStoredWrite after stores) needs mutation coverage of the store window; not landed in this dispatch.
-460425c13 Amnesia1000/Fritchii: Deferred: MemoryManager::Unmap member page_stash sharing across calls; small fix but the Unmap audit was not finished in this dispatch.
 4a0ca4ab7 Takoroka/Eglantine: Deferred: GpuToCpuAddress translation cache is a performance feature needing an A/B measurement and the TrackMappingUpdate counters as base.
 c6bc83c4b Takoroka/Eglantine: Deferred: single-page const-buffer fast path builds on the 4a0ca4ab7 translation cache; same A/B requirement.
 2dad3dbec zortos293/Eglantine: Deferred: deferred page untracking changes page lifetime; needs GPU-slot validation of no stale tracked pages after unmap.
 cb27c0f26 ElisonSz/Lichii: Deferred: High risk per ledger; replaces read_trap_generation semantics and requires a GPU A/B against real read traps.
 edee10424 zortos293/Eglantine: Deferred: NX2 HeapMapper shared_ptr lifetime is portable but its variants d6fc9769e/1769f3a27 need a joined decision on mapper ownership.
-be573e405 Takoroka/Eglantine: Deferred: page-table entry-write race mutex; low risk but not landed in this dispatch.
 27726edf5 Hydro74000/Edlws: Deferred: unmap all GPU ranges on nx2 destroy; teardown-path change needs a device-teardown test harness.
 0f8c5d503 zortos293/Eglantine: Deferred: SMMU block recycle changes address allocation; needs GPU-slot validation.
 0334f1f9d Diriande/Fritchii: Deferred: SMMU block recycle variant; same GPU validation requirement as 0f8c5d503.

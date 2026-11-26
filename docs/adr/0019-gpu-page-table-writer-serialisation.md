@@ -1,7 +1,9 @@
 # 0019. GPU page-table writer serialisation
 
-Status: accepted, 2026-11-26. Symbols: `MemoryManager::pte_guard`, `PageTableOp`,
-`BigPageTableOp`, `Unmap`, `GetSubmappedRangeImpl`, `FlushCaching`.
+Status: accepted, 2026-11-26; amended same day for `notify_guard`.
+Symbols: `MemoryManager::notify_guard`, `MemoryManager::pte_guard`,
+`PageTableOp`, `BigPageTableOp`, `Unmap`, `GetSubmappedRangeImpl`,
+`FlushCaching`.
 
 ## Context
 
@@ -37,6 +39,25 @@ async translate workers and the EXP63 hit-check were not ported.
   the entry commit and the kind publish are one atomic step. `guard` is now
   nested below `pte_guard`; `guard`-only readers never take `pte_guard`, so
   the order stays acyclic.
+- `notify_guard` (`std::mutex`) is acquired in `PageTableOp`,
+  `BigPageTableOp` and `Unmap` *before* `pte_guard` and held through the
+  buffered rasterizer callbacks (`ModifyGPUMemory`, `UnmapMemory`). The whole
+  update+notify sequence is one serialised epoch: a second op cannot commit
+  its PTEs while a first op's notifications are still running, so a stale
+  callback can never invalidate a mapping a later commit already published
+  (the Unmap(A)-after-Map(B) ABA case). Checking `mapping_updates` before a
+  callback is not a substitute — the generation can still move between the
+  check and the cache mutex, and a disjoint op's legitimately needed
+  invalidation must not be skipped.
+- Lock graph: `notify_guard` → `pte_guard` → `guard`. The GPU PTE lock is
+  released before every rasterizer callback, so the cache locks
+  (`texture_cache.mutex`, `buffer_cache.mutex`) are only ever taken *under*
+  `notify_guard`, never under `pte_guard`. Read-only audit: no production
+  `MemoryManager::Map`/`Unmap`/`MapSparse` caller sits under a cache mutex —
+  callers are SVC/nvdrv/host1x service paths; inside the callbacks the caches
+  only run read walks (`ReadBlockUnsafe`, `GetPointer`,
+  `IsFullyMappedRange`, `GpuToCpuAddress`) that are lock-free or take
+  `pte_guard` shared. The graph stays acyclic.
 - Lock order rule: `pte_guard` is a leaf. Nothing inside the exclusive section
   calls the rasterizer or the caches (those take `buffer_cache.mutex`/
   `texture_cache.mutex`), while readers legitimately hold those cache locks when

@@ -46,6 +46,7 @@ struct FixtureBuffer : VideoCommon::BufferBase {
     explicit FixtureBuffer(size_t size)
         : BufferBase(VideoCommon::NullBufferParams{}), bytes(size) {}
     bool sparse{};
+    bool upload_only{};
     // (offset, size) of every MarkUsage call: what the cache told the runtime its GPU work uses.
     std::vector<std::pair<u64, u64>> marked;
     void MarkUsage(u64 offset, u64 size) {
@@ -153,7 +154,9 @@ struct FixtureRuntime {
         freed_ids.push_back(static_cast<size_t>(it - deferred_stages.begin()));
     }
     FixtureStage UploadStagingBuffer(size_t size) {
-        return FixtureStage(size);
+        FixtureStage stage(size);
+        stage.buffer->upload_only = true;
+        return stage;
     }
     bool CanReportMemoryUsage() {
         return false;
@@ -184,24 +187,59 @@ struct FixtureRuntime {
     void PostCopyBarrier() {}
     template <class C>
     void CopyBuffer(std::shared_ptr<FixtureBuffer>& dst, FixtureBuffer& src, const C& copies,
-                    bool sync, bool reorder = false) {
-        CopyBuffer(*dst, src, copies, sync, reorder);
+                    bool, bool = false) {
+        REQUIRE_FALSE(dst->upload_only);
+        for (const auto& c : copies) {
+            QueueCopy(*dst, src, c, dst, {});
+        }
     }
     template <class C>
     void CopyBuffer(FixtureBuffer& dst, std::shared_ptr<FixtureBuffer>& src, const C& copies,
-                    bool sync, bool reorder = false) {
-        CopyBuffer(dst, *src, copies, sync, reorder);
+                    bool, bool = false) {
+        REQUIRE_FALSE(dst.upload_only);
+        for (const auto& c : copies) {
+            QueueCopy(dst, *src, c, {}, src);
+        }
+    }
+    bool defer_copy_exec{};
+    struct PendingCopy {
+        std::shared_ptr<FixtureBuffer> dst_hold;
+        std::shared_ptr<FixtureBuffer> src_hold;
+        FixtureBuffer* dst;
+        const FixtureBuffer* src;
+        VideoCommon::BufferCopy copy;
+    };
+    std::vector<PendingCopy> pending_copies;
+    void RunPendingCopies() {
+        auto pending = std::move(pending_copies);
+        pending_copies.clear();
+        for (const auto& p : pending) {
+            std::memcpy(p.dst->bytes.data() + p.copy.dst_offset,
+                        p.src->bytes.data() + p.copy.src_offset, p.copy.size);
+        }
+    }
+    void QueueCopy(FixtureBuffer& dst, FixtureBuffer& src, const VideoCommon::BufferCopy& c,
+                   std::shared_ptr<FixtureBuffer> dst_hold,
+                   std::shared_ptr<FixtureBuffer> src_hold) {
+        copied.emplace_back(src.CpuAddr(), c.src_offset);
+        if (c.src_offset > src.bytes.size() || c.size > src.bytes.size() - c.src_offset ||
+            c.dst_offset > dst.bytes.size() || c.size > dst.bytes.size() - c.dst_offset) {
+            out_of_bounds = true;
+            return;
+        }
+        if (defer_copy_exec) {
+            pending_copies.push_back(
+                {std::move(dst_hold), std::move(src_hold), &dst, &src, c});
+        } else {
+            std::memcpy(dst.bytes.data() + c.dst_offset, src.bytes.data() + c.src_offset,
+                        c.size);
+        }
     }
     template <class C>
     void CopyBuffer(FixtureBuffer& dst, FixtureBuffer& src, const C& copies, bool, bool = false) {
+        REQUIRE_FALSE(dst.upload_only);
         for (const auto& c : copies) {
-            copied.emplace_back(src.CpuAddr(), c.src_offset);
-            if (c.src_offset > src.bytes.size() || c.size > src.bytes.size() - c.src_offset ||
-                c.dst_offset > dst.bytes.size() || c.size > dst.bytes.size() - c.dst_offset) {
-                out_of_bounds = true;
-                continue;
-            }
-            std::memcpy(dst.bytes.data() + c.dst_offset, src.bytes.data() + c.src_offset, c.size);
+            QueueCopy(dst, src, c, {}, {});
         }
     }
 };
@@ -2445,22 +2483,37 @@ TEST_CASE("BufferCache: DMACopy zero-fills hole pieces without touching unaligne
 
     constexpr GPUVAddr src_gpu = 0x100000, dst_gpu = 0x300000;
     address_space.Map(dst_gpu, dst_dev, 2 * page, Tegra::PTEKind::PITCH, false);
+    runtime.defer_copy_exec = true;
+    const auto guest_bytes = [&](DAddr dev, size_t size) {
+        std::vector<u8> out(size, 0xCC);
+        manager.ReadBlockUnsafe(dev, out.data(), size);
+        return out;
+    };
 
     SECTION("unaliased hole piece with an unaligned tail") {
         std::vector<u8> payload(2 * page, 0x77);
         manager.WriteBlockUnsafe(dst_dev, payload.data(), payload.size());
         CHECK(cache->DMACopy(src_gpu, dst_gpu, page + 3, nullptr));
+        runtime.RunPendingCopies();
         CHECK(std::all_of(dst->bytes.begin() + dst_off, dst->bytes.begin() + dst_off + page + 3,
                           [](u8 v) { return v == 0; }));
         CHECK(dst->bytes[dst_off - 1] == 0xEE);
         CHECK(dst->bytes[dst_off + page + 3] == 0x77);
         CHECK(dst->bytes[dst_off + page + 4] == 0x77);
+        const auto guest = guest_bytes(dst_dev, page + 8);
+        CHECK(std::all_of(guest.begin(), guest.begin() + page + 3,
+                          [](u8 v) { return v == 0; }));
+        CHECK(guest[page + 3] == 0x77);
+        CHECK(guest[page + 4] == 0x77);
+        CHECK(guest[page + 5] == 0x77);
     }
     SECTION("unaligned hole tail next to an aliased copy") {
         address_space.Map(src_gpu, dst_dev, page, Tegra::PTEKind::PITCH, false);
+        runtime.current_tick = 5;
         std::vector<u8> payload(2 * page, 0x5A);
         manager.WriteBlockUnsafe(dst_dev, payload.data(), payload.size());
         CHECK(cache->DMACopy(src_gpu, dst_gpu, page + 3, nullptr));
+        runtime.RunPendingCopies();
         CHECK(std::all_of(dst->bytes.begin() + dst_off,
                           dst->bytes.begin() + dst_off + page,
                           [](u8 v) { return v == 0x5A; }));
@@ -2470,6 +2523,15 @@ TEST_CASE("BufferCache: DMACopy zero-fills hole pieces without touching unaligne
         CHECK(dst->bytes[dst_off + page + 3] == 0x5A);
         CHECK(dst->bytes[dst_off + page + 4] == 0x5A);
         CHECK(std::ranges::any_of(runtime.copied, [](const auto& op) { return op.first == 0; }));
+        const auto guest = guest_bytes(dst_dev, page + 8);
+        CHECK(std::all_of(guest.begin(), guest.begin() + page,
+                          [](u8 v) { return v == 0x5A; }));
+        CHECK(std::all_of(guest.begin() + page, guest.begin() + page + 3,
+                          [](u8 v) { return v == 0; }));
+        CHECK(guest[page + 3] == 0x5A);
+        REQUIRE(runtime.deferred_stages.size() == 1);
+        CHECK(runtime.deferred_stages[0].last_use_tick == runtime.current_tick);
+        CHECK_FALSE(runtime.IsFree(runtime.deferred_stages[0].last_use_tick));
     }
     CHECK_FALSE(runtime.out_of_bounds);
 }

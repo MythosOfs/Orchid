@@ -428,23 +428,16 @@ bool BufferCache<P>::DMACopy(
         }
     }
     const auto clear_piece = [&](Buffer& dest_buffer, u32 dst_offset, u32 size) {
-        const u64 begin = Common::AlignDown<u64>(dst_offset, 4);
-        const u64 end = (std::min)(Common::AlignUp<u64>(dst_offset + size, 4),
-                                   dest_buffer.SizeBytes());
-        if (begin == dst_offset && end == dst_offset + size) {
+        if (dst_offset % 4 == 0 && size % 4 == 0) {
             runtime.ClearBuffer(dest_buffer, dst_offset, size, 0);
             return;
         }
-        auto pad = runtime.UploadStagingBuffer(end - begin);
-        const BufferCopy to_pad{.src_offset = static_cast<u32>(begin),
-                                .dst_offset = static_cast<u32>(pad.offset),
-                                .size = static_cast<u32>(end - begin)};
-        runtime.CopyBuffer(pad.buffer, dest_buffer, std::span{&to_pad, 1}, true);
-        std::memset(pad.mapped_span.data() + (dst_offset - begin), 0, size);
-        const BufferCopy from_pad{.src_offset = static_cast<u32>(pad.offset),
-                                  .dst_offset = static_cast<u32>(begin),
-                                  .size = static_cast<u32>(end - begin)};
-        runtime.CopyBuffer(dest_buffer, pad.buffer, std::span{&from_pad, 1}, true);
+        auto pad = runtime.UploadStagingBuffer(size);
+        std::memset(pad.mapped_span.data(), 0, size);
+        const BufferCopy zero_copy{.src_offset = static_cast<u32>(pad.offset),
+                                   .dst_offset = dst_offset,
+                                   .size = size};
+        runtime.CopyBuffer(dest_buffer, pad.buffer, std::span{&zero_copy, 1}, true, false);
     };
     for (std::size_t i = 0; i < pieces.size(); ++i) {
         if (!needs_device[i]) {

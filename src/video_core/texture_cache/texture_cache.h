@@ -1186,52 +1186,70 @@ void TextureCache<P>::WriteDmaCopy(
     }
     boost::container::small_vector<std::pair<DAddr, size_t>, 8> unheld(gpu_written_dest.begin(),
                                                                      gpu_written_dest.end());
-    const auto note_unheld = [&unheld, &pieces](std::size_t src_off, std::size_t range_size) {
-        for (const auto& piece : pieces) {
-            const std::size_t lo = piece.offset;
-            const std::size_t hi = piece.offset + piece.size;
-            const std::size_t end = src_off + range_size;
-            if (src_off < hi && lo < end) {
-                const std::size_t begin = (std::max)(src_off, lo);
-                unheld.emplace_back(piece.dst_dev + (begin - lo),
-                                    (std::min)(end, hi) - begin);
+    const auto for_each_view = [this](ImageId image_id, const Image& image, auto&& func) {
+        if (True(image.flags & ImageFlagBits::Sparse)) {
+            const auto it = sparse_views.find(image_id);
+            if (it == sparse_views.end()) {
+                return;
             }
+            for (const ImageMapId map_id : it->second) {
+                const ImageMapView& map = slot_map_views[map_id];
+                func(map.cpu_addr, map.size);
+            }
+            return;
         }
+        const ImageMapView& map = slot_map_views[image.map_view_id];
+        func(map.cpu_addr, map.size);
     };
     for (const auto& piece : pieces) {
         if (!piece.src_mapped) {
             continue;
         }
-        const GPUVAddr piece_gpu = src_addr + piece.offset;
-        ForEachImageInRegion(piece.src_dev, piece.size, [&](ImageId, Image& image) {
+        const DAddr src_lo = piece.src_dev;
+        const DAddr src_hi = src_lo + piece.size;
+        ForEachImageInRegion(piece.src_dev, piece.size, [&](ImageId image_id, Image& image) {
             if (False(image.flags & ImageFlagBits::GpuModified)) {
                 return;
             }
-            ForEachSparseSegment(image, [&](GPUVAddr seg_gpu, DAddr, size_t seg_size) {
-                const GPUVAddr seg_end = seg_gpu + seg_size;
-                const GPUVAddr piece_end = piece_gpu + piece.size;
-                if (seg_gpu >= piece_end || seg_end <= piece_gpu) {
-                    return;
+            for_each_view(image_id, image, [&](DAddr seg_dev, size_t seg_size) {
+                const DAddr lo = (std::max)(seg_dev, src_lo);
+                const DAddr hi = (std::min)(seg_dev + seg_size, src_hi);
+                if (lo < hi) {
+                    unheld.emplace_back(piece.dst_dev + (lo - src_lo), hi - lo);
                 }
-                note_unheld((std::max)(seg_gpu, piece_gpu) - src_addr,
-                            (std::min)(seg_end, piece_end) -
-                                (std::max)(seg_gpu, piece_gpu));
             });
         });
     }
-    const GPUVAddr dest_end = dest_addr + size;
+    boost::container::small_vector<std::pair<DAddr, size_t>, 32> written;
+    for (const auto& piece : pieces) {
+        written.emplace_back(piece.dst_dev, piece.size);
+    }
+    std::sort(written.begin(), written.end());
+    const auto fully_written = [&written](DAddr dev, size_t view_size) {
+        DAddr cursor = dev;
+        const DAddr end = dev + view_size;
+        for (const auto& [w_dev, w_size] : written) {
+            if (w_dev <= cursor && cursor < w_dev + w_size) {
+                cursor = w_dev + w_size;
+            }
+            if (cursor >= end) {
+                return true;
+            }
+        }
+        return cursor >= end;
+    };
     for (const auto& piece : pieces) {
         ForEachImageInRegion(piece.dst_dev, piece.size, [&](ImageId image_id, Image& image) {
             bool takes_unheld = false;
             bool fully_covered = true;
-            ForEachSparseSegment(image, [&](GPUVAddr seg_gpu, DAddr seg_dev, size_t seg_size) {
+            for_each_view(image_id, image, [&](DAddr seg_dev, size_t seg_size) {
                 for (const auto& range : unheld) {
                     if (range.first < seg_dev + seg_size &&
                         seg_dev < range.first + range.second) {
                         takes_unheld = true;
                     }
                 }
-                if (seg_gpu < dest_addr || seg_gpu + seg_size > dest_end) {
+                if (!fully_written(seg_dev, seg_size)) {
                     fully_covered = false;
                 }
             });

@@ -492,8 +492,12 @@ TEST_CASE("MemoryManager: device-span maps reject backing outside the device spa
         CHECK(f.memory.GetPageKind(gpu_base) == Tegra::PTEKind::INVALID);
         CHECK(no_callbacks());
     }
-    SECTION("a span overflowing past the device limit is refused") {
-        f.memory.Map(gpu_base, device_limit - 0x800, 0x1000, Tegra::PTEKind::INVALID, false);
+    SECTION("an unaligned span inside the last page maps its floored backing") {
+        f.memory.Map(gpu_base, device_limit - 0x800, 0x800, Tegra::PTEKind::INVALID, false);
+        CHECK(f.memory.GpuToCpuAddress(gpu_base) == device_limit - 0x1000);
+    }
+    SECTION("a multi-page span overflowing the device limit is refused") {
+        f.memory.Map(gpu_base, device_limit - 0x800, 0x2000, Tegra::PTEKind::INVALID, false);
         CHECK_FALSE(f.memory.GpuToCpuAddress(gpu_base).has_value());
         CHECK(f.memory.GetPageKind(gpu_base) == Tegra::PTEKind::INVALID);
         CHECK(no_callbacks());
@@ -512,6 +516,25 @@ TEST_CASE("MemoryManager: device-span maps reject backing outside the device spa
         f.memory.Map(gpu_base + 0x10000, device_limit - 0x10000, 0x20000,
                      Tegra::PTEKind::INVALID, true);
         CHECK_FALSE(f.memory.GpuToCpuAddress(gpu_base + 0x10000).has_value());
+    }
+    SECTION("the published big-page backing, not the request size, decides") {
+        f.memory.Map(gpu_base, device_limit - 0x1000, 5, Tegra::PTEKind::PITCH, false);
+        CHECK(f.memory.GpuToCpuAddress(gpu_base).has_value());
+        CHECK(f.memory.GetPageKind(gpu_base) == Tegra::PTEKind::PITCH);
+
+        f.memory.Map(gpu_base + 0x10000, device_limit - 0x1000, 5,
+                     Tegra::PTEKind::PITCH, true);
+        CHECK_FALSE(f.memory.GpuToCpuAddress(gpu_base + 0x10000).has_value());
+        CHECK(f.memory.GetPageKind(gpu_base + 0x10000) == Tegra::PTEKind::INVALID);
+
+        f.memory.Map(gpu_base + 0x20000, device_limit - 0x8000, 0x8000,
+                     Tegra::PTEKind::PITCH, true);
+        CHECK_FALSE(f.memory.GpuToCpuAddress(gpu_base + 0x20000).has_value());
+
+        f.memory.Map(gpu_base + 0x30000, device_limit - 0x10000, 0x10000,
+                     Tegra::PTEKind::PITCH, true);
+        CHECK(f.memory.GpuToCpuAddress(gpu_base + 0x30000).has_value());
+        CHECK(f.memory.GetPageKind(gpu_base + 0x30000) == Tegra::PTEKind::PITCH);
     }
     SECTION("copy pieces treat a refused map as a normal hole") {
         constexpr GPUVAddr dst_gpu = 0x800000;

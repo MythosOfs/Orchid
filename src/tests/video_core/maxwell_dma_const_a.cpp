@@ -248,3 +248,34 @@ TEST_CASE("MaxwellDMA: a device map outside the device space is refused and stay
     CHECK(out == sentinel);
     CHECK_FALSE(f.memory->GpuToCpuAddress(dst_gpu).has_value());
 }
+
+TEST_CASE("MaxwellDMA: a refused second page still routes through the pitch fallback",
+          "[video_core][maxwell_dma]") {
+    DmaFixture f;
+    constexpr GPUVAddr src_gpu = 0x100000, dst_gpu = 0x200000;
+    constexpr DAddr src_dev = 0x40000, dst_dev = 0x80000;
+    constexpr DAddr device_limit = DAddr{1} << Tegra::MaxwellDeviceMemoryManager::AS_BITS;
+    constexpr u64 extent = 0x2000, page = 0x1000;
+    f.memory->Map(src_gpu, src_dev, extent, Tegra::PTEKind::PITCH, false);
+    f.memory->Map(dst_gpu, dst_dev, page, Tegra::PTEKind::PITCH, false);
+    f.memory->Map(dst_gpu + page, device_limit, page, Tegra::PTEKind::PITCH, false);
+    CHECK_FALSE(f.memory->GpuToCpuAddress(dst_gpu + page).has_value());
+    CHECK(f.memory->GetPageKind(dst_gpu) == Tegra::PTEKind::PITCH);
+
+    std::vector<u8> payload(extent);
+    for (u64 i = 0; i < extent; ++i) {
+        payload[i] = static_cast<u8>(i * 5 + 1);
+    }
+    f.device->WriteBlockUnsafe(src_dev, payload.data(), payload.size());
+    const std::vector<u8> sentinel(page, 0x77);
+    f.device->WriteBlockUnsafe(dst_dev + page, sentinel.data(), sentinel.size());
+
+    f.Copy(src_gpu, dst_gpu, extent);
+    CHECK(f.rasterizer->accelerate.copies == 1);
+
+    std::vector<u8> out0(page), out1(page);
+    f.device->ReadBlockUnsafe(dst_dev, out0.data(), page);
+    f.device->ReadBlockUnsafe(dst_dev + page, out1.data(), page);
+    CHECK(out0 == std::vector<u8>(payload.begin(), payload.begin() + page));
+    CHECK(out1 == sentinel);
+}

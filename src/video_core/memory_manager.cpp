@@ -306,7 +306,11 @@ void MemoryManager::BindRasterizer(VideoCore::RasterizerInterface* rasterizer_) 
 
 GPUVAddr MemoryManager::Map(GPUVAddr gpu_addr, DAddr dev_addr, std::size_t size, PTEKind kind, bool is_big_pages) {
     constexpr DAddr device_limit = DAddr{1} << MaxwellDeviceMemoryManager::AS_BITS;
-    if (size != 0 && (dev_addr >= device_limit || size - 1 >= device_limit - dev_addr)) {
+    const u64 granularity = is_big_pages ? big_page_size : page_size;
+    const DAddr floor_dev = dev_addr & ~DAddr{0xFFF};
+    const u64 published = size / granularity + (size % granularity != 0 ? 1 : 0);
+    if (size != 0 &&
+        (floor_dev >= device_limit || published > (device_limit - floor_dev) / granularity)) {
         LOG_ERROR(HW_GPU,
                   "GPU mapping {:#x}+{:#x} references device backing {:#x} outside the {:#x}-byte "
                   "device space",

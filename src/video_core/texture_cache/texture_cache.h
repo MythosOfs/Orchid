@@ -1253,9 +1253,8 @@ void TextureCache<P>::WriteDmaCopy(
                     fully_covered = false;
                 }
             });
-            if (takes_unheld) {
-                MarkModification(image);
-            } else if (fully_covered || False(image.flags & ImageFlagBits::GpuModified)) {
+            if (!takes_unheld &&
+                (fully_covered || False(image.flags & ImageFlagBits::GpuModified))) {
                 MarkImageWritten(image_id, image, piece.dst_dev, piece.size);
             }
         });

@@ -234,7 +234,7 @@ private:
     inline void SetBigPageContinuous(size_t big_page_index, bool value);
 
     template <bool is_gpu_address>
-    void GetSubmappedRangeImpl(
+    bool GetSubmappedRangeImpl(
         GPUVAddr gpu_addr, std::size_t size,
         boost::container::small_vector<std::pair<std::conditional_t<is_gpu_address, GPUVAddr, DAddr>, std::size_t>, 32>& result) const;
 
@@ -269,6 +269,11 @@ private:
 
     GPUVAddr PageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr dev_addr, size_t size, PTEKind kind, EntryType entry_type);
     GPUVAddr BigPageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr dev_addr, size_t size, PTEKind kind, EntryType entry_type);
+    void PageTableEntries(GPUVAddr gpu_addr, [[maybe_unused]] DAddr dev_addr, size_t size, EntryType entry_type,
+                          boost::container::small_vector<std::pair<GPUVAddr, u64>, 8>& modified_runs);
+    void BigPageTableEntries(GPUVAddr gpu_addr, [[maybe_unused]] DAddr dev_addr, size_t size, EntryType entry_type,
+                             boost::container::small_vector<std::pair<GPUVAddr, u64>, 8>& modified_runs);
+    void PublishKind(GPUVAddr gpu_addr, size_t size, PTEKind kind);
 
     inline EntryType GetEntry(size_t position, bool is_big_page) const;
     inline void SetEntry(size_t position, EntryType entry, bool is_big_page);

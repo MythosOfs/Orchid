@@ -427,6 +427,25 @@ bool BufferCache<P>::DMACopy(
             Nx2NoteListWrite(dst_buffer_ids[interval.piece], interval.addr, interval.size);
         }
     }
+    const auto clear_piece = [&](Buffer& dest_buffer, u32 dst_offset, u32 size) {
+        const u64 begin = Common::AlignDown<u64>(dst_offset, 4);
+        const u64 end = (std::min)(Common::AlignUp<u64>(dst_offset + size, 4),
+                                   dest_buffer.SizeBytes());
+        if (begin == dst_offset && end == dst_offset + size) {
+            runtime.ClearBuffer(dest_buffer, dst_offset, size, 0);
+            return;
+        }
+        auto pad = runtime.UploadStagingBuffer(end - begin);
+        const BufferCopy to_pad{.src_offset = static_cast<u32>(begin),
+                                .dst_offset = static_cast<u32>(pad.offset),
+                                .size = static_cast<u32>(end - begin)};
+        runtime.CopyBuffer(pad.buffer, dest_buffer, std::span{&to_pad, 1}, true);
+        std::memset(pad.mapped_span.data() + (dst_offset - begin), 0, size);
+        const BufferCopy from_pad{.src_offset = static_cast<u32>(pad.offset),
+                                  .dst_offset = static_cast<u32>(begin),
+                                  .size = static_cast<u32>(end - begin)};
+        runtime.CopyBuffer(dest_buffer, pad.buffer, std::span{&from_pad, 1}, true);
+    };
     for (std::size_t i = 0; i < pieces.size(); ++i) {
         if (!needs_device[i]) {
             continue;
@@ -448,13 +467,13 @@ bool BufferCache<P>::DMACopy(
                 runtime.CopyBuffer(dest_buffer, slot_buffers[src_buffer_ids[i]],
                                    std::span{&copy, 1}, true);
             } else {
-                runtime.ClearBuffer(dest_buffer, static_cast<u32>(copy.dst_offset),
-                                    copy.size, 0);
+                clear_piece(dest_buffer, static_cast<u32>(copy.dst_offset),
+                            static_cast<u32>(copy.size));
             }
         }
     }
     if (aliased) {
-        auto staging = runtime.DownloadStagingBuffer(static_cast<size_t>(amount));
+        auto staging = runtime.DownloadStagingBuffer(static_cast<size_t>(amount), true);
         size_t stage_off = staging.offset;
         for (std::size_t i = 0; i < pieces.size(); ++i) {
             const auto& piece = pieces[i];
@@ -470,7 +489,6 @@ bool BufferCache<P>::DMACopy(
             runtime.CopyBuffer(staging.buffer, src_buffer, std::span{&stage_copy, 1}, true);
             stage_off += piece.size;
         }
-        runtime.Finish();
         stage_off = staging.offset;
         for (std::size_t i = 0; i < pieces.size(); ++i) {
             const auto& piece = pieces[i];
@@ -488,11 +506,11 @@ bool BufferCache<P>::DMACopy(
                                    true);
                 stage_off += piece.size;
             } else {
-                runtime.ClearBuffer(dest_buffer,
-                                    static_cast<u32>(dest_buffer.Offset(piece.dst_dev)),
-                                    piece.size, 0);
+                clear_piece(dest_buffer, static_cast<u32>(dest_buffer.Offset(piece.dst_dev)),
+                            static_cast<u32>(piece.size));
             }
         }
+        runtime.FreeDeferredStagingBuffer(staging);
     }
     if (gpu_written_dest) {
         for (const auto& interval : mirrored) {
@@ -515,39 +533,21 @@ bool BufferCache<P>::DMACopy(
             }
         }
     }
-    if (aliased) {
-        // Snapshot all source bytes before writing any destination: overlapping pieces would
-        // otherwise read bytes a previous piece just wrote.
-        tmp_buffer.resize_destructive(static_cast<size_t>(amount));
-        size_t guest_off = 0;
-        for (const auto& piece : pieces) {
-            if (piece.src_mapped) {
-                device_memory.ReadBlockUnsafe(piece.src_dev,
-                                              tmp_buffer.data() + guest_off, piece.size);
-            } else {
-                std::memset(tmp_buffer.data() + guest_off, 0, piece.size);
-            }
-            guest_off += piece.size;
+    tmp_buffer.resize_destructive(static_cast<size_t>(amount));
+    size_t guest_off = 0;
+    for (const auto& piece : pieces) {
+        if (piece.src_mapped) {
+            device_memory.ReadBlockUnsafe(piece.src_dev, tmp_buffer.data() + guest_off,
+                                          piece.size);
+        } else {
+            std::memset(tmp_buffer.data() + guest_off, 0, piece.size);
         }
-        guest_off = 0;
-        for (const auto& piece : pieces) {
-            device_memory.WriteBlockUnsafe(piece.dst_dev, tmp_buffer.data() + guest_off,
-                                           piece.size);
-            guest_off += piece.size;
-        }
-    } else {
-        for (const auto& piece : pieces) {
-            if (piece.src_mapped) {
-                Tegra::Memory::DeviceGuestMemoryScoped<
-                    u8, Tegra::Memory::GuestMemoryFlags::UnsafeReadWrite>
-                    tmp(device_memory, piece.src_dev, piece.size, &tmp_buffer);
-                tmp.SetAddressAndSize(piece.dst_dev, piece.size);
-            } else {
-                tmp_buffer.resize_destructive(piece.size);
-                std::memset(tmp_buffer.data(), 0, piece.size);
-                device_memory.WriteBlockUnsafe(piece.dst_dev, tmp_buffer.data(), piece.size);
-            }
-        }
+        guest_off += piece.size;
+    }
+    guest_off = 0;
+    for (const auto& piece : pieces) {
+        device_memory.WriteBlockUnsafe(piece.dst_dev, tmp_buffer.data() + guest_off, piece.size);
+        guest_off += piece.size;
     }
     if (out_pieces != nullptr) {
         *out_pieces = pieces;

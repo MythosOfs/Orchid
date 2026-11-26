@@ -157,6 +157,14 @@ struct TextureCacheTestAccess {
         return True(cache.slot_images[image_id].flags & flag);
     }
 
+    static u64 ModificationTick(Cache& cache, ImageId image_id) {
+        return cache.slot_images[image_id].modification_tick;
+    }
+
+    static u64 AliasModificationTick(Cache& cache, ImageId image_id) {
+        return cache.slot_images[image_id].alias_modification_tick;
+    }
+
     static void SetFlag(Cache& cache, ImageId image_id, ImageFlagBits flag) {
         cache.slot_images[image_id].flags |= flag;
     }
@@ -442,7 +450,7 @@ TEST_CASE("TextureCache: WriteDmaCopy clips to real mapped segments on both side
     CHECK(Access::HasFlag(f.cache, src_image, ImageFlagBits::GpuModified));
     CHECK(Access::HasFlag(f.cache, dst_written, ImageFlagBits::GpuModified));
     CHECK_FALSE(Access::HasFlag(f.cache, dst_written, ImageFlagBits::CpuModified));
-    CHECK(Access::HasFlag(f.cache, dst_plain, ImageFlagBits::GpuModified));
+    CHECK_FALSE(Access::HasFlag(f.cache, dst_plain, ImageFlagBits::GpuModified));
     CHECK_FALSE(Access::HasFlag(f.cache, dst_plain, ImageFlagBits::CpuModified));
     CHECK_FALSE(Access::HasFlag(f.cache, dst_straddler, ImageFlagBits::GpuModified));
     CHECK(Access::HasFlag(f.cache, dst_straddler, ImageFlagBits::CpuModified));
@@ -503,7 +511,7 @@ TEST_CASE("TextureCache: WriteDmaCopy remaps unheld ranges by piece offset",
 
     f.cache.WriteDmaCopy(src_gpu, dst_gpu, extent, f.memory.GetSubmappedCopyPieces(src_gpu, dst_gpu, extent), {});
 
-    CHECK(Access::HasFlag(f.cache, dst_image, ImageFlagBits::GpuModified));
+    CHECK_FALSE(Access::HasFlag(f.cache, dst_image, ImageFlagBits::GpuModified));
     CHECK_FALSE(Access::HasFlag(f.cache, dst_image, ImageFlagBits::CpuModified));
     CHECK_FALSE(Access::HasFlag(f.cache, dst_tail, ImageFlagBits::GpuModified));
     CHECK(Access::HasFlag(f.cache, dst_tail, ImageFlagBits::CpuModified));
@@ -565,7 +573,7 @@ TEST_CASE("TextureCache: WriteDmaCopy tracks GPU-current sources across aliased 
     f.cache.WriteDmaCopy(src_gpu_alias, dst_gpu, extent,
                          f.memory.GetSubmappedCopyPieces(src_gpu_alias, dst_gpu, extent), {});
 
-    CHECK(Access::HasFlag(f.cache, dst_image, ImageFlagBits::GpuModified));
+    CHECK_FALSE(Access::HasFlag(f.cache, dst_image, ImageFlagBits::GpuModified));
     CHECK_FALSE(Access::HasFlag(f.cache, dst_image, ImageFlagBits::CpuModified));
 }
 
@@ -623,4 +631,43 @@ TEST_CASE("TextureCache: WriteDmaCopy needs every registered sparse view covered
     f.cache.WriteDmaCopy(src_gpu, dst_gpu, extent,
                          f.memory.GetSubmappedCopyPieces(src_gpu, dst_gpu, extent), {});
     CHECK(Access::HasFlag(f.cache, dst_image, ImageFlagBits::CpuModified));
+}
+
+TEST_CASE("TextureCache: WriteDmaCopy leaves unheld images' authority and tick untouched",
+          "[video_core][texture_cache][dma_copy]") {
+    using Access = VideoCommon::TextureCacheTestAccess;
+    using VideoCommon::ImageFlagBits;
+    Fixture f;
+    f.CreateChannels();
+    f.cache.BindToChannel(1);
+    constexpr GPUVAddr src_gpu = 0x400000, dst_gpu = 0x600000;
+    constexpr DAddr src_dev = 0x100000, dst_dev = 0x300000;
+    constexpr u64 page = 0x1000, extent = 0x4000;
+    f.memory.Map(src_gpu, src_dev, extent, Tegra::PTEKind::PITCH, false);
+    f.memory.Map(dst_gpu, dst_dev, extent, Tegra::PTEKind::PITCH, false);
+
+    const auto dirty = Access::Register(f.cache, MakeImageInfo(), dst_gpu + page, dst_dev + page);
+    Access::SetFlag(f.cache, dirty, ImageFlagBits::GpuModified);
+    Access::ClearFlag(f.cache, dirty, ImageFlagBits::CpuModified);
+    const auto clean = Access::Register(f.cache, MakeImageInfo(), dst_gpu + 3 * page,
+                                        dst_dev + 3 * page);
+    Access::ClearFlag(f.cache, clean, ImageFlagBits::CpuModified);
+    const u64 dirty_tick = Access::ModificationTick(f.cache, dirty);
+    const u64 dirty_alias_tick = Access::AliasModificationTick(f.cache, dirty);
+    const u64 clean_tick = Access::ModificationTick(f.cache, clean);
+    const u64 clean_alias_tick = Access::AliasModificationTick(f.cache, clean);
+
+    const std::array<std::pair<DAddr, size_t>, 2> written{
+        {{dst_dev + page, page}, {dst_dev + 3 * page, page}}};
+    f.cache.WriteDmaCopy(src_gpu, dst_gpu, extent,
+                         f.memory.GetSubmappedCopyPieces(src_gpu, dst_gpu, extent), written);
+
+    CHECK(Access::HasFlag(f.cache, dirty, ImageFlagBits::GpuModified));
+    CHECK_FALSE(Access::HasFlag(f.cache, dirty, ImageFlagBits::CpuModified));
+    CHECK(Access::ModificationTick(f.cache, dirty) == dirty_tick);
+    CHECK(Access::AliasModificationTick(f.cache, dirty) == dirty_alias_tick);
+    CHECK_FALSE(Access::HasFlag(f.cache, clean, ImageFlagBits::GpuModified));
+    CHECK_FALSE(Access::HasFlag(f.cache, clean, ImageFlagBits::CpuModified));
+    CHECK(Access::ModificationTick(f.cache, clean) == clean_tick);
+    CHECK(Access::AliasModificationTick(f.cache, clean) == clean_alias_tick);
 }

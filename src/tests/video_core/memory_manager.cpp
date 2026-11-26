@@ -171,4 +171,13 @@ TEST_CASE("MemoryManager: GetSubmappedCopyPieces zips offset-aligned device runs
     REQUIRE(swapped.size() == 1);
     CHECK_FALSE(swapped[0].src_mapped);
     CHECK(swapped[0].dst_dev == 0x60000);
+
+    f.memory.Map(0x301000, 0xC0000, 0x1000, Tegra::PTEKind::INVALID, false);
+    const auto mid_run = f.memory.GetSubmappedCopyPieces(0x100000, 0x300000, 0x2000);
+    REQUIRE(mid_run.size() == 1);
+    CHECK(mid_run[0].src_dev == 0x41000);
+    CHECK(mid_run[0].dst_dev == 0xC0000);
+    CHECK(mid_run[0].offset == 0x1000);
+    CHECK(mid_run[0].size == 0x1000);
+    CHECK(mid_run[0].src_mapped);
 }

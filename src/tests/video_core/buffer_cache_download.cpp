@@ -31,6 +31,7 @@
 #include "video_core/gpu.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/memory_manager.h"
+#include "video_core/nx2.h"
 #include "video_core/renderer_null/null_rasterizer.h"
 
 namespace {
@@ -114,6 +115,7 @@ struct FixtureRuntime {
     };
     u64 current_tick{};
     u64 gpu_tick{};
+    u64 finishes = 0;
     std::vector<DeferredStage> deferred_stages;
     std::vector<size_t> allocation_ids;
     std::vector<size_t> freed_ids;
@@ -159,7 +161,9 @@ struct FixtureRuntime {
     u64 GetDeviceLocalMemory() {
         return 0;
     }
-    void Finish() {}
+    void Finish() {
+        ++finishes;
+    }
     u64 CurrentTick() {
         return current_tick;
     }
@@ -235,6 +239,12 @@ struct NativeFixtureCache : VideoCommon::BufferCache<FixtureParams> {
                                VideoCommon::ObtainBufferOperation::MarkAsWritten).first;
     }
     FixtureBuffer* Obtain(u64 device_addr, u32 size) {
+        return ObtainCPUBuffer(device_addr, size,
+                               VideoCommon::ObtainBufferSynchronize::NoSynchronize,
+                               VideoCommon::ObtainBufferOperation::DoNothing)
+            .first;
+    }
+    FixtureBuffer* Probe(u64 device_addr, u32 size) {
         return ObtainCPUBuffer(device_addr, size,
                                VideoCommon::ObtainBufferSynchronize::NoSynchronize,
                                VideoCommon::ObtainBufferOperation::DoNothing)
@@ -1902,10 +1912,13 @@ TEST_CASE("BufferCache: DMAClear writes every mapped device run and skips the ho
 TEST_CASE("BufferCache: DMACopy reports the destination spans the copy lands GPU-written",
           "[video_core][buffer_cache][dma_copy]") {
     const bool old_multi_core = Settings::values.use_multi_core.GetValue();
+    const auto old_fence = Settings::values.gpu_fence_behavior.GetValue();
     SCOPE_EXIT {
         Settings::values.use_multi_core.SetValue(old_multi_core);
+        Settings::values.gpu_fence_behavior.SetValue(old_fence);
     };
     Settings::values.use_multi_core.SetValue(false);
+    Settings::values.gpu_fence_behavior.SetValue(Settings::GpuFenceBehavior::Balanced);
     Core::System system;
     system.Initialize();
     Kernel::KProcess process(system.Kernel());
@@ -1938,15 +1951,30 @@ TEST_CASE("BufferCache: DMACopy reports the destination spans the copy lands GPU
     address_space.Map(src_gpu, src_dev, extent);
     address_space.Map(dst_gpu, dst_dev, extent);
 
+    const bool old_ampere = Tegra::g_nx2_ampere.load();
+    SCOPE_EXIT {
+        Tegra::g_nx2_ampere.store(old_ampere);
+    };
+    Tegra::g_nx2_ampere.store(true);
+    constexpr u64 nx2_page = (dst_dev + 0x2000) >> Tegra::Nx2WrittenPageBits;
+    auto& nx2_word = Tegra::g_nx2_gpu_written_pages[nx2_page / 64];
+    const u64 nx2_bit = u64{1} << (nx2_page % 64);
+    nx2_word.fetch_and(~nx2_bit);
+    SCOPE_EXIT {
+        nx2_word.fetch_and(~nx2_bit);
+    };
+
     std::vector<u8> payload(extent, 0xAA);
     manager.WriteBlockUnsafe(src_dev, payload.data(), payload.size());
     cache->Obtain(src_dev, extent);
     cache->Obtain(dst_dev, extent);
     cache->ObtainWritten(src_dev + 0x2000, 0x1000);
+    cache->NoteCpuRead(dst_dev + 0x2000, 0x1000);
 
     boost::container::small_vector<std::pair<DAddr, size_t>, 4> written;
     CHECK(cache->DMACopy(src_gpu, dst_gpu, extent, &written));
 
+    CHECK(runtime.finishes == 1);
     REQUIRE(written.size() == 1);
     CHECK(written[0] == std::pair<DAddr, size_t>{dst_dev + 0x2000, 0x1000});
     std::vector<u8> out(extent);
@@ -1954,6 +1982,7 @@ TEST_CASE("BufferCache: DMACopy reports the destination spans the copy lands GPU
     CHECK(std::ranges::all_of(out, [](u8 v) { return v == 0xAA; }));
     CHECK(cache->IsRegionGpuModified(dst_dev + 0x2000, 0x1000));
     CHECK_FALSE(cache->IsRegionGpuModified(dst_dev, 0x1000));
+    CHECK((nx2_word.load() & nx2_bit) != 0);
 
     written.clear();
     CHECK(cache->DMACopy(src_gpu, dst_gpu, 0x1000, &written));
@@ -1979,13 +2008,13 @@ TEST_CASE("BufferCache: DMACopy covers every mapped run and zero-fills source ho
     cpu.SetCurrentPageTable(process);
     constexpr u64 phys = 0x80000, guest = 0x200000, src_dev_a = 0x40000, src_dev_b = 0x80000,
                     dst_dev = 0xA0000, extent = 0x10000;
-    system.DeviceMemory().buffer.ClearBackingRegion(phys, 8 * extent, 0);
-    cpu.MapMemoryRegion(table, Common::ProcessAddress{guest}, 8 * extent,
+    system.DeviceMemory().buffer.ClearBackingRegion(phys, 0x200000, 0);
+    cpu.MapMemoryRegion(table, Common::ProcessAddress{guest}, 0x200000,
                         Common::PhysicalAddress{Core::DramMemoryMap::Base + phys},
                         Common::MemoryPermission::ReadWrite, false);
     Tegra::MaxwellDeviceMemoryManager manager(system.DeviceMemory());
     const auto asid = manager.RegisterProcess(&cpu);
-    manager.Map(src_dev_a, guest, 8 * extent, asid);
+    manager.Map(src_dev_a, guest, 0x200000, asid);
     Tegra::GPU gpu(system, false, false);
     BindingRasterizer rasterizer(gpu);
     Tegra::MemoryManager address_space(system, manager);
@@ -2027,6 +2056,28 @@ TEST_CASE("BufferCache: DMACopy covers every mapped run and zero-fills source ho
     }
     CHECK(src_copies == 2);
     CHECK_FALSE(runtime.out_of_bounds);
+
+    runtime.copied.clear();
+    constexpr GPUVAddr src_gpu2 = 0x400000, dst_gpu2 = 0x600000;
+    constexpr DAddr low_dst = 0x100000, src_dev_c = 0x220000;
+    constexpr u64 hole = 0x110000;
+    address_space.Map(src_gpu2 + hole, src_dev_c, page, Tegra::PTEKind::PITCH, false);
+    address_space.Map(dst_gpu2, low_dst, hole + page, Tegra::PTEKind::PITCH, false);
+    cache->Obtain(src_dev_c, page);
+    cache->Obtain(low_dst, hole + page);
+    cache->ObtainWritten(0, page);
+    runtime.copied.clear();
+    CHECK(cache->DMACopy(src_gpu2, dst_gpu2, hole + page, nullptr));
+    CHECK_FALSE(cache->IsRegionGpuModified(low_dst, page));
+    const auto copies_from = [&runtime](u64 cpu_addr) {
+        return std::ranges::count_if(runtime.copied, [cpu_addr](const auto& op) {
+            return op.first == cpu_addr;
+        });
+    };
+    CHECK(copies_from(src_dev_c) == 1);
+    CHECK(copies_from(0) == 3);
+    CHECK(runtime.copied.size() == 4);
+    CHECK_FALSE(runtime.out_of_bounds);
 }
 
 TEST_CASE("BufferCache: DMACopy snapshots overlapping source and destination",
@@ -2063,26 +2114,116 @@ TEST_CASE("BufferCache: DMACopy snapshots overlapping source and destination",
     cache->SetAddressSpace(address_space);
     cache->EnableChannelState();
 
-    constexpr GPUVAddr src_gpu = 0x100000, dst_gpu = 0x300000;
-    constexpr u64 shift = 0x4000;
-    address_space.Map(src_gpu, base_dev, extent, Tegra::PTEKind::PITCH, false);
+    constexpr GPUVAddr src_gpu = 0x100000, dst_gpu = 0x300000, fill_gpu = 0x500000;
+    constexpr u64 shift = 0x4000, hole = 0x2000;
+    address_space.Map(src_gpu, base_dev, extent - hole, Tegra::PTEKind::PITCH, false);
     address_space.Map(dst_gpu, base_dev + shift, extent, Tegra::PTEKind::PITCH, false);
+    address_space.Map(fill_gpu, base_dev, extent, Tegra::PTEKind::PITCH, false);
 
     std::vector<u8> payload(extent);
     for (u64 i = 0; i < extent; ++i) {
         payload[i] = static_cast<u8>(i % 251);
     }
     manager.WriteBlockUnsafe(base_dev, payload.data(), payload.size());
-    cache->Obtain(base_dev, extent);
-    cache->Obtain(base_dev + shift, extent);
+    FixtureBuffer* src_buf = cache->Obtain(base_dev, extent);
+    FixtureBuffer* dst_buf = cache->Obtain(base_dev + shift, extent);
+
+    CHECK(cache->DMACopy(fill_gpu, dst_gpu, extent, nullptr));
+    runtime.copied.clear();
+    src_buf->marked.clear();
+    CHECK(cache->DMACopy(src_gpu, dst_gpu, extent, nullptr));
+
+    const auto stage_copies = std::ranges::count_if(
+        runtime.copied, [](const auto& op) { return op.first == 0; });
+    CHECK(runtime.copied.size() == 2);
+    CHECK(stage_copies == 1);
+    CHECK(src_buf->marked.size() == 3);
+    const u64 dst_off = base_dev + shift - dst_buf->CpuAddr();
+    CHECK(std::all_of(dst_buf->bytes.begin() + dst_off + extent - hole,
+                      dst_buf->bytes.begin() + dst_off + extent,
+                      [](u8 v) { return v == 0; }));
+
+    std::vector<u8> expected(payload.begin(), payload.begin() + shift);
+    expected.insert(expected.end(), payload.begin(), payload.begin() + hole);
+    expected.resize(extent, 0);
+    std::vector<u8> out(extent);
+    manager.ReadBlockUnsafe(base_dev + shift, out.data(), out.size());
+    CHECK(out == expected);
+    CHECK(std::ranges::any_of(runtime.copied,
+                              [](const auto& op) { return op.first == 0; }));
+    CHECK_FALSE(runtime.out_of_bounds);
+}
+
+TEST_CASE("BufferCache: DMACopy snapshots when a later source overlaps an earlier destination",
+          "[video_core][buffer_cache][dma_copy]") {
+    const bool old_multi_core = Settings::values.use_multi_core.GetValue();
+    SCOPE_EXIT {
+        Settings::values.use_multi_core.SetValue(old_multi_core);
+    };
+    Settings::values.use_multi_core.SetValue(false);
+    Core::System system;
+    system.Initialize();
+    Kernel::KProcess process(system.Kernel());
+    SCOPE_EXIT {
+        system.Kernel().UnregisterKernelObject(&process);
+    };
+    auto& cpu = process.GetMemory();
+    auto& table = process.GetPageTable().GetImpl();
+    table.Resize(32, 12);
+    cpu.SetCurrentPageTable(process);
+    constexpr u64 phys = 0x80000, guest = 0x200000, extent = 0x8000;
+    constexpr DAddr src_dev_a = 0x50000, src_dev_b = 0x46000, dst_dev_a = 0x44000,
+                    dst_dev_b = 0x60000;
+    system.DeviceMemory().buffer.ClearBackingRegion(phys, 0x200000, 0);
+    cpu.MapMemoryRegion(table, Common::ProcessAddress{guest}, 0x200000,
+                        Common::PhysicalAddress{Core::DramMemoryMap::Base + phys},
+                        Common::MemoryPermission::ReadWrite, false);
+    Tegra::MaxwellDeviceMemoryManager manager(system.DeviceMemory());
+    const auto asid = manager.RegisterProcess(&cpu);
+    manager.Map(0x40000, guest, 0x200000, asid);
+    Tegra::GPU gpu(system, false, false);
+    BindingRasterizer rasterizer(gpu);
+    Tegra::MemoryManager address_space(system, manager);
+    address_space.BindRasterizer(&rasterizer);
+    FixtureRuntime runtime;
+    auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+    cache->SetAddressSpace(address_space);
+    cache->EnableChannelState();
+
+    constexpr GPUVAddr src_gpu = 0x100000, dst_gpu = 0x300000;
+    address_space.Map(src_gpu, src_dev_a, extent / 2, Tegra::PTEKind::PITCH, false);
+    address_space.Map(src_gpu + extent / 2, src_dev_b, extent / 2, Tegra::PTEKind::PITCH,
+                      false);
+    address_space.Map(dst_gpu, dst_dev_a, extent / 2, Tegra::PTEKind::PITCH, false);
+    address_space.Map(dst_gpu + extent / 2, dst_dev_b, extent / 2, Tegra::PTEKind::PITCH,
+                      false);
+
+    std::vector<u8> payload_a(extent / 2), payload_b(extent / 2);
+    for (u64 i = 0; i < extent / 2; ++i) {
+        payload_a[i] = static_cast<u8>(i % 251);
+        payload_b[i] = static_cast<u8>((i * 7 + 3) % 251);
+    }
+    manager.WriteBlockUnsafe(src_dev_a, payload_a.data(), payload_a.size());
+    manager.WriteBlockUnsafe(src_dev_b, payload_b.data(), payload_b.size());
+    cache->Obtain(src_dev_a, extent / 2);
+    cache->Obtain(src_dev_b, extent / 2);
+    cache->Obtain(dst_dev_a, extent / 2);
+    cache->Obtain(dst_dev_b, extent / 2);
+    runtime.copied.clear();
 
     CHECK(cache->DMACopy(src_gpu, dst_gpu, extent, nullptr));
 
-    std::vector<u8> out(extent);
-    manager.ReadBlockUnsafe(base_dev + shift, out.data(), out.size());
-    CHECK(out == payload);
-    CHECK(std::ranges::any_of(runtime.copied,
-                              [](const auto& op) { return op.first == 0; }));
+    const auto copies_from = [&runtime](u64 cpu_addr) {
+        return std::ranges::count_if(runtime.copied, [cpu_addr](const auto& op) {
+            return op.first == cpu_addr;
+        });
+    };
+    CHECK(copies_from(src_dev_a) == 1);
+    std::vector<u8> out_a(extent / 2), out_b(extent / 2);
+    manager.ReadBlockUnsafe(dst_dev_a, out_a.data(), out_a.size());
+    manager.ReadBlockUnsafe(dst_dev_b, out_b.data(), out_b.size());
+    CHECK(out_a == payload_a);
+    CHECK(out_b == payload_b);
     CHECK_FALSE(runtime.out_of_bounds);
 }
 

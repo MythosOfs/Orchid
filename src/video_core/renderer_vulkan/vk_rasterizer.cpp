@@ -1927,13 +1927,15 @@ bool AccelerateDMA::BufferCopy(GPUVAddr src_address, GPUVAddr dest_address, u64 
     std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
     buffer_cache.Nx2CollectListCopies(true);
     boost::container::small_vector<std::pair<DAddr, size_t>, 4> gpu_written;
-    const bool copied = buffer_cache.DMACopy(src_address, dest_address, amount, &gpu_written);
+    boost::container::small_vector<Tegra::MemoryManager::SubmappedCopyPiece, 32> pieces;
+    const bool copied =
+        buffer_cache.DMACopy(src_address, dest_address, amount, &gpu_written, &pieces);
     if (buffer_cache.Nx2CopyListPages(scheduler.CurrentTick())) {
         scheduler.Flush();
     }
     buffer_cache.Nx2CollectListCopies(false);
     if (copied) {
-        texture_cache.WriteDmaCopy(src_address, dest_address, amount, gpu_written);
+        texture_cache.WriteDmaCopy(src_address, dest_address, amount, pieces, gpu_written);
     }
     return copied;
 }

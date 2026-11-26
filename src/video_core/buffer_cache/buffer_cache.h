@@ -323,7 +323,8 @@ void BufferCache<P>::ClearDownload(DAddr device_addr, u64 size) {
 template <class P>
 bool BufferCache<P>::DMACopy(
     GPUVAddr src_address, GPUVAddr dest_address, u64 amount,
-    boost::container::small_vector<std::pair<DAddr, size_t>, 4>* gpu_written_dest) {
+    boost::container::small_vector<std::pair<DAddr, size_t>, 4>* gpu_written_dest,
+    boost::container::small_vector<Tegra::MemoryManager::SubmappedCopyPiece, 32>* out_pieces) {
     if (amount > std::numeric_limits<u32>::max()) {
         return false;
     }
@@ -547,6 +548,9 @@ bool BufferCache<P>::DMACopy(
                 device_memory.WriteBlockUnsafe(piece.dst_dev, tmp_buffer.data(), piece.size);
             }
         }
+    }
+    if (out_pieces != nullptr) {
+        *out_pieces = pieces;
     }
     return true;
 }

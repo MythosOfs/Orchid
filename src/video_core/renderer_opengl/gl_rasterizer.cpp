@@ -1422,10 +1422,11 @@ AccelerateDMA::AccelerateDMA(BufferCache& buffer_cache_, TextureCache& texture_c
 bool AccelerateDMA::BufferCopy(GPUVAddr src_address, GPUVAddr dest_address, u64 amount) {
     std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
     boost::container::small_vector<std::pair<DAddr, size_t>, 4> gpu_written;
-    if (!buffer_cache.DMACopy(src_address, dest_address, amount, &gpu_written)) {
+    boost::container::small_vector<Tegra::MemoryManager::SubmappedCopyPiece, 32> pieces;
+    if (!buffer_cache.DMACopy(src_address, dest_address, amount, &gpu_written, &pieces)) {
         return false;
     }
-    texture_cache.WriteDmaCopy(src_address, dest_address, amount, gpu_written);
+    texture_cache.WriteDmaCopy(src_address, dest_address, amount, pieces, gpu_written);
     return true;
 }
 

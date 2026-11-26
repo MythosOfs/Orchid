@@ -2039,7 +2039,21 @@ TEST_CASE("BufferCache: DMACopy covers every mapped run and zero-fills source ho
     std::fill(dst->bytes.begin(), dst->bytes.end(), 0xFF);
 
     boost::container::small_vector<std::pair<DAddr, size_t>, 4> written;
-    CHECK(cache->DMACopy(src_gpu, dst_gpu, 3 * page, &written));
+    boost::container::small_vector<Tegra::MemoryManager::SubmappedCopyPiece, 32> pieces;
+    CHECK(cache->DMACopy(src_gpu, dst_gpu, 3 * page, &written, &pieces));
+    REQUIRE(pieces.size() == 3);
+    CHECK(pieces[0].src_mapped);
+    CHECK(pieces[0].src_dev == src_dev_a);
+    CHECK(pieces[0].dst_dev == dst_dev);
+    CHECK(pieces[0].offset == 0);
+    CHECK(pieces[0].size == page);
+    CHECK_FALSE(pieces[1].src_mapped);
+    CHECK(pieces[1].dst_dev == dst_dev + page);
+    CHECK(pieces[1].offset == page);
+    CHECK(pieces[1].size == page);
+    CHECK(pieces[2].src_mapped);
+    CHECK(pieces[2].src_dev == src_dev_b);
+    CHECK(pieces[2].dst_dev == dst_dev + 2 * page);
 
     std::vector<u8> out(3 * page);
     manager.ReadBlockUnsafe(dst_dev, out.data(), out.size());
@@ -2308,4 +2322,27 @@ TEST_CASE("BufferCache: ObtainIndirectBuffer rejects unmapped and misaligned ran
     const auto again = VideoCommon::ObtainIndirectBuffer(*cache, args_gpu);
     REQUIRE(again.has_value());
     CHECK(cache->IsRegionGpuModified(dev, 12));
+
+    constexpr GPUVAddr crossing = args_gpu + page - 4;
+    CHECK_FALSE(VideoCommon::ObtainIndirectBuffer(*cache, crossing).has_value());
+
+    address_space.Map(args_gpu + page, dev + page, page, Tegra::PTEKind::PITCH, false);
+    const auto contiguous = VideoCommon::ObtainIndirectBuffer(*cache, crossing);
+    REQUIRE(contiguous.has_value());
+    CHECK(contiguous->second % sizeof(u32) == 0);
+    CHECK(contiguous->first->SizeBytes() >=
+          static_cast<u64>(contiguous->second) + 12);
+
+    const std::array<u8, 12> args{4, 3, 2, 1, 8, 7, 6, 5, 12, 11, 10, 9};
+    manager.WriteBlockUnsafe(dev + page - 4, args.data(), args.size());
+    cache->WriteMemory(dev + page - 4, 12);
+    const auto with_args = VideoCommon::ObtainIndirectBuffer(*cache, crossing);
+    REQUIRE(with_args.has_value());
+    CHECK(std::equal(args.begin(), args.end(),
+                     with_args->first->bytes.begin() + with_args->second));
+
+    address_space.Map(args_gpu + page, dev + 0x8000, page, Tegra::PTEKind::PITCH, false);
+    CHECK_FALSE(VideoCommon::ObtainIndirectBuffer(*cache, crossing).has_value());
+
+    CHECK_FALSE(VideoCommon::ObtainIndirectBuffer(*cache, args_gpu + 2).has_value());
 }

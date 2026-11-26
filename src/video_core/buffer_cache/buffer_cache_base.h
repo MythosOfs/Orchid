@@ -362,7 +362,13 @@ public:
 
     bool DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 amount,
                  boost::container::small_vector<std::pair<DAddr, size_t>, 4>* gpu_written_dest =
-                     nullptr);
+                     nullptr,
+                 boost::container::small_vector<Tegra::MemoryManager::SubmappedCopyPiece, 32>*
+                     out_pieces = nullptr);
+
+    [[nodiscard]] Tegra::MemoryManager* GpuMemory() const {
+        return gpu_memory;
+    }
 
     bool DMAClear(GPUVAddr src_address, u64 amount, u32 value);
 

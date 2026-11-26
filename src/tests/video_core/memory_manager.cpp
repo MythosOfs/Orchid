@@ -23,6 +23,11 @@ namespace {
 struct CountingRasterizer : Null::RasterizerNull {
     using Null::RasterizerNull::RasterizerNull;
     void ModifyGPUMemory(size_t, GPUVAddr addr, u64 size) override {
+        if (hold_first_modify.exchange(false, std::memory_order_acq_rel)) {
+            first_modify_entered.store(true, std::memory_order_release);
+            while (!release_first_modify.load(std::memory_order_acquire)) {
+            }
+        }
         std::scoped_lock lock(calls_mutex);
         calls.emplace_back(addr, size);
     }
@@ -38,6 +43,9 @@ struct CountingRasterizer : Null::RasterizerNull {
     std::vector<std::pair<GPUVAddr, u64>> calls;
     std::vector<std::pair<DAddr, u64>> unmaps;
     std::vector<std::pair<DAddr, std::size_t>> inners;
+    std::atomic<bool> hold_first_modify{false};
+    std::atomic<bool> first_modify_entered{false};
+    std::atomic<bool> release_first_modify{false};
 };
 
 struct Fixture {
@@ -324,4 +332,44 @@ TEST_CASE("MemoryManager: FlushCaching invalidates the submapped device ranges",
     f.memory.FlushCaching();
     REQUIRE(f.rasterizer.inners.size() == 1);
     CHECK(f.rasterizer.inners[0] == std::pair<DAddr, std::size_t>{0x40040, 0x8000});
+}
+
+TEST_CASE("MemoryManager: a blocked modify notification cannot publish a stale kind",
+          "[video_core][memory_manager]") {
+    Fixture f;
+    constexpr GPUVAddr base = 0x600000;
+    constexpr DAddr dev_a = 0x40000, dev_b = 0x80000;
+    f.rasterizer.hold_first_modify.store(true, std::memory_order_release);
+    std::thread first([&] {
+        f.memory.Map(base, dev_a, 0x1000, Tegra::PTEKind::Z16, false);
+    });
+    while (!f.rasterizer.first_modify_entered.load(std::memory_order_acquire)) {
+    }
+    const u64 generation = f.memory.GpuMappingGeneration();
+    f.memory.Map(base, dev_b, 0x1000, Tegra::PTEKind::PITCH, false);
+    f.rasterizer.release_first_modify.store(true, std::memory_order_release);
+    first.join();
+    CHECK(f.memory.GpuToCpuAddress(base) == dev_b);
+    CHECK(f.memory.GetPageKind(base) == Tegra::PTEKind::PITCH);
+    CHECK(f.memory.GpuMappingGeneration() == generation + 1);
+}
+
+TEST_CASE("MemoryManager: a blocked big-page modify notification cannot publish a stale kind",
+          "[video_core][memory_manager]") {
+    Fixture f;
+    constexpr GPUVAddr base = 0x600000;
+    constexpr DAddr dev_a = 0x40000, dev_b = 0x80000;
+    f.rasterizer.hold_first_modify.store(true, std::memory_order_release);
+    std::thread first([&] {
+        f.memory.Map(base, dev_a, 0x10000, Tegra::PTEKind::Z16, true);
+    });
+    while (!f.rasterizer.first_modify_entered.load(std::memory_order_acquire)) {
+    }
+    const u64 generation = f.memory.GpuMappingGeneration();
+    f.memory.Map(base, dev_b, 0x10000, Tegra::PTEKind::PITCH, true);
+    f.rasterizer.release_first_modify.store(true, std::memory_order_release);
+    first.join();
+    CHECK(f.memory.GpuToCpuAddress(base) == dev_b);
+    CHECK(f.memory.GetPageKind(base) == Tegra::PTEKind::PITCH);
+    CHECK(f.memory.GpuMappingGeneration() == generation + 1);
 }

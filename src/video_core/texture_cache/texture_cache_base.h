@@ -279,6 +279,7 @@ public:
     void WriteMemory(DAddr cpu_addr, size_t size);
 
     void WriteDmaCopy(GPUVAddr src_addr, GPUVAddr dest_addr, size_t size,
+                      std::span<const Tegra::MemoryManager::SubmappedCopyPiece> pieces,
                       std::span<const std::pair<DAddr, size_t>> gpu_written_dest);
 
     /// Download contents of host images to guest memory in a region

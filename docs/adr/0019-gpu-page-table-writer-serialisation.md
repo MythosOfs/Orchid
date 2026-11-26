@@ -29,6 +29,14 @@ async translate workers and the EXP63 hit-check were not ported.
   it shared.
 - `Unmap`/`FlushCaching` use local stash vectors; the shared `page_stash`/
   `page_stash2` members are gone.
+- `kind_map.Map` and the `kind_generation` bump moved inside the exclusive
+  `pte_guard` section: the buffered `ModifyGPUMemory` notifications run after
+  the lock is dropped, so a second `Map` can commit while a first op's
+  notification is still blocked. Publishing the kind under `guard` *after*
+  release let that stale publish overwrite the newer kind; inside `pte_guard`
+  the entry commit and the kind publish are one atomic step. `guard` is now
+  nested below `pte_guard`; `guard`-only readers never take `pte_guard`, so
+  the order stays acyclic.
 - Lock order rule: `pte_guard` is a leaf. Nothing inside the exclusive section
   calls the rasterizer or the caches (those take `buffer_cache.mutex`/
   `texture_cache.mutex`), while readers legitimately hold those cache locks when
@@ -48,7 +56,9 @@ async translate workers and the EXP63 hit-check were not ported.
   hold `pte_guard` across the `Impl` calls, as `GetSubmappedCopyPieces` does).
 - Notifications now observe a fully written op instead of interleaved mid-op
   state; run coalescing per contiguous change is preserved.
-- The remaining CPU-address-space race window (`Core::Memory` PageEntryData,
-  be573e405) is a different table and untouched: no batch 4 path calls
-  `MarkRegionCaching`, `CommitRegion`, `ZeroRegion` or `Store` — DMA paths end at
-  `MaxwellDeviceMemoryManager`/`DeviceMemoryManager` reads and writes.
+- The CPU-address-space race window (`Core::Memory` PageEntryData, be573e405)
+  is a different table but is reached transitively: `SynchronizeBuffer` drains
+  CPU-dirty device ranges via `ForEachUploadRange` → `UpdatePagesCachedBatch`
+  → `Memory::RasterizerMarkRegionCached`, which runs the
+  `CommitRegion`+entry-write sequence that races `ZeroRegion` decommits. That
+  window is closed separately by `entry_writes_mutex` (ADR 0020).

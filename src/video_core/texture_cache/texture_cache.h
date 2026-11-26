@@ -1177,9 +1177,10 @@ void TextureCache<P>::MarkImageWritten(ImageId image_id, Image& image, DAddr cpu
 }
 
 template <class P>
-void TextureCache<P>::WriteDmaCopy(GPUVAddr src_addr, GPUVAddr dest_addr, size_t size,
-                                   std::span<const std::pair<DAddr, size_t>> gpu_written_dest) {
-    const auto pieces = gpu_memory->GetSubmappedCopyPieces(src_addr, dest_addr, size);
+void TextureCache<P>::WriteDmaCopy(
+    GPUVAddr src_addr, GPUVAddr dest_addr, size_t size,
+    std::span<const Tegra::MemoryManager::SubmappedCopyPiece> pieces,
+    std::span<const std::pair<DAddr, size_t>> gpu_written_dest) {
     if (pieces.empty()) {
         return;
     }

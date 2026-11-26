@@ -284,6 +284,7 @@ private:
 
     std::vector<u64> big_page_continuous;
     mutable std::shared_mutex pte_guard;
+    mutable std::mutex notify_guard;
 
     bool native_tiling{};
     [[nodiscard]] auto TrackMappingUpdate();

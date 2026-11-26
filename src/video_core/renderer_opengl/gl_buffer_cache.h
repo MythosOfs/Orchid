@@ -72,6 +72,8 @@ public:
 
     [[nodiscard]] StagingBufferMap DownloadStagingBuffer(size_t size, bool deferred = false);
 
+    void FlushStagingBuffer(const StagingBufferMap& buffer);
+
     void FreeDeferredStagingBuffer(StagingBufferMap& buffer);
 
     bool CanReorderUpload(const Buffer&, std::span<const VideoCommon::BufferCopy>) {

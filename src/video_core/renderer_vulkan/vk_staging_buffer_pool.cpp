@@ -139,6 +139,20 @@ void StagingBufferPool::FreeDeferred(StagingBufferRef& ref) {
     ReleaseDeferred(ref, scheduler.CurrentTick());
 }
 
+void StagingBufferPool::FlushUpload(const StagingBufferRef& ref) {
+    if (ref.buffer == *stream_buffer) {
+        stream_buffer.Flush(ref.offset, ref.mapped_span.size());
+        return;
+    }
+    auto& entries = GetCache(ref.usage)[ref.size_class].entries;
+    const auto is_this_one = [&ref](const StagingBuffer& entry) {
+        return entry.index == ref.index;
+    };
+    const auto it = std::find_if(entries.begin(), entries.end(), is_this_one);
+    ASSERT(it != entries.end());
+    it->buffer.Flush(ref.offset, ref.mapped_span.size());
+}
+
 void StagingBufferPool::FreeCompletedDeferred(StagingBufferRef& ref) {
     // Unlike a just-recorded upload, a completed readback has no pending GPU use.
     ReleaseDeferred(ref, 0);

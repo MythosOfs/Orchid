@@ -155,6 +155,11 @@ StagingBufferMap BufferCacheRuntime::DownloadStagingBuffer(size_t size, bool def
     return staging_buffer_pool.RequestDownloadBuffer(size, deferred);
 }
 
+void BufferCacheRuntime::FlushStagingBuffer(const StagingBufferMap& buffer) {
+    glFlushMappedNamedBufferRange(buffer.buffer, static_cast<GLintptr>(buffer.offset),
+                                  static_cast<GLsizeiptr>(buffer.mapped_span.size()));
+}
+
 void BufferCacheRuntime::FreeDeferredStagingBuffer(StagingBufferMap& buffer) {
     staging_buffer_pool.FreeDeferredStagingBuffer(buffer);
 }

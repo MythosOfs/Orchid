@@ -345,10 +345,24 @@ TEST_CASE("MemoryManager: a blocked modify notification cannot publish a stale k
     });
     while (!f.rasterizer.first_modify_entered.load(std::memory_order_acquire)) {
     }
+    CHECK(f.memory.GetPageKind(base) == Tegra::PTEKind::Z16);
     const u64 generation = f.memory.GpuMappingGeneration();
-    f.memory.Map(base, dev_b, 0x1000, Tegra::PTEKind::PITCH, false);
+
+    std::atomic<bool> remap_done{false};
+    std::thread second([&] {
+        f.memory.Map(base, dev_b, 0x1000, Tegra::PTEKind::PITCH, false);
+        remap_done.store(true, std::memory_order_release);
+    });
+    for (int spin = 0; spin < 200; ++spin) {
+        std::this_thread::yield();
+    }
+    CHECK_FALSE(remap_done.load(std::memory_order_acquire));
+    CHECK(f.memory.GetPageKind(base) == Tegra::PTEKind::Z16);
+
     f.rasterizer.release_first_modify.store(true, std::memory_order_release);
     first.join();
+    second.join();
+    CHECK(remap_done.load(std::memory_order_acquire));
     CHECK(f.memory.GpuToCpuAddress(base) == dev_b);
     CHECK(f.memory.GetPageKind(base) == Tegra::PTEKind::PITCH);
     CHECK(f.memory.GpuMappingGeneration() == generation + 1);
@@ -365,10 +379,24 @@ TEST_CASE("MemoryManager: a blocked big-page modify notification cannot publish 
     });
     while (!f.rasterizer.first_modify_entered.load(std::memory_order_acquire)) {
     }
+    CHECK(f.memory.GetPageKind(base) == Tegra::PTEKind::Z16);
     const u64 generation = f.memory.GpuMappingGeneration();
-    f.memory.Map(base, dev_b, 0x10000, Tegra::PTEKind::PITCH, true);
+
+    std::atomic<bool> remap_done{false};
+    std::thread second([&] {
+        f.memory.Map(base, dev_b, 0x10000, Tegra::PTEKind::PITCH, true);
+        remap_done.store(true, std::memory_order_release);
+    });
+    for (int spin = 0; spin < 200; ++spin) {
+        std::this_thread::yield();
+    }
+    CHECK_FALSE(remap_done.load(std::memory_order_acquire));
+    CHECK(f.memory.GetPageKind(base) == Tegra::PTEKind::Z16);
+
     f.rasterizer.release_first_modify.store(true, std::memory_order_release);
     first.join();
+    second.join();
+    CHECK(remap_done.load(std::memory_order_acquire));
     CHECK(f.memory.GpuToCpuAddress(base) == dev_b);
     CHECK(f.memory.GetPageKind(base) == Tegra::PTEKind::PITCH);
     CHECK(f.memory.GpuMappingGeneration() == generation + 1);
@@ -402,10 +430,22 @@ TEST_CASE("MemoryManager: Unmap commits both levels before notifying and reports
     CHECK(f.memory.GetPageKind(base) == Tegra::PTEKind::INVALID);
     CHECK(f.memory.GetSubmappedDeviceRange(base, 0x2000).empty());
 
-    f.memory.Map(base, dev_b, 0x2000, Tegra::PTEKind::PITCH, false);
+    std::atomic<bool> remap_done{false};
+    std::thread remapper([&] {
+        f.memory.Map(base, dev_b, 0x2000, Tegra::PTEKind::PITCH, false);
+        remap_done.store(true, std::memory_order_release);
+    });
+    for (int spin = 0; spin < 200; ++spin) {
+        std::this_thread::yield();
+    }
+    CHECK_FALSE(remap_done.load(std::memory_order_acquire));
+    CHECK(f.memory.GetPageKind(base) == Tegra::PTEKind::INVALID);
+
     f.rasterizer.release_first_modify.store(true, std::memory_order_release);
     unmapper.join();
+    remapper.join();
 
+    CHECK(remap_done.load(std::memory_order_acquire));
     CHECK(f.memory.GpuToCpuAddress(base) == dev_b);
     CHECK(f.memory.GetPageKind(base) == Tegra::PTEKind::PITCH);
     std::scoped_lock lock(f.rasterizer.calls_mutex);
@@ -414,11 +454,16 @@ TEST_CASE("MemoryManager: Unmap commits both levels before notifying and reports
     CHECK(f.rasterizer.calls[1] == std::pair<GPUVAddr, u64>{base, 0x2000});
 }
 
-TEST_CASE("MemoryManager: device-span walks reject PTE backing outside the device space",
+TEST_CASE("MemoryManager: device-span maps reject backing outside the device space",
           "[video_core][memory_manager]") {
     Fixture f;
     constexpr DAddr device_limit = DAddr{1} << 36;
     constexpr GPUVAddr gpu_base = 0x600000;
+    const auto no_callbacks = [&] {
+        std::scoped_lock lock(f.rasterizer.calls_mutex);
+        return f.rasterizer.calls.empty() && f.rasterizer.unmaps.empty() &&
+               f.rasterizer.inners.empty();
+    };
 
     SECTION("a span ending exactly at the device limit stays valid") {
         f.memory.Map(gpu_base, device_limit - 0x1000, 0x1000, Tegra::PTEKind::INVALID, false);
@@ -426,35 +471,59 @@ TEST_CASE("MemoryManager: device-span walks reject PTE backing outside the devic
         REQUIRE(runs.size() == 1);
         CHECK(runs[0] == std::pair<DAddr, std::size_t>{device_limit - 0x1000, 0x1000});
     }
-    SECTION("a span starting at the device limit rejects") {
+    SECTION("a span ending on the last legal byte is accepted") {
+        f.memory.Map(gpu_base, device_limit - 1, 1, Tegra::PTEKind::INVALID, false);
+        const auto runs = f.memory.GetSubmappedDeviceRange(gpu_base, 0x1000);
+        REQUIRE(runs.size() == 1);
+        CHECK(runs[0] == std::pair<DAddr, std::size_t>{device_limit - 0x1000, 0x1000});
+    }
+    SECTION("a span starting at the device limit is refused without side effects") {
         f.memory.Map(gpu_base, device_limit, 0x1000, Tegra::PTEKind::INVALID, false);
-        CHECK(f.memory.GetSubmappedDeviceRange(gpu_base, 0x1000).empty());
-        CHECK(f.memory.GetSubmappedRange(gpu_base, 0x1000).size() == 1);
         CHECK_FALSE(f.memory.GpuToCpuAddress(gpu_base).has_value());
+        CHECK(f.memory.GetSubmappedDeviceRange(gpu_base, 0x1000).empty());
+        CHECK(f.memory.GetSubmappedRange(gpu_base, 0x1000).empty());
+        CHECK(f.memory.GetPageKind(gpu_base) == Tegra::PTEKind::INVALID);
+        CHECK(no_callbacks());
     }
-    SECTION("a span straddling the device limit rejects") {
+    SECTION("a span straddling the device limit is refused without side effects") {
         f.memory.Map(gpu_base, device_limit - 0x1000, 0x2000, Tegra::PTEKind::INVALID, false);
+        CHECK_FALSE(f.memory.GpuToCpuAddress(gpu_base).has_value());
         CHECK(f.memory.GetSubmappedDeviceRange(gpu_base, 0x2000).empty());
-        const auto first = f.memory.GetSubmappedDeviceRange(gpu_base, 0x1000);
-        REQUIRE(first.size() == 1);
-        CHECK(first[0] == std::pair<DAddr, std::size_t>{device_limit - 0x1000, 0x1000});
+        CHECK(f.memory.GetPageKind(gpu_base) == Tegra::PTEKind::INVALID);
+        CHECK(no_callbacks());
     }
-    SECTION("one invalid page voids the whole walk, not just that page") {
-        f.memory.Map(gpu_base, 0x40000, 0x1000, Tegra::PTEKind::INVALID, false);
-        f.memory.Map(gpu_base + 0x1000, device_limit, 0x1000, Tegra::PTEKind::INVALID, false);
-        CHECK(f.memory.GetSubmappedDeviceRange(gpu_base, 0x2000).empty());
+    SECTION("a span overflowing past the device limit is refused") {
+        f.memory.Map(gpu_base, device_limit - 0x800, 0x1000, Tegra::PTEKind::INVALID, false);
+        CHECK_FALSE(f.memory.GpuToCpuAddress(gpu_base).has_value());
+        CHECK(f.memory.GetPageKind(gpu_base) == Tegra::PTEKind::INVALID);
+        CHECK(no_callbacks());
     }
-    SECTION("copy pieces reject invalid backing on either side") {
+    SECTION("a refused map keeps the existing mapping") {
+        f.memory.Map(gpu_base, 0x40000, 0x2000, Tegra::PTEKind::PITCH, false);
+        f.memory.Map(gpu_base, device_limit, 0x2000, Tegra::PTEKind::Z16, false);
+        CHECK(f.memory.GpuToCpuAddress(gpu_base) == 0x40000);
+        CHECK(f.memory.GetPageKind(gpu_base) == Tegra::PTEKind::PITCH);
+        std::scoped_lock lock(f.rasterizer.calls_mutex);
+        REQUIRE(f.rasterizer.calls.size() == 1);
+    }
+    SECTION("big-page spans obey the same device limit") {
+        f.memory.Map(gpu_base, device_limit - 0x10000, 0x10000, Tegra::PTEKind::INVALID, true);
+        CHECK(f.memory.GetSubmappedDeviceRange(gpu_base, 0x10000).size() == 1);
+        f.memory.Map(gpu_base + 0x10000, device_limit - 0x10000, 0x20000,
+                     Tegra::PTEKind::INVALID, true);
+        CHECK_FALSE(f.memory.GpuToCpuAddress(gpu_base + 0x10000).has_value());
+    }
+    SECTION("copy pieces treat a refused map as a normal hole") {
         constexpr GPUVAddr dst_gpu = 0x800000;
         f.memory.Map(dst_gpu, 0x80000, 0x2000, Tegra::PTEKind::INVALID, false);
         f.memory.Map(gpu_base, device_limit, 0x2000, Tegra::PTEKind::INVALID, false);
-        CHECK(f.memory.GetSubmappedCopyPieces(gpu_base, dst_gpu, 0x2000).empty());
-        CHECK(f.memory.GetSubmappedCopyPieces(dst_gpu, gpu_base, 0x2000).empty());
-        f.memory.Unmap(gpu_base, 0x2000);
-        f.memory.Map(gpu_base, device_limit - 0x2000, 0x2000, Tegra::PTEKind::INVALID, false);
         const auto pieces = f.memory.GetSubmappedCopyPieces(gpu_base, dst_gpu, 0x2000);
         REQUIRE(pieces.size() == 1);
-        CHECK(pieces[0].src_mapped);
-        CHECK(pieces[0].src_dev == device_limit - 0x2000);
+        CHECK_FALSE(pieces[0].src_mapped);
+        f.memory.Map(gpu_base, device_limit - 0x2000, 0x2000, Tegra::PTEKind::INVALID, false);
+        const auto mapped = f.memory.GetSubmappedCopyPieces(gpu_base, dst_gpu, 0x2000);
+        REQUIRE(mapped.size() == 1);
+        CHECK(mapped[0].src_mapped);
+        CHECK(mapped[0].src_dev == device_limit - 0x2000);
     }
 }

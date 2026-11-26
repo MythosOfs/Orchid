@@ -565,8 +565,12 @@ Image::MemoryBlock Image::GetMemoryBlock() const noexcept {
 }
 
 void Buffer::Flush() const {
+    Flush(0, VK_WHOLE_SIZE);
+}
+
+void Buffer::Flush(VkDeviceSize offset, VkDeviceSize size) const {
     if (!is_coherent) {
-        vmaFlushAllocation(allocator, allocation, 0, VK_WHOLE_SIZE);
+        vmaFlushAllocation(allocator, allocation, offset, size);
     }
 }
 

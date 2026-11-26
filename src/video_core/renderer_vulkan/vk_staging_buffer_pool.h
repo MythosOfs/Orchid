@@ -39,6 +39,7 @@ public:
 
     StagingBufferRef Request(size_t size, MemoryUsage usage, bool deferred = false);
     void FreeDeferred(StagingBufferRef& ref);
+    void FlushUpload(const StagingBufferRef& ref);
     /// GPU access and the CPU consumer must both have finished before this call.
     void FreeCompletedDeferred(StagingBufferRef& ref);
 

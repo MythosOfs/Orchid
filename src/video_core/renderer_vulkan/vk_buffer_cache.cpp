@@ -421,6 +421,10 @@ StagingBufferRef BufferCacheRuntime::DownloadStagingBuffer(size_t size, bool def
     return staging_pool.Request(size, MemoryUsage::Download, deferred);
 }
 
+void BufferCacheRuntime::FlushStagingBuffer(const StagingBufferRef& ref) {
+    staging_pool.FlushUpload(ref);
+}
+
 VkFormat BufferCacheRuntime::TexelBufferFormat(VideoCore::Surface::PixelFormat format) const {
     return MaxwellToVK::SurfaceFormat(device, FormatType::Buffer, false, format).format;
 }

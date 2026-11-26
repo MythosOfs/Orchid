@@ -127,6 +127,15 @@ struct DmaFixture {
         dma->CallMethod(system, 0x106, len, false);
         dma->CallMethod(system, 0xC0, 1, true);
     }
+
+    void Clear(GPUVAddr dst, u32 len, u32 consta) {
+        dma->CallMethod(system, 0x102, static_cast<u32>(dst >> 32), false);
+        dma->CallMethod(system, 0x103, static_cast<u32>(dst), false);
+        dma->CallMethod(system, 0x106, len, false);
+        dma->CallMethod(system, 0x1C0, consta, false);
+        dma->CallMethod(system, 0x1C2, (3 << 16) | 4, false);
+        dma->CallMethod(system, 0xC0, 1 << 10, true);
+    }
 };
 
 }
@@ -204,4 +213,38 @@ TEST_CASE("MaxwellDMA fallback keeps page-aware holes in the snapshot",
     CHECK(out0 == page0);
     CHECK(out1 == untouched);
     CHECK(out2 == page2);
+}
+
+TEST_CASE("MaxwellDMA: a device map outside the device space is refused and stays a hole",
+          "[video_core][maxwell_dma]") {
+    DmaFixture f;
+    constexpr GPUVAddr src_gpu = 0x100000, dst_gpu = 0x200000;
+    constexpr DAddr src_dev = 0x40000, dst_dev = 0x80000;
+    constexpr DAddr device_limit = DAddr{1} << Tegra::MaxwellDeviceMemoryManager::AS_BITS;
+    constexpr u64 extent = 0x2000;
+    f.memory->Map(src_gpu, src_dev, extent, Tegra::PTEKind::PITCH, false);
+    f.memory->Map(dst_gpu, device_limit - 0x1000, extent, Tegra::PTEKind::PITCH, false);
+    CHECK_FALSE(f.memory->GpuToCpuAddress(dst_gpu).has_value());
+    CHECK(f.memory->GetPageKind(dst_gpu) == Tegra::PTEKind::INVALID);
+
+    std::vector<u8> payload(extent);
+    for (u64 i = 0; i < extent; ++i) {
+        payload[i] = static_cast<u8>(i * 7 + 3);
+    }
+    f.device->WriteBlockUnsafe(src_dev, payload.data(), payload.size());
+    const std::vector<u8> sentinel(extent, 0xEE);
+    f.device->WriteBlockUnsafe(dst_dev, sentinel.data(), sentinel.size());
+
+    f.Copy(src_gpu, dst_gpu, extent);
+    CHECK(f.rasterizer->accelerate.copies == 0);
+
+    std::vector<u8> out(extent);
+    f.device->ReadBlockUnsafe(dst_dev, out.data(), out.size());
+    CHECK(out == sentinel);
+    CHECK_FALSE(f.memory->GpuToCpuAddress(dst_gpu).has_value());
+
+    f.Clear(dst_gpu, extent / 4, 0x42424242);
+    f.device->ReadBlockUnsafe(dst_dev, out.data(), out.size());
+    CHECK(out == sentinel);
+    CHECK_FALSE(f.memory->GpuToCpuAddress(dst_gpu).has_value());
 }

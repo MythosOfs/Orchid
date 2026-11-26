@@ -210,6 +210,7 @@ GPUVAddr MemoryManager::PageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr de
         return gpu_addr;
     }
     const auto update = TrackMappingUpdate();
+    std::unique_lock notify_lock(notify_guard);
     // The caches hear about each run of pages whose entry changed in one call, not page by page
     // (a 1.45 GB Switch 2 region made ~370,000 texture cache scans).
     boost::container::small_vector<std::pair<GPUVAddr, u64>, 8> modified_runs;
@@ -286,6 +287,7 @@ GPUVAddr MemoryManager::BigPageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr
         return gpu_addr;
     }
     const auto update = TrackMappingUpdate();
+    std::unique_lock notify_lock(notify_guard);
     boost::container::small_vector<std::pair<GPUVAddr, u64>, 8> modified_runs;
     {
         std::unique_lock lock(pte_guard);
@@ -303,6 +305,14 @@ void MemoryManager::BindRasterizer(VideoCore::RasterizerInterface* rasterizer_) 
 }
 
 GPUVAddr MemoryManager::Map(GPUVAddr gpu_addr, DAddr dev_addr, std::size_t size, PTEKind kind, bool is_big_pages) {
+    constexpr DAddr device_limit = DAddr{1} << MaxwellDeviceMemoryManager::AS_BITS;
+    if (size != 0 && (dev_addr >= device_limit || size - 1 >= device_limit - dev_addr)) {
+        LOG_ERROR(HW_GPU,
+                  "GPU mapping {:#x}+{:#x} references device backing {:#x} outside the {:#x}-byte "
+                  "device space",
+                  gpu_addr, size, dev_addr, device_limit);
+        return gpu_addr;
+    }
     if (is_big_pages)
         return BigPageTableOp(gpu_addr, dev_addr, size, kind, EntryType::Mapped);
     return PageTableOp(gpu_addr, dev_addr, size, kind, EntryType::Mapped);
@@ -324,6 +334,7 @@ void MemoryManager::Unmap(GPUVAddr gpu_addr, std::size_t size) {
         return;
     }
     const auto update = TrackMappingUpdate();
+    std::unique_lock notify_lock(notify_guard);
     boost::container::small_vector<std::pair<DAddr, std::size_t>, 32> page_stash;
     boost::container::small_vector<std::pair<GPUVAddr, u64>, 8> modified_runs;
     {

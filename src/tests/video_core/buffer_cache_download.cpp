@@ -58,6 +58,7 @@ struct FixtureStage {
     std::shared_ptr<FixtureBuffer> buffer;
     size_t offset{};
     std::span<u8> mapped_span;
+    std::vector<u8> cpu_view;
     explicit FixtureStage(size_t size)
         : buffer(std::make_shared<FixtureBuffer>(size)), mapped_span(buffer->bytes) {}
     explicit FixtureStage(std::shared_ptr<FixtureBuffer> buffer_)
@@ -153,10 +154,23 @@ struct FixtureRuntime {
         it->last_use_tick = last_use_tick;
         freed_ids.push_back(static_cast<size_t>(it - deferred_stages.begin()));
     }
+    bool noncoherent_uploads{};
     FixtureStage UploadStagingBuffer(size_t size) {
         FixtureStage stage(size);
         stage.buffer->upload_only = true;
+        if (noncoherent_uploads) {
+            std::fill(stage.buffer->bytes.begin(), stage.buffer->bytes.end(), u8{0xCD});
+            stage.cpu_view.assign(size, u8{0xCD});
+            stage.mapped_span = stage.cpu_view;
+        }
         return stage;
+    }
+    void FlushStagingBuffer(FixtureStage& ref) {
+        REQUIRE(ref.buffer->upload_only);
+        if (!ref.cpu_view.empty()) {
+            std::memcpy(ref.buffer->bytes.data() + ref.offset, ref.cpu_view.data(),
+                        ref.cpu_view.size());
+        }
     }
     bool CanReportMemoryUsage() {
         return false;
@@ -187,18 +201,18 @@ struct FixtureRuntime {
     void PostCopyBarrier() {}
     template <class C>
     void CopyBuffer(std::shared_ptr<FixtureBuffer>& dst, FixtureBuffer& src, const C& copies,
-                    bool, bool = false) {
+                    bool, bool reorder_upload = false) {
         REQUIRE_FALSE(dst->upload_only);
         for (const auto& c : copies) {
-            QueueCopy(*dst, src, c, dst, {});
+            QueueCopy(*dst, src, c, dst, {}, reorder_upload);
         }
     }
     template <class C>
     void CopyBuffer(FixtureBuffer& dst, std::shared_ptr<FixtureBuffer>& src, const C& copies,
-                    bool, bool = false) {
+                    bool, bool reorder_upload = false) {
         REQUIRE_FALSE(dst.upload_only);
         for (const auto& c : copies) {
-            QueueCopy(dst, *src, c, {}, src);
+            QueueCopy(dst, *src, c, {}, src, reorder_upload);
         }
     }
     bool defer_copy_exec{};
@@ -210,9 +224,16 @@ struct FixtureRuntime {
         VideoCommon::BufferCopy copy;
     };
     std::vector<PendingCopy> pending_copies;
+    std::vector<PendingCopy> pending_uploads;
     void RunPendingCopies() {
+        auto uploads = std::move(pending_uploads);
         auto pending = std::move(pending_copies);
+        pending_uploads.clear();
         pending_copies.clear();
+        for (const auto& p : uploads) {
+            std::memcpy(p.dst->bytes.data() + p.copy.dst_offset,
+                        p.src->bytes.data() + p.copy.src_offset, p.copy.size);
+        }
         for (const auto& p : pending) {
             std::memcpy(p.dst->bytes.data() + p.copy.dst_offset,
                         p.src->bytes.data() + p.copy.src_offset, p.copy.size);
@@ -220,7 +241,7 @@ struct FixtureRuntime {
     }
     void QueueCopy(FixtureBuffer& dst, FixtureBuffer& src, const VideoCommon::BufferCopy& c,
                    std::shared_ptr<FixtureBuffer> dst_hold,
-                   std::shared_ptr<FixtureBuffer> src_hold) {
+                   std::shared_ptr<FixtureBuffer> src_hold, bool reorder_upload = false) {
         copied.emplace_back(src.CpuAddr(), c.src_offset);
         if (c.src_offset > src.bytes.size() || c.size > src.bytes.size() - c.src_offset ||
             c.dst_offset > dst.bytes.size() || c.size > dst.bytes.size() - c.dst_offset) {
@@ -228,18 +249,19 @@ struct FixtureRuntime {
             return;
         }
         if (defer_copy_exec) {
-            pending_copies.push_back(
-                {std::move(dst_hold), std::move(src_hold), &dst, &src, c});
+            (reorder_upload ? pending_uploads : pending_copies)
+                .push_back({std::move(dst_hold), std::move(src_hold), &dst, &src, c});
         } else {
             std::memcpy(dst.bytes.data() + c.dst_offset, src.bytes.data() + c.src_offset,
                         c.size);
         }
     }
     template <class C>
-    void CopyBuffer(FixtureBuffer& dst, FixtureBuffer& src, const C& copies, bool, bool = false) {
+    void CopyBuffer(FixtureBuffer& dst, FixtureBuffer& src, const C& copies, bool,
+                    bool reorder_upload = false) {
         REQUIRE_FALSE(dst.upload_only);
         for (const auto& c : copies) {
-            QueueCopy(dst, src, c, {}, {});
+            QueueCopy(dst, src, c, {}, {}, reorder_upload);
         }
     }
 };
@@ -2532,6 +2554,57 @@ TEST_CASE("BufferCache: DMACopy zero-fills hole pieces without touching unaligne
         REQUIRE(runtime.deferred_stages.size() == 1);
         CHECK(runtime.deferred_stages[0].last_use_tick == runtime.current_tick);
         CHECK_FALSE(runtime.IsFree(runtime.deferred_stages[0].last_use_tick));
+    }
+    SECTION("noncoherent upload mapping needs the stage flushed before the copy") {
+        runtime.noncoherent_uploads = true;
+        std::vector<u8> payload(2 * page, 0x77);
+        manager.WriteBlockUnsafe(dst_dev, payload.data(), payload.size());
+        CHECK(cache->DMACopy(src_gpu, dst_gpu, page + 3, nullptr));
+        runtime.RunPendingCopies();
+        CHECK(std::all_of(dst->bytes.begin() + dst_off, dst->bytes.begin() + dst_off + page + 3,
+                          [](u8 v) { return v == 0; }));
+        CHECK(dst->bytes[dst_off - 1] == 0xEE);
+        CHECK(dst->bytes[dst_off + page + 3] == 0x77);
+        const auto guest = guest_bytes(dst_dev, page + 8);
+        CHECK(std::all_of(guest.begin(), guest.begin() + page + 3,
+                          [](u8 v) { return v == 0; }));
+        CHECK(guest[page + 3] == 0x77);
+    }
+    SECTION("unflushed stage contents never reach the GPU copy") {
+        runtime.noncoherent_uploads = true;
+        FixtureStage stage = runtime.UploadStagingBuffer(0x100);
+        std::memset(stage.mapped_span.data(), 0x41, 0x100);
+        const VideoCommon::BufferCopy copy{.src_offset = 0, .dst_offset = 0, .size = 0x100};
+        runtime.CopyBuffer(*dst, *stage.buffer, std::span{&copy, 1}, true);
+        runtime.RunPendingCopies();
+        CHECK(std::all_of(dst->bytes.begin(), dst->bytes.begin() + 0x100,
+                          [](u8 v) { return v == 0xCD; }));
+        runtime.FlushStagingBuffer(stage);
+        runtime.CopyBuffer(*dst, *stage.buffer, std::span{&copy, 1}, true);
+        runtime.RunPendingCopies();
+        CHECK(std::all_of(dst->bytes.begin(), dst->bytes.begin() + 0x100,
+                          [](u8 v) { return v == 0x41; }));
+    }
+    SECTION("a hole clear stays ordered after an older pending dest write") {
+        runtime.noncoherent_uploads = true;
+        std::vector<u8> payload(2 * page, 0x77);
+        manager.WriteBlockUnsafe(dst_dev, payload.data(), payload.size());
+        auto earlier = std::make_shared<FixtureBuffer>(2 * page);
+        std::fill(earlier->bytes.begin(), earlier->bytes.end(), u8{0x5C});
+        const VideoCommon::BufferCopy stale_write{
+            .src_offset = 0, .dst_offset = dst_off, .size = u32(page + 3)};
+        runtime.CopyBuffer(*dst, earlier, std::span{&stale_write, 1}, true);
+        CHECK(cache->DMACopy(src_gpu, dst_gpu, page + 3, nullptr));
+        auto readback = std::make_shared<FixtureBuffer>(2 * page);
+        const VideoCommon::BufferCopy read_copy{
+            .src_offset = dst_off, .dst_offset = 0, .size = u32(page + 8)};
+        runtime.CopyBuffer(*readback, *dst, std::span{&read_copy, 1}, true);
+        runtime.RunPendingCopies();
+        CHECK(std::all_of(readback->bytes.begin(), readback->bytes.begin() + page + 3,
+                          [](u8 v) { return v == 0; }));
+        CHECK(std::all_of(dst->bytes.begin() + dst_off, dst->bytes.begin() + dst_off + page + 3,
+                          [](u8 v) { return v == 0; }));
+        CHECK(dst->bytes[dst_off + page + 3] == 0x77);
     }
     CHECK_FALSE(runtime.out_of_bounds);
 }

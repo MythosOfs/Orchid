@@ -841,6 +841,8 @@ public:
 
     void Flush() const;
 
+    void Flush(VkDeviceSize offset, VkDeviceSize size) const;
+
     void Invalidate() const;
 
     void SetObjectNameEXT(const char* name) const;

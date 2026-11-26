@@ -434,6 +434,7 @@ bool BufferCache<P>::DMACopy(
         }
         auto pad = runtime.UploadStagingBuffer(size);
         std::memset(pad.mapped_span.data(), 0, size);
+        runtime.FlushStagingBuffer(pad);
         const BufferCopy zero_copy{.src_offset = static_cast<u32>(pad.offset),
                                    .dst_offset = dst_offset,
                                    .size = size};
@@ -1206,6 +1207,7 @@ void BufferCache<P>::BindHostIndexBuffer() {
             auto upload_staging = runtime.UploadStagingBuffer(size);
             std::array<BufferCopy, 1> copies{{BufferCopy{.src_offset = upload_staging.offset, .dst_offset = 0, .size = size}}};
             std::memcpy(upload_staging.mapped_span.data(), draw_state.inline_index_draw_indexes.data(), size);
+            runtime.FlushStagingBuffer(upload_staging);
             runtime.CopyBuffer(buffer, upload_staging.buffer, copies, true);
         } else {
             buffer.ImmediateUpload(0, draw_state.inline_index_draw_indexes);
@@ -2948,6 +2950,7 @@ void BufferCache<P>::MappedUploadMemory([[maybe_unused]] Buffer& buffer,
             // Apply the staging offset
             copy.src_offset += upload_staging.offset;
         }
+        runtime.FlushStagingBuffer(upload_staging);
         const bool can_reorder = runtime.CanReorderUpload(buffer, copies);
         runtime.CopyBuffer(buffer, upload_staging.buffer, copies, true, can_reorder);
         MarkUploaded(buffer, copies);
@@ -3002,6 +3005,7 @@ void BufferCache<P>::InlineMemoryImplementation(DAddr dest_address, size_t copy_
         }};
         u8* const src_pointer = upload_staging.mapped_span.data();
         std::memcpy(src_pointer, inlined_buffer.data(), copy_size);
+        runtime.FlushStagingBuffer(upload_staging);
         const bool can_reorder = runtime.CanReorderUpload(buffer, copies);
         runtime.CopyBuffer(buffer, upload_staging.buffer, copies, true, can_reorder);
         MarkUploaded(buffer, copies);

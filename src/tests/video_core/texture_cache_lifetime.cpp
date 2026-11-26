@@ -1,6 +1,8 @@
 #include <algorithm>
+#include <atomic>
 #include <memory>
 #include <span>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -34,6 +36,7 @@ struct TestRuntime {
         return map;
     }
     void Finish() {}
+    void FlushDeferredClear() {}
 };
 
 struct TestImage : VideoCommon::ImageBase {
@@ -114,6 +117,27 @@ struct Fixture {
         cache.CreateChannel(channel);
         cache.CreateChannel(other_channel);
     }
+};
+
+struct LatchingRasterizer : Null::RasterizerNull {
+    using RasterizerNull::RasterizerNull;
+    void UnmapMemory(DAddr addr, u64 size) override {
+        if (hold_first_unmap.exchange(false, std::memory_order_acq_rel)) {
+            first_unmap_entered.store(true, std::memory_order_release);
+            while (!release_first_unmap.load(std::memory_order_acquire)) {
+            }
+        }
+        cache->UnmapMemory(addr, size);
+        ++unmaps;
+    }
+    void ModifyGPUMemory(size_t as_id, GPUVAddr addr, u64 size) override {
+        cache->UnmapGPUMemory(as_id, addr, size);
+    }
+    Cache* cache{};
+    std::atomic<bool> hold_first_unmap{false};
+    std::atomic<bool> first_unmap_entered{false};
+    std::atomic<bool> release_first_unmap{false};
+    std::atomic<int> unmaps{0};
 };
 
 }
@@ -200,7 +224,7 @@ TEST_CASE("Sparse texture iteration skips stale translations and visits later se
     fixture.memory.Map(base + page_size, valid, page_size, Tegra::PTEKind::PITCH, false);
 
     VideoCommon::ImageBase image{MakeImageInfo(), base, valid};
-    REQUIRE(fixture.memory.GetSubmappedRange(base, image.guest_size_bytes).size() == 2);
+    REQUIRE(fixture.memory.GetSubmappedRange(base, image.guest_size_bytes).size() == 1);
     REQUIRE_FALSE(fixture.memory.GpuToCpuAddress(base));
 
     std::vector<GPUVAddr> visited;
@@ -670,4 +694,63 @@ TEST_CASE("TextureCache: WriteDmaCopy leaves unheld images' authority and tick u
     CHECK_FALSE(Access::HasFlag(f.cache, clean, ImageFlagBits::CpuModified));
     CHECK(Access::ModificationTick(f.cache, clean) == clean_tick);
     CHECK(Access::AliasModificationTick(f.cache, clean) == clean_alias_tick);
+}
+
+TEST_CASE("TextureCache: a blocked unmap notification cannot reach images of a later mapping",
+          "[video_core][texture_cache][address_space]") {
+    using Access = VideoCommon::TextureCacheTestAccess;
+    using VideoCommon::ImageFlagBits;
+    Fixture fixture;
+    LatchingRasterizer latching{fixture.gpu};
+    latching.cache = &fixture.cache;
+    fixture.memory.BindRasterizer(&latching);
+    fixture.CreateChannels();
+    fixture.cache.BindToChannel(1);
+    constexpr GPUVAddr va_a = 0x400000, va_b = 0x600000;
+    constexpr DAddr dev_a = 0x20000;
+    constexpr u64 extent = 0x10000;
+
+    for (const DAddr dev_b : {dev_a, DAddr{0x40000}}) {
+        fixture.memory.Map(va_a, dev_a, extent, Tegra::PTEKind::PITCH, false);
+        const auto image_a = Access::Register(fixture.cache, MakeImageInfo(), va_a, dev_a);
+        Access::SetFlag(fixture.cache, image_a, ImageFlagBits::GpuModified);
+        REQUIRE(Access::PagedImages(fixture.cache, 0) == 1);
+
+        latching.first_unmap_entered.store(false, std::memory_order_release);
+        latching.release_first_unmap.store(false, std::memory_order_release);
+        latching.hold_first_unmap.store(true, std::memory_order_release);
+        std::thread unmapper([&] {
+            fixture.memory.Unmap(va_a, extent);
+        });
+        while (!latching.first_unmap_entered.load(std::memory_order_acquire)) {
+        }
+        CHECK_FALSE(fixture.memory.GpuToCpuAddress(va_a).has_value());
+        CHECK(Access::PagedImages(fixture.cache, 0) == 1);
+
+        std::atomic<bool> map_done{false};
+        std::thread remapper([&] {
+            fixture.memory.Map(va_b, dev_b, extent, Tegra::PTEKind::PITCH, false);
+            map_done.store(true, std::memory_order_release);
+        });
+        for (int spin = 0; spin < 200; ++spin) {
+            std::this_thread::yield();
+        }
+        CHECK_FALSE(map_done.load(std::memory_order_acquire));
+
+        latching.release_first_unmap.store(true, std::memory_order_release);
+        unmapper.join();
+        remapper.join();
+        CHECK(map_done.load(std::memory_order_acquire));
+        CHECK(latching.unmaps.load() == 1);
+        CHECK(Access::PagedImages(fixture.cache, 0) == 0);
+
+        const auto image_b = Access::Register(fixture.cache, MakeImageInfo(), va_b, dev_b);
+        Access::SetFlag(fixture.cache, image_b, ImageFlagBits::GpuModified);
+        CHECK(Access::PagedImages(fixture.cache, 0) == 1);
+        CHECK(Access::HasFlag(fixture.cache, image_b, ImageFlagBits::GpuModified));
+        CHECK(fixture.memory.GpuToCpuAddress(va_b) == dev_b);
+
+        fixture.memory.Unmap(va_b, extent);
+        latching.unmaps.store(0);
+    }
 }

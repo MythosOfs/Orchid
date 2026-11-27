@@ -92,25 +92,12 @@ class AddonViewModel : ViewModel() {
     }
 
     private fun ensureSingleUpdateEnabled(patchList: MutableList<Patch>) {
-        val updates = patchList.filter { PatchType.from(it.type) == PatchType.Update }
-        if (updates.size <= 1) {
-            return
-        }
-
-        val enabledUpdates = updates.filter { it.enabled }
-
-        if (enabledUpdates.size > 1) {
-            val nandOrSdmcEnabled = enabledUpdates.find {
-                it.name.contains("(NAND)") || it.name.contains("(SDMC)")
-            }
-
-            val updateToKeep = nandOrSdmcEnabled ?: enabledUpdates.first()
-
-            for (patch in patchList) {
-                if (PatchType.from(patch.type) == PatchType.Update) {
-                    patch.enabled = (patch === updateToKeep)
-                }
-            }
+        val groups = patchList.filter { PatchType.from(it.type) == PatchType.Update && it.enabled }
+            .groupBy { it.editionUpdate }
+        for (enabled in groups.values) {
+            val keep = enabled.find { it.name.contains("(NAND)") || it.name.contains("(SDMC)") }
+                ?: enabled.first()
+            enabled.forEach { it.enabled = it === keep }
         }
     }
 
@@ -135,7 +122,7 @@ class AddonViewModel : ViewModel() {
     fun enableOnlyThisUpdate(selectedPatch: Patch) {
         val currentList = _patchList.value
         for (patch in currentList) {
-            if (PatchType.from(patch.type) == PatchType.Update) {
+            if (PatchType.from(patch.type) == PatchType.Update && patch.editionUpdate == selectedPatch.editionUpdate) {
                 patch.enabled = (patch === selectedPatch)
             }
         }
@@ -146,6 +133,7 @@ class AddonViewModel : ViewModel() {
             PatchType.Update -> NativeLibrary.removeUpdate(patch.programId)
             PatchType.DLC -> NativeLibrary.removeDLC(patch.programId)
             PatchType.Mod -> NativeLibrary.removeMod(patch.programId, patch.name)
+            PatchType.Edition -> return
         }
         refreshAddons(force = true)
     }
@@ -171,7 +159,9 @@ class AddonViewModel : ViewModel() {
                     null
                 } else {
                     if (PatchType.from(it.type) == PatchType.Update) {
-                        if (it.name.contains("(NAND)") || it.name.contains("(SDMC)")) {
+                        if (it.editionUpdate) {
+                            "Edition@${it.numericVersion}"
+                        } else if (it.name.contains("(NAND)") || it.name.contains("(SDMC)")) {
                             it.name
                         } else if (it.numericVersion != 0L) {
                             "Update@${it.numericVersion}"

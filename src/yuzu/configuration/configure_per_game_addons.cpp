@@ -185,7 +185,9 @@ void ConfigurePerGameAddons::OnItemChanged(QStandardItem* item) {
         auto it = std::find(update_items.begin(), update_items.end(), item);
         if (it != update_items.end()) {
             for (auto* update_item : update_items) {
-                if (update_item != item && update_item->checkState() == Qt::Checked) {
+                if (update_item != item && update_item->checkState() == Qt::Checked &&
+                    update_item->data(EDITION_UPDATE).toBool() ==
+                        item->data(EDITION_UPDATE).toBool()) {
                     disconnect(item_model, &QStandardItemModel::itemChanged, this,
                                &ConfigurePerGameAddons::OnItemChanged);
                     update_item->setCheckState(Qt::Unchecked);
@@ -444,6 +446,7 @@ void ConfigurePerGameAddons::LoadConfiguration() {
     std::vector<FileSys::Patch> patches = pm.GetPatches(update_raw, loader->ReadEmbeddedPatches());
 
     bool has_enabled_update = false;
+    bool has_enabled_edition = false;
 
     for (const auto& patch : patches) {
         const auto name = QString::fromStdString(patch.name);
@@ -461,15 +464,19 @@ void ConfigurePerGameAddons::LoadConfiguration() {
             }
             // Content inside a NUP: the loader decides what it boots, so its state is the truth.
             first_item->setCheckable(true);
-            first_item->setData(QString::fromStdString(
-                                    patch.type == FileSys::PatchType::Update
-                                        ? fmt::format("Update@{}", patch.numeric_version)
-                                        : patch.name),
-                                ADDON_KEY);
+            first_item->setData(
+                QString::fromStdString(
+                    patch.type == FileSys::PatchType::Update
+                        ? fmt::format("{}@{}", patch.edition_update ? "Edition" : "Update",
+                                      patch.numeric_version)
+                        : patch.name),
+                ADDON_KEY);
             bool should_enable = patch.enabled;
             if (patch.type == FileSys::PatchType::Update) {
-                should_enable = should_enable && !has_enabled_update;
-                has_enabled_update = has_enabled_update || should_enable;
+                auto& enabled = patch.edition_update ? has_enabled_edition : has_enabled_update;
+                first_item->setData(patch.edition_update, EDITION_UPDATE);
+                should_enable = should_enable && !enabled;
+                enabled = enabled || should_enable;
                 update_items.push_back(first_item);
             }
             first_item->setCheckState(should_enable ? Qt::Checked : Qt::Unchecked);

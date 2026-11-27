@@ -10,6 +10,8 @@
 #include "core/file_sys/nup_container.h"
 #include "core/loader/loader.h"
 
+union Result;
+
 namespace FileSys {
 class NACP;
 class NupContainer;
@@ -43,6 +45,8 @@ public:
     explicit AppLoader_NUP(FileSys::VirtualFile file_,
                            std::optional<std::size_t> switched_index = std::nullopt);
     ~AppLoader_NUP() override;
+
+    Result RegisterProcessRomFS(Core::System& system, u64 process_id);
 
     /**
      * Identifies whether or not the given file is a NUP container.

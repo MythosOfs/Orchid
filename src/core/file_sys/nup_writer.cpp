@@ -520,7 +520,11 @@ Layout BuildLayout(const Plan& plan) {
             continue;
         }
         for (const u32 parent : {root, wrapped}) {
-            const u32 edition = child(child(parent, "program1"), "exefs");
+            u32 dir = child(parent, "program1");
+            if (dir == NoDir && parent == wrapped) {
+                dir = child(wrapped, "1");
+            }
+            const u32 edition = child(dir, "exefs");
             if (complete(edition)) {
                 package.exefs_dir = edition;
                 break;
@@ -618,8 +622,10 @@ public:
         const auto updates = FindDirectory(dump_root, "updates");
         const auto dlc = FindDirectory(dump_root, "dlc");
         const auto selected = Loader::ResolveLooseProgramPath(dump_root);
-        const bool program_variant = selected && IsProgramVariant(*selected);
-        const bool consolidated_program = selected && IsConsolidatedProgram(*selected);
+        const bool program_variant =
+            selected && IsProgramVariant(*selected) &&
+            (base.empty() ||
+             HasCompleteExeFS(selected->parent_path().parent_path().parent_path() / "0"));
 
         std::optional<u64> base_title_id;
         std::error_code ec;
@@ -649,42 +655,31 @@ public:
             base_title_id = AddPackage(KindBase, dump_root, 0, {"base", "updates", "dlc"});
         }
 
-        fs::path edition_version;
-        if (consolidated_program) {
-            edition_version = selected->parent_path().parent_path().parent_path();
-            if (Lower(ToUtf8(edition_version.filename())) == "program") {
-                edition_version = edition_version.parent_path();
-            }
-        }
         std::vector<std::pair<u64, fs::path>> versions;
-        if (!program_variant && !updates.empty()) {
-            for (const auto& entry : fs::directory_iterator(updates, ec)) {
+        for (const auto& storage : {updates, FindDirectory(dump_root, "upgrade")}) {
+            if (program_variant || storage.empty()) {
+                continue;
+            }
+            for (const auto& entry : fs::directory_iterator(storage, ec)) {
                 const auto version = ParseDecimal(ToUtf8(entry.path().filename()));
-                if (version && entry.is_directory(ec) &&
-                    (HasContent(entry.path()) || entry.path() == edition_version)) {
-                    if (*version > std::numeric_limits<u32>::max()) {
-                        throw PackError(PackResult::InvalidSource,
-                                        "update version out of range: " + ToUtf8(entry.path()));
-                    }
-                    versions.emplace_back(*version, entry.path());
+                const auto edition = EditionProgramDir(entry.path());
+                if (!version || !entry.is_directory(ec) ||
+                    !(HasContent(entry.path()) || HasContent(edition))) {
+                    continue;
                 }
+                if (*version > std::numeric_limits<u32>::max()) {
+                    throw PackError(PackResult::InvalidSource,
+                                    "update version out of range: " + ToUtf8(entry.path()));
+                }
+                versions.emplace_back(*version, entry.path());
             }
-        }
-        const bool from_upgrade =
-            Lower(ToUtf8(edition_version.parent_path().filename())) == "upgrade";
-        if (from_upgrade) {
-            const auto version = ParseDecimal(ToUtf8(edition_version.filename()));
-            if (!version || *version > std::numeric_limits<u32>::max()) {
-                throw PackError(PackResult::InvalidSource, "invalid edition update version");
-            }
-            versions.emplace_back(*version, edition_version);
         }
         std::ranges::sort(versions);
         const u8 update_flags = base_title_id ? 0 : FlagStandaloneUpdate;
         for (const auto& [version, path] : versions) {
             AddPackage(KindUpdate, path, static_cast<u32>(version), {}, update_flags,
                        base_title_id.value_or(0));
-            if (from_upgrade && path == edition_version) {
+            if (Lower(ToUtf8(path.parent_path().filename())) == "upgrade") {
                 package_tlvs.back().emplace_back(NupContainer::EditionUpgradeMetadata,
                                                  std::vector<u8>{});
             }
@@ -729,6 +724,18 @@ public:
     }
 
 private:
+    static fs::path EditionProgramDir(const fs::path& dir) {
+        const auto wrapped = FindDirectory(dir, "program");
+        for (const auto& candidate :
+             {FindDirectory(dir, "program1"), FindDirectory(wrapped, "program1"),
+              FindDirectory(wrapped, "1")}) {
+            if (HasCompleteExeFS(candidate) || DirHasFiles(FindDirectory(candidate, "romfs"))) {
+                return candidate;
+            }
+        }
+        return {};
+    }
+
     static bool HasContent(const fs::path& dir) {
         return DirHasFiles(FindDirectory(dir, "exefs")) ||
                DirHasFiles(FindDirectory(dir, "romfs"));
@@ -784,17 +791,13 @@ private:
         package_dirs.push_back(dir);
 
         const auto exefs = FindDirectory(dir, "exefs");
-        const auto wrapper = FindDirectory(dir, "program");
-        auto program1 = FindDirectory(dir, "program1");
-        if (!HasCompleteExeFS(program1)) {
-            program1 = FindDirectory(wrapper, "program1");
-        }
-        const bool complete_edition = HasCompleteExeFS(program1) &&
-                                      (!(flags & FlagStandaloneUpdate) || !HasCompleteExeFS(dir));
-        const auto edition_exefs =
-            complete_edition ? FindDirectory(program1, "exefs") : fs::path{};
-        const auto metadata_exefs = complete_edition ? edition_exefs : exefs;
-        const auto metadata_dir = complete_edition ? program1 : dir;
+        const auto zero = FindDirectory(FindDirectory(dir, "program"), "0");
+        const auto legacy = HasCompleteExeFS(zero) ? zero : dir;
+        const auto program1 = EditionProgramDir(dir);
+        const bool standalone_legacy = (flags & FlagStandaloneUpdate) && HasCompleteExeFS(legacy);
+        const bool complete_edition = HasCompleteExeFS(program1) && !standalone_legacy;
+        const auto metadata_dir = complete_edition ? program1 : legacy;
+        const auto metadata_exefs = FindDirectory(metadata_dir, "exefs");
         const auto romfs = FindDirectory(dir, "romfs");
         fs::path npdm_path = metadata_exefs.empty() ? fs::path{} : metadata_exefs / "main.npdm";
         if (!IsFile(npdm_path)) {
@@ -808,8 +811,16 @@ private:
             tlvs.emplace_back(TlvNpdm, std::move(npdm));
         }
 
-        if (kind == KindUpdate && !complete_edition) {
-            for (const auto& sidecar_dir : {exefs, dir}) {
+        if (kind == KindUpdate) {
+            const auto content = !standalone_legacy && !program1.empty() ? program1 : metadata_dir;
+            const auto controls = FindDirectory(content, "control");
+            const bool edition_controls = (!standalone_legacy && !program1.empty()) ||
+                                          ((package.title_id >> 56) == 4 &&
+                                           (package.title_id != GetBaseTitleID(package.title_id) ||
+                                            (fallback_id >> 56) == 1));
+            const auto localized = FindDirectory(controls, edition_controls ? "Acd_1" : "Acd_0");
+            for (const auto& sidecar_dir :
+                 {FindDirectory(content, "exefs"), localized, controls, content}) {
                 if (sidecar_dir.empty() || !IsFile(sidecar_dir / "control.nacp")) {
                     continue;
                 }
@@ -861,25 +872,19 @@ private:
         return plan.packages.back().title_id;
     }
 
-    // Names, icon and control data belong to the base package, or the first one without a base.
-    // Our dumps rarely carry a control folder; when one does, the base's own wins, then updates.
     void AddApplicationMetadata() {
         const auto app = static_cast<u32>(std::distance(
             plan.packages.begin(), std::ranges::find(plan.packages, KindBase, &PlanPackage::kind)));
         const u32 target = app < plan.packages.size() ? app : 0;
-        std::ranges::stable_sort(loaders, [target](const auto& a, const auto& b) {
-            return (a.first == target) > (b.first == target);
-        });
         for (const auto& [index, loader] : loaders) {
-            const auto recipient =
-                plan.packages[index].title_id == plan.packages[target].title_id ? target : index;
-            auto& metadata = package_tlvs[recipient];
+            auto& metadata = package_tlvs[index];
             const auto missing = [&](u16 type) {
                 return std::ranges::none_of(metadata,
                                             [type](const auto& tlv) { return tlv.first == type; });
             };
             NACP control;
-            if (loader->ReadControlData(control) == Loader::ResultStatus::Success) {
+            if ((plan.packages[index].kind != KindUpdate || !missing(TlvNacp)) &&
+                loader->ReadControlData(control) == Loader::ResultStatus::Success) {
                 if (missing(TlvNacp)) {
                     metadata.emplace_back(TlvNacp, control.GetRawBytes());
                 }

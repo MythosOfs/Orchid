@@ -69,14 +69,8 @@ inline std::optional<fs::path> ProgramMain(const fs::path& programs) {
             return main;
         }
     }
-    for (const auto index : {"1", "0"}) {
-        if (const auto main = PackageMain(programs / index)) {
-            return main;
-        }
-    }
-    // ... or keep `program1` beside the numbered programs (`program/1`, `program/0`).
-    if (const auto program1 = Subdirectory(programs, "program1"); !program1.empty()) {
-        if (const auto main = PackageMain(program1)) {
+    for (const auto index : {"1", "program1", "0"}) {
+        if (const auto main = PackageMain(Subdirectory(programs, index))) {
             return main;
         }
     }

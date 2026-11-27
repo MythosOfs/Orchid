@@ -37,7 +37,13 @@ class ConfigurePerGameAddons : public QWidget {
 
 public:
     // ADDON_KEY: the disabled_addons key of a row whose text is not the key (embedded NUP content).
-    enum PatchData { NUMERIC_VERSION = Qt::UserRole, PATCH_LOCATION, ADDON_KEY, BUILTIN_MODE };
+    enum PatchData {
+        NUMERIC_VERSION = Qt::UserRole,
+        PATCH_LOCATION,
+        ADDON_KEY,
+        BUILTIN_MODE,
+        EDITION_UPDATE
+    };
 
     explicit ConfigurePerGameAddons(Core::System& system_, QWidget* parent = nullptr);
     ~ConfigurePerGameAddons() override;

@@ -29,6 +29,9 @@ class AddonAdapter(val addonViewModel: AddonViewModel) :
             }
             binding.title.text = model.name
             binding.version.text = model.version
+            binding.addonSwitch.setOnCheckedChangeListener(null)
+            binding.addonSwitch.isEnabled = PatchType.from(model.type) != PatchType.Edition
+            binding.addonCard.isEnabled = binding.addonSwitch.isEnabled
             binding.addonSwitch.isChecked = model.enabled
 
             binding.addonSwitch.setOnCheckedChangeListener { _, checked ->

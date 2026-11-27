@@ -17,7 +17,8 @@ data class Patch(
     val programId: String,
     val titleId: String,
     val numericVersion: Long = 0,
-    val source: Int = 0
+    val source: Int = 0,
+    val editionUpdate: Boolean = false
 ) {
     companion object {
         const val SOURCE_UNKNOWN = 0
@@ -25,8 +26,9 @@ data class Patch(
         const val SOURCE_SDMC = 2
         const val SOURCE_EXTERNAL = 3
         const val SOURCE_PACKED = 4
+        const val SOURCE_EMBEDDED = 5
     }
 
     val isRemovable: Boolean
-        get() = source != SOURCE_EXTERNAL && source != SOURCE_PACKED
+        get() = source != SOURCE_EXTERNAL && source != SOURCE_PACKED && source != SOURCE_EMBEDDED
 }

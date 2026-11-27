@@ -841,7 +841,8 @@ bool PatchManager::AppendEmbeddedPatches(std::vector<Patch>& out,
         if (patch.type == PatchType::Update) {
             std::erase_if(out, [&patch](const Patch& existing) {
                 return existing.type == PatchType::Update &&
-                       existing.numeric_version == patch.numeric_version;
+                       existing.numeric_version == patch.numeric_version &&
+                       existing.edition_update == patch.edition_update;
             });
             out.push_back(patch);
         } else if (patch.type == PatchType::DLC) {

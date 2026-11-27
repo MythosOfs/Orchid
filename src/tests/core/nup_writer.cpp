@@ -20,15 +20,12 @@
 #include <fmt/format.h>
 #include <openssl/evp.h>
 
-#include "common/settings.h"
 #include "common/cpu_features.h"
 #include "common/fs/path_util.h"
-#include "core/launch_timestamp_cache.h"
-#include "core/hle/kernel/k_readable_event.h"
-#include "core/hle/kernel/k_scheduler.h"
 #include "common/scope_exit.h"
-#include "core/core_timing.h"
+#include "common/settings.h"
 #include "core/core.h"
+#include "core/core_timing.h"
 #include "core/file_sys/common_funcs.h"
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/fssystem/fssystem_nca_header.h"
@@ -40,33 +37,36 @@
 #include "core/file_sys/romfs.h"
 #include "core/file_sys/vfs/vfs_real.h"
 #include "core/file_sys/vfs/vfs_vector.h"
-#include "core/loader/nup.h"
-#include "core/memory/cheat_engine.h"
-#include "core/loader/nx.h"
 #include "core/hle/kernel/k_process.h"
+#include "core/hle/kernel/k_readable_event.h"
+#include "core/hle/kernel/k_scheduler.h"
 #include "core/hle/kernel/k_thread.h"
-#include "core/hle/kernel/svc.h"
-#include "core/memory.h"
 #include "core/hle/kernel/kernel.h"
+#include "core/hle/kernel/svc.h"
+#include "core/hle/kernel/svc_results.h"
 #include "core/hle/service/acc/acc.h"
-#include "core/hle/service/aoc/addon_content_manager.h"
-#include "core/hle/service/am/applet_manager.h"
 #include "core/hle/service/am/applet.h"
+#include "core/hle/service/am/applet_manager.h"
 #include "core/hle/service/am/event_observer.h"
-#include "core/hle/service/am/window_system.h"
+#include "core/hle/service/am/process_creation.h"
 #include "core/hle/service/am/service/application_accessor.h"
 #include "core/hle/service/am/service/application_creator.h"
-#include "core/hle/kernel/svc_results.h"
-#include "core/hle/service/glue/arp.h"
 #include "core/hle/service/am/service/application_functions.h"
-#include "core/hle/service/hle_ipc.h"
-#include "core/hle/service/server_manager.h"
-#include "core/hle/service/am/process_creation.h"
+#include "core/hle/service/am/window_system.h"
+#include "core/hle/service/aoc/addon_content_manager.h"
 #include "core/hle/service/filesystem/filesystem.h"
 #include "core/hle/service/filesystem/romfs_controller.h"
+#include "core/hle/service/glue/arp.h"
 #include "core/hle/service/glue/glue_manager.h"
+#include "core/hle/service/hle_ipc.h"
 #include "core/hle/service/ns/read_only_application_control_data_interface.h"
 #include "core/hle/service/os/process.h"
+#include "core/hle/service/server_manager.h"
+#include "core/launch_timestamp_cache.h"
+#include "core/loader/nup.h"
+#include "core/loader/nx.h"
+#include "core/memory.h"
+#include "core/memory/cheat_engine.h"
 #include "tests/core/system_test_context.h"
 
 namespace {
@@ -3332,6 +3332,426 @@ TEST_CASE("Home Menu launch ownership survives child and same-title relaunch", "
                 CHECK(observed->state_changed_event.GetHandle()->IsSignaled(kernel));
             }
             CHECK(call_accessor(*observed_accessor, 30) == completed_result.raw);
+        }
+    }
+}
+
+namespace {
+
+enum class UpdateContents { None, Data, Program };
+enum class EditionLayout { Flat, Numbered, Direct, Wrapped };
+constexpr u64 MatrixLegacy = 0x0100ABCD00010000ULL;
+constexpr u64 MatrixEdition = TitleId + 1;
+
+struct EditionCase {
+    bool native_base;
+    UpdateContents legacy;
+    UpdateContents edition;
+    EditionLayout layout;
+    bool equal_version;
+    unsigned controls;
+
+    bool AdjacentLegacy() const {
+        return layout == EditionLayout::Wrapped && equal_version &&
+               legacy == UpdateContents::Program && edition == UpdateContents::Program;
+    }
+
+    u32 LegacyVersion() const {
+        return equal_version ? 65536 : 131072;
+    }
+};
+
+struct ExpectedProgram {
+    u64 id;
+    std::string code;
+    std::string control;
+    std::map<std::string, std::string> files;
+    std::map<std::string, std::string> legacy_files;
+};
+
+std::optional<ExpectedProgram> EditionOracle(const EditionCase& c, bool allow_edition,
+                                             bool allow_legacy, std::optional<size_t> requested) {
+    const bool edition_code = allow_edition && c.edition == UpdateContents::Program;
+    const bool legacy_code = allow_legacy && c.legacy == UpdateContents::Program;
+    const bool native = requested.value_or(edition_code || c.native_base) == 1;
+    if (requested.value_or(0) > 1 || (native && !edition_code && !c.native_base) ||
+        (!native && !legacy_code && !(allow_edition && c.AdjacentLegacy()) && c.native_base)) {
+        return {};
+    }
+    const bool adjacent = allow_edition && c.AdjacentLegacy();
+    const bool edition_data = native && allow_edition && c.edition != UpdateContents::None;
+    const bool legacy_data = (allow_legacy && c.legacy != UpdateContents::None) || adjacent;
+    ExpectedProgram expected{native ? MatrixEdition : MatrixLegacy,
+                             native ? (edition_code ? "native" : "base")
+                                    : (legacy_code || adjacent ? "legacy" : "base"),
+                             c.controls & 1 ? "base" : ""};
+    if (native && edition_data && (c.controls & 4)) {
+        expected.control = "native";
+    } else if (!native && legacy_data && (c.controls & 2)) {
+        expected.control = "legacy";
+    }
+    expected.legacy_files = {{"base", "base"}, {"shared", "base"}};
+    if (legacy_data) {
+        expected.legacy_files["legacy"] = "legacy";
+        expected.legacy_files["shared"] = "legacy";
+    }
+    if (!(native && adjacent)) {
+        expected.files = expected.legacy_files;
+    }
+    if (edition_data) {
+        expected.files["native"] = "native";
+        expected.files["shared"] = "native";
+    }
+    return expected;
+}
+
+void WriteMatrixContent(const fs::path& path, std::string name, bool program, bool control,
+                        u64 id) {
+    Put(path / "romfs" / name, name);
+    Put(path / "romfs/shared", name);
+    if (program) {
+        Put(path / "exefs/main", name);
+        Put(path / "exefs/main.npdm", BootNpdm(id, (id >> 56) == 4));
+    }
+    if (control) {
+        FileSys::NACP nacp;
+        auto& entry = nacp.raw.language_entries.language_entries[0];
+        std::copy(name.begin(), name.end(), entry.application_name.begin());
+        nacp.raw.save_data_owner_id = 0xCAFE0000 + static_cast<u8>(name.front());
+        const auto bytes = nacp.GetRawBytes();
+        Put(path / "control.nacp", {reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+    }
+}
+
+void WriteMatrixDump(const fs::path& root, const EditionCase& c) {
+    WriteMatrixContent(root / "base", "base", true, c.controls & 1,
+                       c.native_base ? MatrixEdition : MatrixLegacy);
+    if (c.legacy != UpdateContents::None) {
+        WriteMatrixContent(root / "updates" / std::to_string(c.LegacyVersion()), "legacy",
+                           c.legacy == UpdateContents::Program, c.controls & 2, MatrixLegacy);
+    }
+    if (c.edition != UpdateContents::None) {
+        const auto upgrade = root / "upgrade/65536";
+        const auto flat = !c.equal_version && c.edition == UpdateContents::Program
+                              ? root / "updates/65536"
+                              : upgrade;
+        const std::array<fs::path, 4> paths = {flat, upgrade / "program/1", upgrade / "program1",
+                                               upgrade / "program/program1"};
+        WriteMatrixContent(paths[static_cast<size_t>(c.layout)], "native",
+                           c.edition == UpdateContents::Program, c.controls & 4, MatrixEdition);
+        if (c.AdjacentLegacy()) {
+            WriteMatrixContent(upgrade / "program/0", "legacy", true, c.controls & 2, MatrixLegacy);
+        }
+    }
+}
+
+}
+
+TEST_CASE("Packed edition programs follow the selection matrix", "[nup][edition-matrix]") {
+    ScopedSystemTestContext environment;
+    Core::System system;
+    system.Initialize();
+    auto& kernel = system.Kernel();
+    Kernel::KThread bootstrap{kernel};
+    REQUIRE(Kernel::KThread::InitializeDummyThread(system, &bootstrap, nullptr).IsSuccess());
+    kernel.SetCurrentEmuThread(&bootstrap);
+    kernel.Initialize();
+    SCOPE_EXIT {
+        system.CoreTiming().ClearPendingEvents();
+        kernel.Shutdown();
+        kernel.SetCurrentEmuThread(nullptr);
+        kernel.UnregisterKernelObject(&bootstrap);
+    };
+    auto* process = Kernel::KProcess::Create(kernel);
+    REQUIRE(process
+                ->Initialize(kernel, Kernel::Svc::CreateProcessParameter{},
+                             kernel.GetSystemResourceLimit(), false)
+                .IsSuccess());
+    Kernel::KProcess::Register(kernel, process);
+    SCOPE_EXIT {
+        process->Close(kernel);
+    };
+    Kernel::KThread client{kernel};
+    Kernel::KAutoObject::Create(&client);
+    REQUIRE(Kernel::KThread::InitializeDummyThread(system, &client, process).IsSuccess());
+    SCOPE_EXIT {
+        process->UnregisterThread(kernel, &client);
+        process->Close(kernel);
+        kernel.UnregisterKernelObject(&client);
+    };
+    std::optional<std::jthread> server_thread;
+    Service::ServerManager server{system};
+    server_thread.emplace(
+        kernel.RunOnHostCoreProcess("edition-matrix", [&] { server.LoopProcess(); }));
+    auto manager = std::make_shared<Service::SessionRequestManager>(kernel, server);
+    auto applet = std::make_shared<Service::AM::Applet>(
+        system, std::make_unique<Service::Process>(system), true);
+    Service::AM::IApplicationFunctions am{system, applet};
+    std::optional<size_t> dispatched;
+    system.RegisterExecuteProgramCallback([&](size_t index) { dispatched = index; });
+    const auto ipc = [&](u32 command, u64 kind, u64 value) {
+        dispatched.reset();
+        std::array<u32_le, IPC::COMMAND_BUFFER_LENGTH> words{};
+        IPC::CommandHeader header{};
+        header.type.Assign(IPC::CommandType::Request);
+        header.data_size.Assign(10);
+        std::memcpy(words.data(), &header, sizeof(header));
+        words[4] = Common::MakeMagic('S', 'F', 'C', 'I');
+        words[6] = command;
+        std::memcpy(words.data() + 8, &kind, sizeof(kind));
+        std::memcpy(words.data() + 10, &value, sizeof(value));
+        Service::HLERequestContext request{kernel, process->GetMemory(), nullptr, &client};
+        request.SetSessionRequestManager(manager);
+        REQUIRE(request.PopulateFromIncomingCommandBuffer(words.data()).IsSuccess());
+        am.InvokeRequest(request);
+        REQUIRE(request.CommandBuffer()[6] == ResultSuccess.raw);
+        REQUIRE(dispatched);
+        return *dispatched;
+    };
+
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    auto& fs_controller = system.GetFileSystemController();
+    auto& settings = Settings::values.disabled_addons;
+    const auto saved = settings;
+    SCOPE_EXIT {
+        settings = saved;
+    };
+    size_t archives = 0, launches = 0;
+    const auto run = [&](const EditionCase& c) {
+        CAPTURE(c.native_base, int(c.legacy), int(c.edition), int(c.layout), c.equal_version,
+                c.controls);
+        const auto root = tmp.path / "Matrix";
+        const auto archive = tmp.path / "game.nup";
+        WriteMatrixDump(root, c);
+        REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+        ++archives;
+        const auto file = vfs.OpenFile(archive.string(), FileSys::OpenMode::Read);
+        for (const bool allow_edition : {false, true}) {
+            for (const bool allow_legacy : {false, true}) {
+                CAPTURE(allow_edition, allow_legacy);
+                auto& disabled = settings[c.native_base ? MatrixEdition : MatrixLegacy];
+                disabled.clear();
+                if (!allow_edition)
+                    disabled.push_back("Edition@65536");
+                if (!allow_legacy && c.legacy != UpdateContents::None)
+                    disabled.push_back(fmt::format("Update@{}", c.LegacyVersion()));
+                Loader::AppLoader_NUP initial{file};
+                u64 initial_id{};
+                REQUIRE(initial.ReadProgramId(initial_id) == Loader::ResultStatus::Success);
+                applet->program_id = initial_id;
+                const auto patches = initial.ReadEmbeddedPatches();
+                FileSys::PatchManager manager{initial_id, fs_controller,
+                                              system.GetContentProvider()};
+                const auto rows = manager.GetPatches(nullptr, patches);
+                std::map<std::pair<std::string, u32>, bool> actual_rows, expected_rows;
+                for (const auto& row : rows) {
+                    if (row.type == FileSys::PatchType::Update) {
+                        actual_rows[{row.name, row.numeric_version}] = row.enabled;
+                    }
+                }
+                if (c.edition != UpdateContents::None)
+                    expected_rows[{"Switch 2 Edition", 65536}] = allow_edition;
+                if (c.legacy != UpdateContents::None)
+                    expected_rows[{"Update", c.LegacyVersion()}] = allow_legacy;
+                CHECK(actual_rows == expected_rows);
+                const auto fixed_editions =
+                    std::ranges::count(rows, FileSys::PatchType::Edition, &FileSys::Patch::type);
+                CHECK(fixed_editions == (c.native_base && c.edition == UpdateContents::None));
+                for (int index : {-1, 0, 1, 2}) {
+                    CAPTURE(index);
+                    ++launches;
+                    std::optional<size_t> requested;
+                    if (index >= 0) {
+                        applet->program_id = initial_id;
+                        requested = ipc(
+                            120, static_cast<u64>(Service::AM::ProgramSpecifyKind::ExecuteProgram),
+                            index);
+                        REQUIRE(requested == static_cast<size_t>(index));
+                    }
+                    const auto expected = EditionOracle(c, allow_edition, allow_legacy, requested);
+                    Loader::AppLoader_NUP loader{file, requested};
+                    u64 id{};
+                    if (!expected) {
+                        CHECK(loader.ReadProgramId(id) != Loader::ResultStatus::Success);
+                        continue;
+                    }
+                    const auto status = loader.ReadProgramId(id);
+                    CHECK(status == Loader::ResultStatus::Success);
+                    if (status != Loader::ResultStatus::Success)
+                        continue;
+                    CHECK(id == expected->id);
+                    NupContainer nup{file};
+                    const auto boot = Loader::SelectNupBootProgram(nup, requested);
+                    REQUIRE(boot.exefs);
+                    CHECK(Read(boot.exefs->GetFile("main")) == expected->code);
+                    FileSys::VirtualFile romfs;
+                    REQUIRE(loader.ReadRomFS(romfs) == Loader::ResultStatus::Success);
+                    CHECK(PackedTree(FileSys::ExtractRomFS(romfs)) == expected->files);
+                    FileSys::NACP control;
+                    if (loader.ReadControlData(control) == Loader::ResultStatus::Success) {
+                        const auto name = control.GetApplicationName();
+                        CAPTURE(name, expected->control);
+                        if (!expected->control.empty()) {
+                            CHECK(control.GetTitleId() ==
+                                  0xCAFE0000 + static_cast<u8>(expected->control.front()));
+                        }
+                        CHECK((!expected->control.empty()
+                                   ? expected->control == name
+                                   : name != "native" && name != "legacy" && name != "base"));
+                    } else {
+                        CHECK(expected->control.empty());
+                    }
+                    if (id == MatrixEdition && allow_edition && c.edition != UpdateContents::None) {
+                        constexpr u64 pid = 0xC0FFEE;
+                        REQUIRE(loader.RegisterProcessRomFS(system, pid).IsSuccess());
+                        SCOPE_EXIT {
+                            fs_controller.UnregisterProcess(pid);
+                        };
+                        u64 registered_id{};
+                        std::shared_ptr<Service::FileSystem::SaveDataController> saves;
+                        std::shared_ptr<Service::FileSystem::RomFsController> factory;
+                        REQUIRE(fs_controller.OpenProcess(&registered_id, &saves, &factory, pid)
+                                    .IsSuccess());
+                        auto storage = factory->OpenPatchedRomFSWithProgramIndex(
+                            id, 0, FileSys::ContentRecordType::Program);
+                        CHECK(storage);
+                        if (storage)
+                            CHECK(PackedTree(FileSys::ExtractRomFS(storage)) ==
+                                  expected->legacy_files);
+                    }
+                    applet->program_id = id;
+                    for (auto command : {12U, 120U}) {
+                        const auto restart = ipc(
+                            command,
+                            command == 12
+                                ? 0
+                                : static_cast<u64>(Service::AM::ProgramSpecifyKind::RestartProgram),
+                            0);
+                        CHECK(restart == (id & 0xFF));
+                        Loader::AppLoader_NUP restarted{file, restart};
+                        u64 restarted_id{};
+                        REQUIRE(restarted.ReadProgramId(restarted_id) ==
+                                Loader::ResultStatus::Success);
+                        CHECK(restarted_id == expected->id);
+                    }
+                }
+                disabled.clear();
+            }
+        }
+        fs::remove_all(root);
+        fs::remove(archive);
+    };
+    constexpr std::array contents{UpdateContents::None, UpdateContents::Data,
+                                  UpdateContents::Program};
+    for (bool native_base : {false, true})
+        for (auto legacy : contents)
+            for (auto edition : contents)
+                for (auto layout : {EditionLayout::Flat, EditionLayout::Numbered,
+                                    EditionLayout::Direct, EditionLayout::Wrapped})
+                    for (bool equal : {false, true})
+                        for (unsigned controls = 0; controls < 8; ++controls)
+                            run({native_base, legacy, edition, layout, equal, controls});
+    CHECK(archives == 1152);
+    CHECK(launches == 18432);
+
+    const auto numbered = tmp.path / "Numbered";
+    for (unsigned n = 0; n < 3; ++n) {
+        const auto dir = numbered / "upgrade/65536/program" / std::to_string(n);
+        WriteMatrixContent(dir, std::to_string(n), true, true, n ? TitleId + n : MatrixLegacy);
+    }
+    const auto archive = tmp.path / "numbered.nup";
+    REQUIRE(FileSys::Nup::PackDump(numbered, archive) == FileSys::Nup::PackResult::Success);
+    auto file = vfs.OpenFile(archive.string(), FileSys::OpenMode::Read);
+    for (unsigned index = 0; index < 3; ++index) {
+        CAPTURE(index);
+        auto target =
+            ipc(120, static_cast<u64>(Service::AM::ProgramSpecifyKind::ExecuteProgram), index);
+        Loader::AppLoader_NUP switched{file, target};
+        u64 id{};
+        REQUIRE(switched.ReadProgramId(id) == Loader::ResultStatus::Success);
+        CHECK(id == (index ? TitleId + index : MatrixLegacy));
+        applet->program_id = id;
+        for (auto command : {12U, 120U}) {
+            auto value = command == 12
+                             ? 0
+                             : static_cast<u64>(Service::AM::ProgramSpecifyKind::RestartProgram);
+            Loader::AppLoader_NUP restarted{file, ipc(command, value, 0)};
+            u64 restarted_id{};
+            REQUIRE(restarted.ReadProgramId(restarted_id) == Loader::ResultStatus::Success);
+            CHECK(restarted_id == id);
+            FileSys::VirtualFile image;
+            REQUIRE(restarted.ReadRomFS(image) == Loader::ResultStatus::Success);
+            CHECK(Read(FileSys::ExtractRomFS(image)->GetFile("shared")) == std::to_string(index));
+        }
+    }
+    const auto flat = tmp.path / "Flat";
+    WriteMatrixContent(flat / "base", "legacy", true, true, MatrixLegacy);
+    WriteMatrixContent(flat / "updates/65536", "native", true, true, TitleId);
+    const auto flat_archive = tmp.path / "flat.nup";
+    REQUIRE(FileSys::Nup::PackDump(flat, flat_archive) == FileSys::Nup::PackResult::Success);
+    auto flat_file = vfs.OpenFile(flat_archive.string(), FileSys::OpenMode::Read);
+    Loader::AppLoader_NUP flat_loader{flat_file};
+    u64 flat_id{};
+    REQUIRE(flat_loader.ReadProgramId(flat_id) == Loader::ResultStatus::Success);
+    CHECK(flat_id == TitleId);
+    constexpr u64 pid = 0xC0FFEE;
+    REQUIRE(flat_loader.RegisterProcessRomFS(system, pid).IsSuccess());
+    SCOPE_EXIT {
+        fs_controller.UnregisterProcess(pid);
+    };
+    std::shared_ptr<Service::FileSystem::SaveDataController> saves;
+    std::shared_ptr<Service::FileSystem::RomFsController> storage;
+    REQUIRE(fs_controller.OpenProcess(&flat_id, &saves, &storage, pid).IsSuccess());
+    auto own =
+        storage->OpenPatchedRomFSWithProgramIndex(flat_id, 0, FileSys::ContentRecordType::Program);
+    if (!own)
+        own = storage->OpenRomFSCurrentProcess();
+    REQUIRE(own);
+    CHECK(Read(FileSys::ExtractRomFS(own)->GetFile("shared")) == "native");
+    settings[MatrixLegacy] = {"Update@65536"};
+    Loader::AppLoader_NUP previous_setting{flat_file};
+    REQUIRE(previous_setting.ReadProgramId(flat_id) == Loader::ResultStatus::Success);
+    CHECK(flat_id == MatrixLegacy);
+    settings[MatrixLegacy].clear();
+    settings[TitleId] = {"Edition@65536"};
+    Loader::AppLoader_NUP flat_setting{flat_file};
+    REQUIRE(flat_setting.ReadProgramId(flat_id) == Loader::ResultStatus::Success);
+    CHECK(flat_id == MatrixLegacy);
+    settings[TitleId].clear();
+
+    for (const bool wrapped : {false, true}) {
+        CAPTURE(wrapped);
+        const auto root = tmp.path / (wrapped ? "StandaloneWrapped" : "StandaloneDirect");
+        const auto version = root / "upgrade/65536";
+        WriteMatrixContent(wrapped ? version / "program/0" : version, "legacy", true, true,
+                           MatrixLegacy);
+        WriteMatrixContent(wrapped ? version / "program/program1" : version / "program1", "native",
+                           true, true, MatrixEdition);
+        const auto path = root.parent_path() / (root.filename().string() + ".nup");
+        REQUIRE(FileSys::Nup::PackDump(root, path) == FileSys::Nup::PackResult::Success);
+        auto bundled = vfs.OpenFile(path.string(), FileSys::OpenMode::Read);
+        for (int index : {-1, 0, 1}) {
+            CAPTURE(index);
+            std::optional<size_t> requested;
+            if (index >= 0)
+                requested = index;
+            Loader::AppLoader_NUP loader{bundled, requested};
+            u64 id{};
+            auto status = loader.ReadProgramId(id);
+            CHECK(status == Loader::ResultStatus::Success);
+            if (status != Loader::ResultStatus::Success)
+                continue;
+            const auto name = index == 0 ? "legacy" : "native";
+            CHECK(id == (index == 0 ? MatrixLegacy : MatrixEdition));
+            FileSys::VirtualFile image;
+            status = loader.ReadRomFS(image);
+            CHECK(status == Loader::ResultStatus::Success);
+            if (image)
+                CHECK(Read(FileSys::ExtractRomFS(image)->GetFile("shared")) == name);
+            FileSys::NACP control;
+            REQUIRE(loader.ReadControlData(control) == Loader::ResultStatus::Success);
+            CHECK(control.GetApplicationName() == name);
         }
     }
 }

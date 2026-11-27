@@ -159,10 +159,9 @@ public:
     std::optional<std::size_t> FindBasePackage() const;
     /// Highest version among Update packages, if any.
     std::optional<std::size_t> FindBestUpdatePackage() const;
-    /// The update that boots: the newest one not switched off in the per-game Add-Ons tab
-    /// ("Update@<version>" under the base's title ID). A standalone update is the program itself
-    /// and cannot be switched off.
     std::optional<std::size_t> FindEnabledUpdatePackage();
+    std::vector<std::size_t> EnabledUpdatePackages();
+    bool IsEditionUpdate(std::size_t index) const;
 
     /// Opens a member file by node index; raw extents are zero-copy views into
     /// the container, zstd extents are lazily decompressed, cached in memory

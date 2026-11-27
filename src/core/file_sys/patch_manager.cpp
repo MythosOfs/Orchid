@@ -25,6 +25,7 @@
 #include "core/file_sys/ips_layer.h"
 #include "core/file_sys/patch_manager.h"
 #include "core/file_sys/wonder_fps_patch.h"
+#include "core/file_sys/yoshi_patch.h"
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/romfs.h"
 #include "core/file_sys/vfs/vfs_cached.h"
@@ -500,10 +501,28 @@ std::vector<u8> PatchManager::PatchNSO(const std::vector<u8>& nso, const std::st
             }
         }
     };
+    const auto patch_yoshi = [&](std::vector<u8>& out) {
+        if (Settings::values.yoshi_patch.GetValue() &&
+            title_id == Settings::YoshiMysteriousBookProgramId && name == "main") {
+            const auto resolution = Settings::values.yoshi_patch_resolution.GetValue();
+            const auto anti_aliasing = Settings::values.yoshi_patch_anti_aliasing.GetValue();
+            if (ApplyYoshiPatch(out, title_id, build_id, resolution, anti_aliasing)) {
+                LOG_INFO(Loader, "    - Applying built-in Yoshi fixed-resolution patch: {} {}",
+                         YoshiResolutionNames[static_cast<size_t>(resolution)],
+                         YoshiAntiAliasingNames[static_cast<size_t>(anti_aliasing)]);
+            } else {
+                LOG_WARNING(Loader,
+                            "Yoshi fixed-resolution patch skipped: unsupported build, mode or "
+                            "instructions ({})",
+                            build_id);
+            }
+        }
+    };
     const auto load_dir = GetModificationLoadRoot();
     if (load_dir == nullptr) {
         LOG_ERROR(Loader, "Cannot load mods for invalid title_id={:016X}", title_id);
         patch_wonder(base);
+        patch_yoshi(base);
         return base;
     }
 
@@ -535,6 +554,7 @@ std::vector<u8> PatchManager::PatchNSO(const std::vector<u8>& nso, const std::st
     }
 
     patch_wonder(out);
+    patch_yoshi(out);
     std::memcpy(out.data(), &header, sizeof(header));
     return out;
 }
@@ -547,7 +567,10 @@ bool PatchManager::HasNSOPatch(const BuildID& build_id_, std::string_view name) 
 
     if (FindFps30Patch(build_id) != nullptr ||
         (title_id == Settings::WonderSwitch2ProgramId && name == "main" &&
-         build_id == WonderFpsBuildId)) {
+         build_id == WonderFpsBuildId) ||
+        (Settings::values.yoshi_patch.GetValue() &&
+         title_id == Settings::YoshiMysteriousBookProgramId && name == "main" &&
+         build_id == YoshiPatchBuildId)) {
         return true;
     }
 
@@ -1122,13 +1145,19 @@ std::vector<Patch> PatchManager::GetPatches(VirtualFile update_raw,
     const auto dlc_entries_with_origin =
         content_union->ListEntriesFilterOrigin(std::nullopt, TitleType::AOC, ContentRecordType::Data);
 
+    std::vector<u64> add_on_content;
+    add_on_content.reserve(dlc_entries_with_origin.size());
+    for (const auto& [slot, entry] : dlc_entries_with_origin) {
+        add_on_content.push_back(entry.title_id);
+    }
+    const u64 add_on_base = GetAddOnApplicationID(title_id, add_on_content);
+
     dlc_match.reserve(dlc_entries_with_origin.size());
     for (const auto& [slot, entry] : dlc_entries_with_origin) {
         const auto base_tid = GetBaseTitleID(entry.title_id);
-        const bool matches_base = base_tid == title_id;
-        if (!matches_base) {
+        if (base_tid != add_on_base) {
             LOG_DEBUG(Loader, "DLC {:016X} base {:016X} doesn't match title {:016X}",
-                      entry.title_id, base_tid, title_id);
+                      entry.title_id, base_tid, add_on_base);
             continue;
         }
 
@@ -1293,6 +1322,30 @@ PatchManager::Metadata PatchManager::ParseControlNCA(const NCA& nca) const {
     }
 
     return {std::move(nacp), icon_file};
+}
+
+PatchManager::Metadata PatchManager::GetApplicationControlMetadata(Core::System& system,
+                                                                   u64 application_id) {
+    auto& storage = system.GetContentProviderUnion();
+    const auto source = storage.GetApplicationProgram(application_id);
+    if (source.loader_backed) {
+        const auto loader = Loader::GetLoader(system, source.file, application_id);
+        if (loader) {
+            auto nacp = std::make_unique<NACP>();
+            if (loader->ReadControlData(*nacp) != Loader::ResultStatus::Success) {
+                nacp.reset();
+            }
+            std::vector<u8> icon_data;
+            VirtualFile icon;
+            if (loader->ReadIcon(icon_data) == Loader::ResultStatus::Success && !icon_data.empty()) {
+                icon = std::make_shared<VectorVfsFile>(std::move(icon_data));
+            }
+            return {std::move(nacp), std::move(icon)};
+        }
+    }
+
+    const PatchManager patch{application_id, system.GetFileSystemController(), storage};
+    return patch.GetControlMetadata();
 }
 
 [[nodiscard]] PatchManager::Metadata PatchManager::GetMetadataFromBaseOrUpdate(Core::System& system, u64 application_id) noexcept {

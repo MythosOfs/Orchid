@@ -7,6 +7,8 @@
 #ifdef _WIN32
 
 #include <iterator>
+#include <span>
+#include <vector>
 #include "common/container/unordered_map.h"
 #include <boost/icl/separate_interval_set.hpp>
 #include <windows.h>
@@ -335,6 +337,17 @@ private:
         const bool split_left = unmap_begin > placeholder_begin;
         const bool split_right = unmap_end < placeholder_end;
 
+        kept_protections.clear();
+        size_t left_runs = 0;
+        if (split_left) {
+            FindProtectionRuns(placeholder_begin, unmap_begin - placeholder_begin);
+            left_runs = kept_protections.size();
+        }
+        if (split_right) {
+            FindProtectionRuns(unmap_end, placeholder_end - unmap_end);
+        }
+        const std::span<const ProtectionRun> runs{kept_protections};
+
         if (!pfn_UnmapViewOfFile2(process, virtual_base + placeholder_begin,
                                   MEM_PRESERVE_PLACEHOLDER)) {
             LOG_CRITICAL(HW_Memory, "Failed to unmap placeholder");
@@ -348,11 +361,12 @@ private:
             Split(unmap_begin, unmap_end - unmap_begin);
         }
         if (split_left) {
-            MapView(placeholder_begin, host_offset, unmap_begin - placeholder_begin);
+            MapKeptPiece(placeholder_begin, host_offset, unmap_begin - placeholder_begin,
+                         runs.first(left_runs));
         }
         if (split_right) {
-            MapView(unmap_end, host_offset + unmap_end - placeholder_begin,
-                    placeholder_end - unmap_end);
+            MapKeptPiece(unmap_end, host_offset + unmap_end - placeholder_begin,
+                         placeholder_end - unmap_end, runs.subspan(left_runs));
         }
         // End panic region
 
@@ -385,11 +399,56 @@ private:
         return true;
     }
 
-    void MapView(size_t virtual_offset, size_t host_offset, size_t length) {
+    struct ProtectionRun {
+        size_t virtual_offset;
+        size_t length;
+        DWORD protect;
+    };
+
+    void FindProtectionRuns(size_t virtual_offset, size_t length) {
+        const size_t end = virtual_offset + length;
+        while (virtual_offset < end) {
+            MEMORY_BASIC_INFORMATION info{};
+            if (VirtualQuery(virtual_base + virtual_offset, &info, sizeof(info)) == 0) {
+                UNREACHABLE_MSG("Failed to query the protection of mapped view offset {:#x}, "
+                                "error {}",
+                                virtual_offset, GetLastError());
+            }
+            const size_t region_end =
+                static_cast<size_t>(static_cast<u8*>(info.BaseAddress) - virtual_base) +
+                info.RegionSize;
+            const size_t run_end = (std::min)(region_end, end);
+            kept_protections.push_back({virtual_offset, run_end - virtual_offset, info.Protect});
+            virtual_offset = run_end;
+        }
+    }
+
+    void MapKeptPiece(size_t virtual_offset, size_t host_offset, size_t length,
+                      std::span<const ProtectionRun> runs) {
+        if (!MapView(virtual_offset, host_offset, length)) {
+            return;
+        }
+        for (const ProtectionRun& run : runs) {
+            if (run.protect == PAGE_READWRITE) {
+                continue;
+            }
+            DWORD old_flags{};
+            if (!VirtualProtect(virtual_base + run.virtual_offset, run.length, run.protect,
+                                &old_flags)) {
+                UNREACHABLE_MSG("Failed to restore protection {:#x} of {:#x} bytes at {:#x} of a "
+                                "remapped view, error {}",
+                                run.protect, run.length, run.virtual_offset, GetLastError());
+            }
+        }
+    }
+
+    bool MapView(size_t virtual_offset, size_t host_offset, size_t length) {
         if (!pfn_MapViewOfFile3(backing_handle, process, virtual_base + virtual_offset, host_offset,
                                 length, MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0)) {
-            LOG_CRITICAL(HW_Memory, "Failed to map placeholder");
+            LOG_CRITICAL(HW_Memory, "Failed to map placeholder, error {}", GetLastError());
+            return false;
         }
+        return true;
     }
 
     void Split(size_t virtual_offset, size_t length) {
@@ -438,6 +497,7 @@ private:
     PFN_UnmapViewOfFile2 pfn_UnmapViewOfFile2{};
 
     std::mutex placeholder_mutex;                                 ///< Mutex for placeholders
+    std::vector<ProtectionRun> kept_protections;
     boost::icl::separate_interval_set<size_t> placeholders;       ///< Mapped placeholders
     ::Common::unordered_map<size_t, size_t> placeholder_host_pointers; ///< Placeholder backing offset
 };
@@ -589,29 +649,18 @@ public:
 #else
         fd = memfd_create("HostMemory", 0);
 #endif
-        bool use_anon = false;
-        if (fd <= 0) {
+        // Fastmem maps the backing a second time, which only a shared file allows. Without one,
+        // HostMemory falls back to a plain buffer.
+        if (fd < 0) {
             LOG_WARNING(Common_Memory, "memfd_create: {}", strerror(errno));
-            use_anon = true;
+            return false;
         }
-        if (!use_anon) {
-            // Defined to extend the file with zeros
-            int ret = ftruncate(fd, backing_size);
-            if (ret != 0) {
-                LOG_WARNING(Common_Memory, "ftruncate: {} (likely out-of-emory)", strerror(errno));
-                use_anon = true;
-            }
+        // Defined to extend the file with zeros
+        if (ftruncate(fd, backing_size) != 0) {
+            LOG_WARNING(Common_Memory, "ftruncate: {} (likely out-of-memory)", strerror(errno));
+            return false; // Release() closes fd
         }
-        if (use_anon) {
-            LOG_WARNING(Common_Memory, "Using private mappings instead of shared ones");
-            backing_base = static_cast<u8*>(mmap(nullptr, backing_size, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE | MAP_NOCORE, -1, 0));
-            if (fd > 0) {
-                fd = -1;
-                close(fd);
-            }
-        } else {
-            backing_base = static_cast<u8*>(mmap(nullptr, backing_size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_NOCORE, fd, 0));
-        }
+        backing_base = static_cast<u8*>(mmap(nullptr, backing_size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_NOCORE, fd, 0));
         if (backing_base == MAP_FAILED) {
             LOG_CRITICAL(HW_Memory, "mmap failed: {}", strerror(errno));
             return false;
@@ -919,6 +968,16 @@ void HostMemory::ClearBackingRegion(size_t physical_offset, size_t length, u32 f
         }
         offset = clear_end;
     }
+}
+
+void HostMemory::Discard([[maybe_unused]] size_t physical_offset,
+                         [[maybe_unused]] size_t length) {
+#ifdef __linux__
+    ASSERT(physical_offset <= backing_size && length <= backing_size - physical_offset);
+    if (impl) {
+        impl->PunchHole(physical_offset, length);
+    }
+#endif
 }
 
 void HostMemory::MarkUsed(size_t physical_offset, size_t length) {

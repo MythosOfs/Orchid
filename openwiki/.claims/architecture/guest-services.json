@@ -1,0 +1,128 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:b8ffe59e5fc272d3a0ea5b90def7bcb836a3d65186222cc8b1afda07539b03b9",
+  "claims": [
+    {
+      "id": "claim_cb5e8dc3f0c0433d8c09d7545e1ba302",
+      "statement": "Named guest services register ports through the system service manager and the server manager takes ownership of the server port.",
+      "evidence": [
+        {
+          "resource": "repo://src/core/hle/service/server_manager.cpp#L175-L190",
+          "version": "repo-lines-v1:sha256:5719742ace037a5ed6fa414f3d27bd828a03ac0466fbf2d83681ce1ed105eee4:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEzNjY0N2M1YjI1MTNkZDQwYzYxODc5ZDRmNjhlYzI4ZmE3Y2U1ZjUzZmZiZmQyNTA0YzZjN2E2ZDU4YTUzOTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE1MDNmZDI0YzY0MTEyZmM1ZTYzNjE2M2Q5ZWFiMGE3NzNjNjgyOWNmMDEzYzA4OWZmY2YzZjdlMjE2NjI3ZTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQwMjcyZWU0MDNmNmE5MWZmZmVhMzExODE4OGFjN2NmZTdhZjdhODlhOTlkMGIzZWExZTdmNTA1NTAwZDA5Y2QifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_0bb8416d77c94259862f23df5ebcb30c",
+      "statement": "The service framework separates session close, control, normal and TIPC requests.",
+      "evidence": [
+        {
+          "resource": "repo://src/core/hle/service/service.cpp#L302-L326",
+          "version": "repo-lines-v1:sha256:75d1c1702cd44419f9df3e6dad0bec36c340da4e2b6bebf78bb907944081f158:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZTAzN2Q2ZTM0YTk1ZWZhOGY4ZGQ1NzI0YTgyZmQ4OWZmYjE3YjA3YzM1MWQ3YzIxNTc1ZmUzYzM4YmE5NzQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjlkMjc2OGVlZjNkNzBlYWRmZGMyYTgxZTdiMGM1NTIyMjIzMWMyMGIxNDA1NmU5NWFjNmQzY2ZjZThiOWRlZWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY0ZWJlNGQ1NWNjNmRjYTUwNjRiM2JjY2EwZDAxNTM1MzM2MjVjMjA1ODM0OTFjNDMwZDljYWIwZWEzZDk0OTYifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_37ed918169aa4a53b146e04eeba34638",
+      "statement": "The audio service registers separate guest endpoints while AudioCore creates host sinks from settings and passes output to its DSP.",
+      "evidence": [
+        {
+          "resource": "repo://src/audio_core/audio_core.cpp#L14-L32",
+          "version": "repo-lines-v1:sha256:f1cca3a62c00b1ec141ae351717b837af566a0467169ac71175bbda60dec9824:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ5MzE3M2E0Y2Y0OWRkOGJkOTNjMzhjMTFiN2NlNWFhOTU3YzIxNzM1NmE3YjZmNmM0YTljNjQzOTliNjhiYTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImIyOWIwMDdkZDAyNDkxMWM4MGUyYjhiOWRlYWJmMDRiZmQwMmJhM2I3ODAyMWQyOTc2MjYxMmU3N2YxY2I2MDEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImJmZDVhNDNhM2ZjM2Q1N2NiMTFkZmRlZjI1NjZkOTUwZmQyZjcyNjU4YTkwN2FmMTRmZDhmNDVhMjc1MWE0ZmIifQ"
+        },
+        {
+          "resource": "repo://src/core/hle/service/audio/audio.cpp#L187-L214",
+          "version": "repo-lines-v1:sha256:8d055fdfa60ce671cdca17c359bc9b9b37dcc6597b68c1d4f79fa72333da64ae:eyJzZWxlY3RlZExpbmVDb3VudCI6MjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYxZDU3N2I2NDRjZDkxODgyZDFkNTc0ZDYyMTU1ZDIwMmMwNDFjM2YyOWI4OTljZDdmOTRkYjI3YmFlMDI0NTYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ3ODQ3NWJmZTI1ODc3ZjI0YTQ1Nzk4N2I1ODlkZTMwNGVmN2E2YjIxN2U1NTY3YWIwMWRhMzU5MTRmYjQ0NTUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQxZWEyMGJhYzc4M2Q2M2M5YjMzNDRhNGNkZDYxNTVjNDk4NTE5N2U4MDU0YTdmZWQ0OWI5OWFkMmY2NGM1Y2IiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImMzMTU0M2U2MjYwN2UzZjc4YjQyZmUzZmU2YzMxNTNmYWU4NDhjNTczZmZmZTcyZGQ5ODFlYjgzZmY1NGViNmUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_560d7498c0c04529aaa7f85c6f24ea02",
+      "statement": "The HID service creates an applet resource interface for the guest user ID and the interface delegates shared-memory lookup and resource cleanup to the resource manager.",
+      "evidence": [
+        {
+          "resource": "repo://src/core/hle/service/hid/applet_resource.cpp#L15-L35",
+          "version": "repo-lines-v1:sha256:7e3d2195a177baac4612ac0850aa060b29906e53c5d1cc2ba72d150a5ae718d1:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQwN2UyMWMxZmZjYmE5N2JjMWY0MTE1Y2VlY2U2ODYyNWVjYjM3ZjZlMWQyOGQ5MzdmZDE2OWRiZTJmZTMwZjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMxMGUwNTIzODFjZWZlMDQ5Yjc4MTM3OGY0OGYyOGMwMmJjOGNmYTdkZjE2MmVlYjUwNTYxMDJhYjMzZjJhMzQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjoyLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQwZDljZWU5MGM0YmVhYjJmZTcyNGZkNzUxODM5OTIyODBlNTc1OGY2YzdjZjA0ZjA5OWYxYzAwNDVlZGU0OWEifQ"
+        },
+        {
+          "resource": "repo://src/core/hle/service/hid/hid_server.cpp#L296-L305",
+          "version": "repo-lines-v1:sha256:8f6b0bfa1de2b81c942861a3b60ae277ebe3b8549191664283ccf666f3c1adb6:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc5NDIzMjA0YzUzOTg5NmZlYjNmODQ4NDI1YjhlZjg5ZDc4MGEwY2Y1M2ZkNGM4OTA2YjA1MGViY2UwZDVlNjYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjcyNTUzODg5MTQ1ZTEyNDYzNDZiMTVlNTI0ZGI5YjZjMjQzMmM0ODk1ZjExOTVlOWM0MzU0Nzk4ZDNmYzQ2MzEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY5ODNjNzRmYzdmNmEyZmI3ZTIyNDM0YzhlOTJlNjQ2Mjk1ZGYzMDY1YmYzMTFiOTQxYWM2N2U0ZjNjYzY1OTAifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_43abe47bddc442f28d7f968d1ba9bb32",
+      "statement": "The host InputSubsystem registers input and output factories for its engines.",
+      "evidence": [
+        {
+          "resource": "repo://src/input_common/main.cpp#L61-L96",
+          "version": "repo-lines-v1:sha256:fc8d94e2be60bce3ef066a632273720ee2f4783641355dbc969835b0254ef1a9:eyJzZWxlY3RlZExpbmVDb3VudCI6MzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA2YTQ2OWI0ZmM2MmQ4OTdmNzg1ODgyNGFiZTlmMjhiYmFlOWIzMjhhNjhiMmY5ZDYzNzg0YjllYjI1ODlkODIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlhMzQ5YmJkMWEyMTEwNGYwNTFlMzRiMmM4YTllNzBjYzdmYmI1MGJjMTlhNjc3ODFmMmExNDBjMzg2ZDk0MzgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA0YTY1ZmZiZjEzMTYwNmMyODMwZjFhZTA3MjBjNDRkN2Y0MmRkZjc2ZmNjOGY3NDIxYWFhM2JhOGQyYjNkYmIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY5NjgwNTIxZjk2MjVmMzg0ODE4NDFlNzJlODliNmJjZTFmOWU2M2YyMTEyZDM3YzI2ZWYwYWUxMzJjM2UzZGQifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_d2e0e211d5584858bd9fd630b8b4210e",
+      "statement": "Services starts the audio, filesystem, nvservices and socket entry points as host core processes, and starts VI with a stop token. Other named entries include SM, AM, settings and HID. Follow the process table to the relevant LoopProcess and then the registered guest port, since the process label and public service name can differ.",
+      "evidence": [
+        {
+          "resource": "repo://src/core/hle/service/services.cpp#L88-L126",
+          "version": "repo-lines-v1:sha256:6f73bfb26f8335724dc15de2b593ce2438c838d712be96a7cfe25e67bca3371a:eyJzZWxlY3RlZExpbmVDb3VudCI6MzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI5ZDMzYTQzOWFhZDRhODUwODViOWNmYzc2NTdiM2QwNzg5NTBkNWI3NDc5NmQyMmE4MTZkNjlhMzlkMDQ2ZmEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBhYTc3YTA0NDY4ZGU5ZGM1OTIzZjRjNDcxNDRkYzZhNGY0MTU1YzI1OGJmNTM3YWY3ZGE4MWU1YWM4ZjA3ZDkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA4YTkwZTI5YjFhY2QwN2QxMzg1ODA2YTg2ZTNkODA2ZjRlZDUwYTg5NzVmOWJkNGM0NDU0ODMxMWE4NDJkNzUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk5NGRjYWE1YTMzYTUwZjE2ZjAzODY3NDQ3Zjk5MTQ2ZjQzZGVjMmE2NTA3N2M3NWI1NDUwNGI5NDNkNzc3N2QifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_13f0776b268e4740bb81e0459ae74695",
+      "statement": "The AM service starts a WindowSystem with its button poller and event observer, then exposes appletAE and appletOE through separate proxy implementations. VI registers its manager, system and user ports over one shared Container and calls its termination handler when the stop token fires.",
+      "evidence": [
+        {
+          "resource": "repo://src/core/hle/service/am/am.cpp#L17-L29",
+          "version": "repo-lines-v1:sha256:cce1fa974187ba5b9557d1fbeb53733bd6948cc37f36f1bb030c668faca033f6:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYxZDU3N2I2NDRjZDkxODgyZDFkNTc0ZDYyMTU1ZDIwMmMwNDFjM2YyOWI4OTljZDdmOTRkYjI3YmFlMDI0NTYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjY0OGM5OWRjZGE1NjQwZjFlMWQ2ZTYyNzQ2ZTA3NTZmMTI1ZGJhZDY2OWU5ZjlhOGI0MDZlYTYwNTE3MWM2MzgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjoyLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUxZDQyNzQzZDRkYzI0ZDA0ZGVhMmNhZTdiOGJmYzhkODRlMjcwYWJhMGQ5MDdhNzNkMmFlMTYxODU4YTI2NmQifQ"
+        },
+        {
+          "resource": "repo://src/core/hle/service/vi/vi.cpp#L17-L32",
+          "version": "repo-lines-v1:sha256:3535d7a7b4b62d3e3ca5eb447bbbd84c3321c112f519ba0752939e2008b73d47:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE1ZTViZWZjMGY3YWE4MzNmYTEwMmVhMGI3NzU5M2NhMTI0ZGRkOTJiOTc4MzQxNzY5ZWIyZjZmZjUyZTJiZGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM5YzExNTI5YWIyYTc4NTQ1NjlhMGQ5NzBhMTFlMDI2M2JkOWFjNzQyYWMwMWFkZDMyMWQ0OWJiZTU2NjkyYTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjoyLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjEzNDYwMmNkM2UxMzE5YTU0Njc0OWZkZWVlYjNkOWVmN2EyOWUyODM2M2E0N2EwNDA3ZTcyNmNlNzdhMTJjMzEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_1b28c7a7094f49a39aea42c49a1fd2bf",
+      "statement": "The filesystem service registers distinct loader, program registry and filesystem proxy names. NVDRV registers multiple driver-facing names, including an applet-specific factory. To trace storage use fsp-srv and the filesystem module. For a GPU command list follow the nvdrv device handler into the GPU queue.",
+      "evidence": [
+        {
+          "resource": "repo://src/core/hle/service/filesystem/filesystem.cpp#L826-L836",
+          "version": "repo-lines-v1:sha256:8ef595b2ae641cb487356651a4f4144d83e787ae30d2c9298163f5c173f23b20:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRkZmQzMDA4M2Q3NmIwNTM1MjBiMmUwOGU2NjNkYzlkYTM1ODg4OGQ4Mjg2NDc3YzVlMDBjM2E2OTRhZDBlMjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjoyLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU5NDNiOTExMGI3OWQ0YWU1YWMzODQ0MzljM2MzMDcwM2MwNTdkY2M4OTg5NjZmYTU2N2UxNzZjYWE3OGNlMmYifQ"
+        },
+        {
+          "resource": "repo://src/core/hle/service/nvdrv/devices/nvhost_gpu.cpp#L450-L466",
+          "version": "repo-lines-v1:sha256:2b30b8737e958d76880d8567ce60aad969711fd98830713082a3ba14a8652f54:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFiZWViNzMyZDVlNDljMzcxNTFjYWVhYmI4YTE5Y2QyOTAyY2UyZTYwNDg1MTllNzMzMWJjZjFlYTI4ZDgzZGQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZjNzE3ODQ5ZTE3MWFjNTViYzBmOWMzMWEzOTc0ZTk1NGU4YjRjYmIyOGVhYjdmNGZkOTkxN2RhYzBlMmI3NDEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZlYmJiZDlhZWJkODZiMWZlMDA4MjMxODE3NDVkYWYyYTQ3ZWJlMWIwNzg0OGI3MDc2NjczNjUwODBmOWY3ZjIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM0ZDk5NGFjMWNmNTRmMjc3ZTljZGQwMzIwM2YyOWYwZjNjYTNlNDYzYjhiY2MzNzY5YmM3MDQ2MTg4M2IxOWQifQ"
+        },
+        {
+          "resource": "repo://src/core/hle/service/nvdrv/nvdrv.cpp#L104-L120",
+          "version": "repo-lines-v1:sha256:d1531169cb3e5f8c9ce0aa4bd52364dd465e5f206ceae803f3a02efe6a4659f4:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFhMWQxYTYzMzkwMjI5Yzc5ODM0N2U4M2EwNDA1NDQxYzk0MDAwMzUyODRhZDE2OGMxYmY2Y2RmMWQ3MGEzNzAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYxYjcxYjM0NTJiNDQ1ZWZhNDYxYmY1OTA2NTM2OWZjMmJhMzkyY2ZlZTFkYjEyNWIwMmRhYWY5MDgyNjAzZDAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImNjOTc2ODE1ODYyYzg1NTc4MjZkZGEzNzk3NjNkNTQ5ZTUyYjU0NDA1NjE3YmFmOWQ3ZWM5MjNkOWM2MDBiZDMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdjNWNmNWZlMWQ3MDFkYTNlMWFlYWEzYTM4OGU5OWE4MDYwZTMyY2U3M2E2NDhkZWM2MmYyMjFkNGJiMGUyMGEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_05c4734140814e66ac2f7c21a03c1239",
+      "statement": "`INx2GraphicsSystemSession` handles `nx2:gsv` TIPC commands that open display, GPU and video decoder sessions. These session handlers are separate entry points from the `vi` and `nvdrv` registrations described above.",
+      "evidence": [
+        {
+          "resource": "repo://docs/adr/0002-nx2-graphics-system-server-and-its-sessions.md#L5-L15",
+          "version": "repo-lines-v1:sha256:6494a05488f9b13614e471aa0b837a509802524b0e5ecccc9d1463b8971a8541:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRlMzYzNGRiYjgwMWE3M2I3MGU4OWVkNzc1NDZjNzdiMTA5M2JiODhjOWU0NzkxOGU5NjY1OTRkYTQ5OTRhZjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE1YTFmNjlhNTBiMzEzMTRmMzJiN2NkZDQyN2MwZWFiZDI4NjdhZTExODU3NmJhNTVjNGU3NzYwNGMzZTdiYjIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYzNjZiZDkwNjAyOWJiYWUxNDFmY2QxZTdiNDRjZjI3ZDY2NjAxZjRiNzFiYjA0NGM5ZTI5NjZkMWJjYzBhOGUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFhNmY0ZjFiYTM2ZDI0ZTdlMmJmNWEyYjQ3NDgwOGY1YjRjMzcxMWJmZTA1YWM3MzcxODMzMjFkYTgwNGQyNDgifQ"
+        },
+        {
+          "resource": "repo://src/core/hle/service/nx2_gsv.h#L2749-L2764",
+          "version": "repo-lines-v1:sha256:e77056b0013b80e996e1e76562c90a5820483dcfa6b95994b55d8c7ed7ffe4cd:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNlOTI3OGM4MDk2ZTk3MjE2NjlkM2QzYzY2ZTExMGRmOTY5OWVkY2M2MTY5MTVjYzc2MDc3MWY0MjUzOWVlNjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZiODNmZjQ2OTliNzg3YTllZmIzNmI0YThiMDA2Y2E5OWY5NGZhNGI0ZGRiOWU3YTE1OGFhMTAwNzdiOTg2MGQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI4MDgwNmE2NTMzOWQ2NTUyMzc4NTUzNmFhYThiYWQ1M2M5MTVlZWJjYzgzYmI0MTdhNGVlZWRkNzZkZGFjMzUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE3NDY3ZDZmOTA3Y2IwNTk3MjYyZTIxMTFmNzIzNWU3MzAzMWUyMzc2NGJhYWEzNWI1YzdkZjg1ZmQwYzdlNTcifQ"
+        },
+        {
+          "resource": "repo://src/core/hle/service/nx2_gsv.h#L2777-L2785",
+          "version": "repo-lines-v1:sha256:d8dea937899e0c27d7675dce271afea0557289a37399179eab9895da3bb08d93:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiN2M5MjliMGNlMDQ3ZTljNmIzYTdjYTA2NzVlN2JlNDgwMjQ3MmY3MmU5Y2NmZTFjZjc1MzUxNTgyNmZiOGQ3NCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZjVmYjQ0Y2E0OWE2MGFiYjlmZmE4MzE1NzA2MjFiZTZkOWQ1Y2I4ZTg1YzkyZmFkOWQ3Mzc3NmNhMzUwMGY1ZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYWIxMmQ5NWU2OGJjM2QyMjdmOTJlNzJjNjRmZWU1MTJkY2ViMWVlNmE4ZjJlNWExYjhkZWRhMjIyNTRiM2U0MiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZGEwYzgwZWE3NDRlYTNlYmM4NTVmNzAwMjQwOGMwYmI2M2YyNGEwNjk3ZDc3ZGEyYTc4MGU4ZWYxMzViNWJiMiJ9"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-11-26T22:05:23.195Z"
+  }
+}

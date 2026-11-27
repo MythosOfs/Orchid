@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -96,6 +97,7 @@ VK_DEFINE_HANDLE(VmaPool)
     EXTENSION(EXT, CONDITIONAL_RENDERING, conditional_rendering)                                   \
     EXTENSION(EXT, CONSERVATIVE_RASTERIZATION, conservative_rasterization)                         \
     EXTENSION(EXT, DEPTH_RANGE_UNRESTRICTED, depth_range_unrestricted)                             \
+    EXTENSION(EXT, HDR_METADATA, hdr_metadata)                                                     \
     EXTENSION(EXT, MEMORY_BUDGET, memory_budget)                                                   \
     EXTENSION(EXT, ROBUSTNESS_2, robustness_2)                                                     \
     EXTENSION(EXT, SAMPLER_FILTER_MINMAX, sampler_filter_minmax)                                   \
@@ -233,6 +235,21 @@ enum class NvidiaArchitecture {
     Arch_Turing,
     Arch_AmpereOrNewer,
 };
+
+/// Payload of a static pipeline cache file; empty when it is missing or not an Orchid cache.
+std::vector<char> ReadStaticPipelineCache(const std::filesystem::path& filename);
+
+/// Writes a unique file beside the cache and renames it over the cache, so a failed or interrupted
+/// write keeps the previous one. Returns whether the cache was replaced.
+bool WriteStaticPipelineCache(const std::filesystem::path& filename, std::span<const char> data);
+
+/// As above; unique_suffix names the temporary file, and a throw from it fails the save.
+bool WriteStaticPipelineCache(const std::filesystem::path& filename, std::span<const char> data,
+                              const std::function<std::string()>& unique_suffix);
+
+/// Calls create with data, and once more with nothing when the driver rejects non-empty data.
+void CreateStaticPipelineCache(std::span<const char> data,
+                               const std::function<void(std::span<const char>)>& create);
 
 /// Handles data specific to a physical device.
 class Device {
@@ -417,6 +434,7 @@ public:
     FN_MAX_LIMIT_ELEM(PerStageDescriptorSampledImages) \
     FN_MAX_LIMIT_ELEM(PerStageDescriptorStorageBuffers) \
     FN_MAX_LIMIT_ELEM(PerStageResources) \
+    FN_MAX_LIMIT_ELEM(SamplerAllocationCount) \
     FN_MAX_LIMIT_ELEM(DescriptorSetSamplers) \
     FN_MAX_LIMIT_ELEM(DescriptorSetUniformBuffers) \
     FN_MAX_LIMIT_ELEM(DescriptorSetUniformBuffersDynamic) \
@@ -424,7 +442,10 @@ public:
     FN_MAX_LIMIT_ELEM(DescriptorSetStorageBuffersDynamic) \
     FN_MAX_LIMIT_ELEM(DescriptorSetSampledImages) \
     FN_MAX_LIMIT_ELEM(DescriptorSetStorageImages) \
-    FN_MAX_LIMIT_ELEM(DescriptorSetInputAttachments)
+    FN_MAX_LIMIT_ELEM(DescriptorSetInputAttachments) \
+    FN_MAX_LIMIT_ELEM(ImageDimension2D) \
+    FN_MAX_LIMIT_ELEM(FramebufferWidth) \
+    FN_MAX_LIMIT_ELEM(FramebufferHeight)
 #define FN_MAX_LIMIT_ELEM(name) \
     u32 GetMax##name() const { return properties.properties.limits.max##name; }
 FN_MAX_LIMIT_LIST
@@ -648,6 +669,11 @@ FN_MAX_LIMIT_LIST
         return extensions.swapchain_mutable_format;
     }
 
+    /// Returns true if VK_EXT_hdr_metadata is enabled.
+    bool IsExtHdrMetadataEnabled() const {
+        return extensions.hdr_metadata;
+    }
+
     /// Returns true if VK_KHR_shader_float_controls is enabled.
     bool IsKhrShaderFloatControlsSupported() const {
         return extensions.shader_float_controls;
@@ -689,6 +715,10 @@ FN_MAX_LIMIT_LIST
     bool IsExtMeshShaderSupported() const {
         return extensions.mesh_shader && features.mesh_shader.taskShader &&
                features.mesh_shader.meshShader;
+    }
+
+    const VkPhysicalDeviceMeshShaderPropertiesEXT& GetMeshShaderProperties() const {
+        return properties.mesh_shader;
     }
 
     /// Returns true if the device supports VK_KHR_image_format_list.
@@ -1211,6 +1241,24 @@ FN_MAX_LIMIT_LIST
                features.bit16_storage.storageBuffer16BitAccess;
     }
 
+    [[nodiscard]] static constexpr u32 MakeNvidiaDriverVersion(u32 major, u32 minor,
+                                                               u32 secondary = 0,
+                                                               u32 tertiary = 0) noexcept {
+        return (major << 22) | (minor << 14) | (secondary << 6) | tertiary;
+    }
+
+    [[nodiscard]] static constexpr bool HasBrokenVertexInputDynamicState(
+        VkDriverId driver_id, u32 driver_version) noexcept {
+        if (driver_id == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS) {
+            const u32 version = (driver_version << 3) >> 3;
+            return version < VK_MAKE_API_VERSION(27, 20, 100, 0);
+        }
+        if (driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY) {
+            return driver_version < MakeNvidiaDriverVersion(580, 119, 2, 0);
+        }
+        return false;
+    }
+
     [[nodiscard]] static constexpr bool CheckBrokenCompute(VkDriverId driver_id,
                                                            u32 driver_version) {
         if (driver_id == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS) {
@@ -1353,6 +1401,7 @@ private:
         VkPhysicalDeviceMaintenance5PropertiesKHR maintenance5{};
         VkPhysicalDeviceDepthStencilResolveProperties depth_stencil_resolve{};
         VkPhysicalDeviceCustomBorderColorPropertiesEXT custom_border_color{};
+        VkPhysicalDeviceMeshShaderPropertiesEXT mesh_shader{};
 
         VkPhysicalDeviceProperties properties{};
     };

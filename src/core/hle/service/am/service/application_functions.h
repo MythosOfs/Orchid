@@ -12,6 +12,7 @@
 #include "core/hle/service/service.h"
 
 namespace FileSys {
+class NACP;
 enum class SaveDataType : u8;
 }
 
@@ -19,10 +20,22 @@ namespace Kernel {
 class KReadableEvent;
 }
 
+namespace Loader {
+class AppLoader;
+}
+
+namespace Service::NS {
+class IReadOnlyApplicationControlDataInterface;
+}
+
 namespace Service::AM {
 
 struct Applet;
 class IStorage;
+
+Result ResolveDesiredLanguage(NS::IReadOnlyApplicationControlDataInterface& control_data,
+                              u64 program_id, const FileSys::NACP* installed_control,
+                              Loader::AppLoader* app_loader, Out<u64> out_language_code);
 
 class IApplicationFunctions final : public ServiceFramework<IApplicationFunctions> {
 public:
@@ -36,7 +49,6 @@ private:
     Result GetDesiredLanguage(Out<u64> out_language_code);
     Result SetTerminateResult(Result terminate_result);
     Result GetDisplayVersion(Out<DisplayVersion> out_display_version);
-    bool LooseDumpDisplayVersion(std::string& version);
     // The user id is an 8-byte aligned nn::account::Uid after the u8 type: u128 keeps that layout
     // (Common::UUID is byte aligned and would be read from offset 1).
     Result ExtendSaveData(Out<u64> out_required_size, FileSys::SaveDataType type, u128 user_id,

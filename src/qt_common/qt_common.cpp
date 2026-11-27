@@ -59,7 +59,7 @@ const QStringList supported_file_extensions = {QStringLiteral("nro"), QStringLit
                                                QStringLiteral("nca"), QStringLiteral("xci"),
                                                QStringLiteral("xcz"), QStringLiteral("nsp"),
                                                QStringLiteral("nsz"), QStringLiteral("nup"),
-                                               QStringLiteral("kip")};
+                                               QStringLiteral("nx"),  QStringLiteral("kip")};
 
 Core::Frontend::WindowSystemType GetWindowSystemType() {
     // Determine WSI type based on Qt platform.
@@ -225,6 +225,7 @@ void Init(QWidget* root) {
     Common::Log::Initialize();
     Common::Log::Start();
     Common::Log::InstallTerminateHandler();
+    Common::FS::LogUserDirectorySelection();
     // qFatal ends the process through a fail-fast in Qt6Core that leaves the log without a reason
     // (issue 133); keep Qt's own console output after logging.
     static const QtMessageHandler qt_default_handler = qInstallMessageHandler(

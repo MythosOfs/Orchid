@@ -17,19 +17,17 @@ class NupContainer;
 
 namespace Loader {
 
-/// The program a NUP boots and the RomFS it mounts.
 struct NupBootProgram {
-    std::optional<std::size_t> program_index; ///< Package whose title the program runs under
-    std::optional<std::size_t> update_index;  ///< Enabled update, layered over the base
-    FileSys::VirtualDir exefs;                ///< The ExeFS that boots
-    bool edition_program{};                   ///< The ExeFS is program1, even without an own RomFS
-    FileSys::VirtualDir edition_romfs;        ///< A Switch 2 Edition program's own RomFS
-    bool switch1_program{};                   ///< ExecuteProgram into the Switch 1 program
-    bool base_romfs_only{};                   ///< That program is the base one, without update
+    std::optional<std::size_t> program_index;
+    std::optional<std::size_t> update_index;
+    std::optional<u64> native_program_id;
+    FileSys::VirtualDir exefs;
+    bool edition_program{};
+    FileSys::VirtualDir edition_romfs;
+    bool switch1_program{};
+    bool base_romfs_only{};
 };
 
-/// Chooses the boot ExeFS; `switched_index` is the program index explicitly requested by an
-/// application-initiated ExecuteProgram restart.
 NupBootProgram SelectNupBootProgram(FileSys::NupContainer& nup,
                                     std::optional<std::size_t> switched_index);
 
@@ -65,6 +63,7 @@ public:
     bool IsRomFSUpdatable() const override;
     ResultStatus ReadProgramId(u64& out_program_id) override;
     ResultStatus ReadProgramIds(std::vector<u64>& out_program_ids) override;
+    ResultStatus ReadProgramMetadata(FileSys::ProgramMetadata& out) override;
     ResultStatus ReadIcon(std::vector<u8>& buffer) override;
     ResultStatus ReadTitle(std::string& title) override;
     ResultStatus ReadDisplayVersion(std::string& version) override;
@@ -72,22 +71,18 @@ public:
     ResultStatus ReadNSOModules(Modules& modules) override;
 
 private:
-    /// The base RomFS with the selected update overlaid.
     FileSys::VirtualDir MergedLegacyRomFS();
 
     std::unique_ptr<FileSys::NupContainer> nup;
     std::unique_ptr<AppLoader> secondary_loader;
     /// The update layered over the base: the newest one not switched off in the Add-Ons tab.
     std::optional<std::size_t> update_index;
-    /// The booting Switch 2 Edition program's own RomFS (program1/romfs), when packed that way.
-    /// It is mounted alone; the merged base/update data is served as program index 0.
     FileSys::VirtualDir edition_romfs;
-    /// Booting the base program because the update's Switch 1 ExeFS is not packed: its RomFS
-    /// leaves the update out so code and data match.
     bool base_romfs_only{};
 
     std::unique_ptr<FileSys::NACP> nacp_file;
     FileSys::VirtualFile icon_file;
+    FileSys::VirtualDir legacy_edition_overlay;
     u64 base_title_id{};
     std::string display_version;
     std::string title_override;

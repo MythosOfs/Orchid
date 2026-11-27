@@ -43,6 +43,7 @@
 #include "video_core/texture_cache/image_view_base.h"
 #include "video_core/texture_cache/render_targets.h"
 #include "video_core/texture_cache/types.h"
+#include "video_core/texture_cache/util.h"
 #include "video_core/textures/texture.h"
 
 namespace Tegra {
@@ -100,6 +101,8 @@ public:
 
 template <class P>
 class TextureCache : public VideoCommon::ChannelSetupCaches<TextureCacheChannelInfo> {
+    friend struct TextureCacheTestAccess;
+
     /// Address shift for caching images into a hash table
     static constexpr u64 YUZU_PAGEBITS = 20;
 
@@ -140,10 +143,13 @@ class TextureCache : public VideoCommon::ChannelSetupCaches<TextureCacheChannelI
     u32 seen_pressure_events{};   ///< Allocator pressure events already answered
     u64 pressure_margin{};        ///< Extra room under the budget after images did not fit
     u64 pressure_quiet_frames{};  ///< Frames since the last such image
+    u64 pressure_floor{};         ///< What pressure_margin keeps for the session (budget-driven)
+    bool out_of_memory_pending{}; ///< An image did not fit; pressure_margin is not raised yet
+    u32 out_of_memory_collect_frames{}; ///< Frames left in which the collector deletes more
     u64 slack_margin{};           ///< Extra room for allocator block space the driver counts as used
     u64 astc_opaque_images{};
     u64 astc_alpha_images{};
-    std::vector<u8> astc_scan_buffer;
+    Common::ScratchBuffer<u8> astc_scan_buffer;
     u64 images_deleted{};
     std::map<u64, std::pair<u32, GPUVAddr>> created_shapes;
 
@@ -304,6 +310,9 @@ public:
     /// Whether CommitAsyncFlushes would commit anything (downloads or their buffers).
     [[nodiscard]] bool HasAsyncFlushWork() const noexcept;
 
+    /// Whether an uncommitted download copies an image into guest buffer memory (DMA).
+    [[nodiscard]] bool HasUncommittedBufferDownloads() const noexcept;
+
     /// Return true when the caller should wait for async downloads
     [[nodiscard]] bool ShouldWaitAsyncFlushes() const noexcept;
 
@@ -384,6 +393,11 @@ private:
     /// Refresh the contents (pixel data) of an image
     [[nodiscard]] bool IsDownloadable(const ImageBase& image) const noexcept;
 
+    void HandleScratchAllocationFailure(const ImageBase& image);
+
+    std::shared_ptr<Tegra::MemoryManager> WriteBackMemory(const ImageBase& image);
+    bool WriteBackImage(const ImageBase& image, std::span<const BufferImageCopy> copies,
+                        std::span<const u8> data);
     void RefreshContents(Image& image, ImageId image_id);
 
     /// Upload data from guest to an image
@@ -424,6 +438,8 @@ private:
 
     /// Find or create an image view for the depth buffer
     [[nodiscard]] ImageViewId FindDepthBuffer();
+
+    void ClipPaddedTarget(ImageInfo& info) const;
 
     /// True when the current draw state can write the depth or stencil buffer
     [[nodiscard]] bool WritesDepthStencil() const;
@@ -520,6 +536,8 @@ private:
     /// Returns true if the current clear parameters clear the whole image of a given image view
     [[nodiscard]] bool IsFullClear(ImageViewId id);
 
+    [[nodiscard]] bool ClearCovers(u32 width, u32 height) const;
+
     [[nodiscard]] std::pair<u32, u32> PrepareDmaImage(ImageId dst_id, GPUVAddr base_addr,
                                                       bool mark_as_modified);
 
@@ -546,6 +564,7 @@ private:
     std::deque<TextureCacheGPUMap> gpu_page_table_storage;
 
     RenderTargets render_targets;
+    RenderTargetClip render_target_clip;
     u64 render_targets_serial = 0;
     u32 rt_active_mask = 0;
     std::array<ImageId, 8> rt_image_id{};
@@ -566,6 +585,9 @@ private:
     /// Applies EDEN_NX2_TC_EXPECTED_MIB / EDEN_NX2_TC_CRITICAL_MIB and logs the thresholds.
     void ApplyThresholdOverrides(bool log = true);
 
+    /// True for the title whose thresholds follow the driver's budget past the legacy ceiling.
+    bool UsesDriverBudgetThresholds() const;
+
     /// The CPU address an image at gpu_addr is keyed by: its backing, or a fixed stand-in.
     [[nodiscard]] std::optional<DAddr> ImageCpuAddress(GPUVAddr gpu_addr, size_t size) const;
 
@@ -583,8 +605,7 @@ private:
     u32 swizzle_slices_per_batch = 0;
 
     struct BufferDownload {
-        GPUVAddr address;
-        size_t size;
+        HostRuns destination;
     };
 
     using PendingDownload = PendingImageDownload<Image>;
@@ -643,6 +664,7 @@ private:
 
     Common::ScratchBuffer<u8> swizzle_data_buffer;
     Common::ScratchBuffer<u8> unswizzle_data_buffer;
+    u64 scratch_retry_frame{};
 
     u64 modification_tick = 0;
     /// Live images created with ImageFlagBits::UnwrittenSparse (MarkModification).

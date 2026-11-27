@@ -623,10 +623,6 @@ u32 NupContainer::FindChildDir(u32 dir_index, std::string_view name) const {
     return NoDir;
 }
 
-// Extracted add-ons can keep their data as <version>/base/program/0/romfs with patches in
-// <version>/updates/<patch>/program/0/romfs (Switch 2 Edition upgrade packs). Packers that only
-// record a top-level romfs/ leave the pointer unset although the tree is packed (NupStudio).
-// The newest patch holds the full patched RomFS and wins over the base.
 u32 NupContainer::FindNestedAddonRomFS(u32 root_dir) const {
     const auto program_romfs = [this](u32 package) {
         if (package == NoDir) {
@@ -948,6 +944,21 @@ VirtualDir NupContainer::BuildPackageDir(u32 dir_index) {
                                                     std::vector<VirtualDir>{}, dirs[dir_index].name);
     BuildDirTree(dir_index, *out);
     return out;
+}
+
+VirtualDir NupContainer::GetPackageSubdirectory(std::size_t package_index, std::string_view name) {
+    if (package_index >= packages.size()) {
+        return nullptr;
+    }
+    const auto& root = dirs[packages[package_index].root_dir];
+    const u64 end = static_cast<u64>(root.first_child) + root.child_count;
+    for (u64 slot = root.first_child; slot < end; ++slot) {
+        const u32 child = children[slot];
+        if (child < dirs.size() && dirs[child].name == name) {
+            return BuildPackageDir(child);
+        }
+    }
+    return nullptr;
 }
 
 VirtualDir NupContainer::GetExeFSDir(std::size_t package_index) {

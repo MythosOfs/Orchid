@@ -530,10 +530,11 @@ void SwizzlePitchLinearImage(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr
 
 void SwizzleBlockLinearImage(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr,
                              const ImageInfo& info, const BufferImageCopy& copy,
-                             std::span<const u8> input, Common::ScratchBuffer<u8>& tmp_buffer) {
+                             std::span<const u8> input, const LevelInfo& level_info,
+                             const LevelArray& sizes, size_t layer_stride, u8* direct,
+                             Common::ScratchBuffer<u8>& tmp_buffer) {
     const Extent3D size = info.size;
-    const LevelInfo level_info = MakeLevelInfo(info);
-    const Extent2D tile_size = DefaultBlockSize(info.format);
+    const Extent2D tile_size = level_info.tile_size;
     const u32 bytes_per_block = BytesPerBlock(info.format);
 
     const s32 level = copy.image_subresource.base_level;
@@ -552,25 +553,27 @@ void SwizzleBlockLinearImage(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr
 
     size_t host_offset = copy.buffer_offset;
 
-    const u32 num_levels = info.resources.levels;
-    const std::array sizes = CalculateLevelSizes(level_info, num_levels);
     size_t guest_offset = CalculateLevelBytes(sizes, level);
-    const size_t layer_stride =
-        info.layer_stride != 0 ? info.layer_stride : CalculateLayerStride(info);
     const size_t subresource_size = sizes[level];
 
     for (s32 layer = 0; layer < info.resources.layers; ++layer) {
         const std::span<const u8> src = input.subspan(host_offset);
-        {
-            Tegra::Memory::GpuGuestMemoryScoped<u8,
-                                                Tegra::Memory::GuestMemoryFlags::UnsafeReadWrite>
-                dst(gpu_memory, gpu_addr + guest_offset, subresource_size, &tmp_buffer);
-
-            SwizzleTexture(dst, src, bytes_per_block, num_tiles.width, num_tiles.height,
-                           num_tiles.depth, block.height, block.depth,
-                           StrideAlignment(num_tiles, info.block, BytesPerBlockLog2(info.format),
-                                           info.tile_width_spacing),
-                           UsesNativeGobs(gpu_memory.UsesNativeTiling(), info));
+        const GPUVAddr address = gpu_addr + guest_offset;
+        u8* destination = direct ? direct + guest_offset
+                                 : gpu_memory.GetSpan(address, subresource_size);
+        const bool needs_copy = destination == nullptr;
+        if (needs_copy) {
+            tmp_buffer.resize_destructive(subresource_size);
+            destination = tmp_buffer.data();
+            gpu_memory.ReadBlockUnsafe(address, destination, subresource_size);
+        }
+        SwizzleTexture(std::span{destination, subresource_size}, src, bytes_per_block,
+                       num_tiles.width, num_tiles.height, num_tiles.depth, block.height, block.depth,
+                       StrideAlignment(num_tiles, info.block, BytesPerBlockLog2(info.format),
+                                       info.tile_width_spacing),
+                       UsesNativeGobs(gpu_memory.UsesNativeTiling(), info));
+        if (needs_copy) {
+            gpu_memory.WriteBlockUnsafe(address, destination, subresource_size);
         }
 
         host_offset += host_bytes_per_layer;
@@ -609,6 +612,13 @@ u32 CalculateUnswizzledSizeBytes(const ImageInfo& info) noexcept {
 
 bool AstcDataLooksOpaque(std::span<const u8> data) noexcept {
     return Tegra::Texture::ASTC::IsOpaque(data);
+}
+
+bool AstcDataLooksOpaque(Tegra::MemoryManager& memory, GPUVAddr address, size_t size,
+                         Common::ScratchBuffer<u8>& scratch) {
+    Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::UnsafeRead>
+        data(memory, address, size, &scratch);
+    return AstcDataLooksOpaque(std::span<const u8>{data.data(), data.size()});
 }
 
 u32 CalculateConvertedSizeBytes(const ImageInfo& info) noexcept {
@@ -858,14 +868,24 @@ boost::container::small_vector<BufferImageCopy, 16> UnswizzleImage(Tegra::Memory
                                                                    const ImageInfo& info,
                                                                    std::span<const u8> input,
                                                                    std::span<u8> output) {
-    const size_t guest_size_bytes = input.size_bytes();
+    return UnswizzleImage(
+        [&](GPUVAddr address, std::span<u8> bytes) {
+            gpu_memory.ReadBlockUnsafe(address, bytes.data(), bytes.size());
+        },
+        gpu_addr, info, input, output, UsesNativeGobs(gpu_memory.UsesNativeTiling(), info));
+}
+
+boost::container::small_vector<BufferImageCopy, 16> UnswizzleImage(
+    const std::function<void(GPUVAddr, std::span<u8>)>& read, GPUVAddr gpu_addr,
+    const ImageInfo& info, std::span<const u8> input, std::span<u8> output, bool native_tiling) {
     const u32 bpp_log2 = BytesPerBlockLog2(info.format);
     const Extent2D tile_size = DefaultBlockSize(info.format);
     const Extent3D size = info.size;
 
     if (info.type == ImageType::Linear) {
+        const size_t guest_size_bytes = CalculateGuestSizeInBytes(info);
         ASSERT(output.size_bytes() >= guest_size_bytes);
-        gpu_memory.ReadBlockUnsafe(gpu_addr, output.data(), guest_size_bytes);
+        read(gpu_addr, output.first(guest_size_bytes));
 
         ASSERT((info.pitch >> bpp_log2) << bpp_log2 == info.pitch);
         return {{
@@ -883,7 +903,7 @@ boost::container::small_vector<BufferImageCopy, 16> UnswizzleImage(Tegra::Memory
             .image_extent = size,
         }};
     }
-    return UnswizzleBlockLinearImage(info, input, output, UsesNativeGobs(gpu_memory.UsesNativeTiling(), info));
+    return UnswizzleBlockLinearImage(info, input, output, native_tiling);
 }
 
 boost::container::small_vector<BufferImageCopy, 16> UnswizzleBlockLinearImage(
@@ -1516,13 +1536,45 @@ boost::container::small_vector<SwizzleParameters, 16> FullUploadSwizzles(const I
 void SwizzleImage(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr, const ImageInfo& info,
                   std::span<const BufferImageCopy> copies, std::span<const u8> memory,
                   Common::ScratchBuffer<u8>& tmp_buffer) {
-    const bool is_pitch_linear = info.type == ImageType::Linear;
-    for (const BufferImageCopy& copy : copies) {
-        if (is_pitch_linear) {
+    if (info.type == ImageType::Linear) {
+        for (const BufferImageCopy& copy : copies) {
             SwizzlePitchLinearImage(gpu_memory, gpu_addr, info, copy, memory);
-        } else {
-            SwizzleBlockLinearImage(gpu_memory, gpu_addr, info, copy, memory, tmp_buffer);
         }
+        return;
+    }
+    if (copies.empty() || info.resources.layers <= 0) {
+        return;
+    }
+
+    const LevelInfo level_info = MakeLevelInfo(info);
+    const LevelArray sizes = CalculateLevelSizes(level_info, info.resources.levels);
+    const size_t layer_size = CalculateLevelBytes(sizes, info.resources.levels);
+    const size_t layer_stride =
+        info.layer_stride != 0 ? info.layer_stride : CalculateLayerStride(info);
+    const size_t mapped_size = size_t(info.resources.layers - 1) * layer_stride + layer_size;
+    u8* const direct = gpu_memory.GetSpan(gpu_addr, mapped_size);
+    if (!direct) {
+        size_t scratch_size = tmp_buffer.capacity();
+        for (const auto& copy : copies) {
+            const s32 level = copy.image_subresource.base_level;
+            if (sizes[level] <= scratch_size) {
+                continue;
+            }
+            GPUVAddr layer_addr = gpu_addr + CalculateLevelBytes(sizes, level);
+            for (s32 layer = 0; layer < info.resources.layers; ++layer, layer_addr += layer_stride) {
+                if (!gpu_memory.GetSpan(layer_addr, sizes[level])) {
+                    scratch_size = sizes[level];
+                    break;
+                }
+            }
+        }
+        if (scratch_size > tmp_buffer.capacity()) {
+            tmp_buffer.resize_destructive(scratch_size);
+        }
+    }
+    for (const auto& copy : copies) {
+        SwizzleBlockLinearImage(gpu_memory, gpu_addr, info, copy, memory, level_info, sizes,
+                                layer_stride, direct, tmp_buffer);
     }
 }
 
@@ -1539,6 +1591,27 @@ bool IsBlockLinearSizeCompatible(const ImageInfo& lhs, const ImageInfo& rhs, u32
         const Extent3D rhs_size = BlockLinearAlignedSize(rhs, rhs_level);
         return lhs_size.width == rhs_size.width && lhs_size.height == rhs_size.height;
     }
+}
+
+bool IsPaddedWidth(const ImageInfo& info, u32 width) noexcept {
+    if (info.type != ImageType::e2D || info.num_samples != 1 || width == 0 ||
+        info.size.width <= width) {
+        return false;
+    }
+    ImageInfo narrow = info;
+    narrow.size.width = width;
+    return IsBlockLinearSizeCompatible(info, narrow, 0, 0, false);
+}
+
+u32 PaddedTargetWidth(const ImageInfo& info, u32 clip_right) noexcept {
+    return IsPaddedWidth(info, clip_right) ? clip_right : info.size.width;
+}
+
+u32 PaddedBlitWidth(const ImageInfo& info, s32 x0, s32 x1) noexcept {
+    if (x0 < 0 || x0 >= x1 || !IsPaddedWidth(info, static_cast<u32>(x1))) {
+        return info.size.width;
+    }
+    return static_cast<u32>(x1);
 }
 
 bool IsBlockLinearSizeCompatibleBPPRelaxed(const ImageInfo& lhs, const ImageInfo& rhs,
@@ -1718,6 +1791,18 @@ void DeduceBlitImages(ImageInfo& dst_info, ImageInfo& src_info, const ImageBase*
             src_info.format = dst->info.format;
         }
     }
+}
+
+bool ScaledImageFits(const ImageInfo& info, const Settings::ResolutionScalingInfo& resolution,
+                     ScaledExtentLimit max_extent) noexcept {
+    const u32 width = resolution.ScaleUp(info.size.width);
+    const u32 height =
+        info.type == ImageType::e2D ? resolution.ScaleUp(info.size.height) : info.size.height;
+    const auto [samples_x, samples_y] = SamplesLog2(info.num_samples);
+    const u32 texels_x = width >> samples_x;
+    const u32 texels_y = height >> samples_y;
+    return width <= 16384 && height <= 16384 && texels_x != 0 && texels_y != 0 &&
+           texels_x <= max_extent.width && texels_y <= max_extent.height;
 }
 
 u32 MapSizeBytes(const ImageBase& image) {

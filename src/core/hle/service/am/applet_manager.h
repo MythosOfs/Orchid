@@ -47,6 +47,8 @@ struct FrontendAppletParameters {
             switched_program_index = static_cast<std::size_t>(index);
         }
     }
+
+    constexpr bool IsGameLaunch() const { return applet_type == AppletType::Application; }
 };
 
 class AppletManager {

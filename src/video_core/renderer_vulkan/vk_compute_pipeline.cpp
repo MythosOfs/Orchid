@@ -58,9 +58,6 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
             "Compute shader {:016X} needs {} storage buffers, device supports {}",
             shader_hash, storage_buffers, storage_buffer_limit);
     }
-    if (shader_notify) {
-        shader_notify->MarkShaderBuilding();
-    }
     std::copy_n(info.constant_buffer_used_sizes.begin(), uniform_buffer_sizes.size(),
                 uniform_buffer_sizes.begin());
     num_descriptor_entries = NumDescriptorEntries(info);
@@ -94,7 +91,7 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
         }
     }
 
-    auto func{[this, shader_notify, pipeline_statistics] {
+    auto func = VideoCore::ShaderNotify::TrackBuild(shader_notify, [this, pipeline_statistics] {
         if (hitch_trace_queued_ns != 0) {
             PipelineHitchTrace::Report(PipelineHitchTrace::Phase::BuildQueue, "compute-build-queue",
                                        shader_hash, hitch_trace_queued_ns,
@@ -148,12 +145,6 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
         } catch (const vk::Exception& exception) {
             LOG_CRITICAL(Render_Vulkan, "Adreno rejected compute shader {:016X}: {}", shader_hash,
                          exception.what());
-            std::scoped_lock lock{build_mutex};
-            is_built = true;
-            build_condvar.notify_one();
-            if (shader_notify) {
-                shader_notify->MarkShaderComplete();
-            }
             return;
         }
 
@@ -170,20 +161,16 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
         // Nothing reads the module once the pipeline exists; the driver keeps its SPIR-V while it
         // lives.
         spv_module.reset();
-        std::scoped_lock lock{build_mutex};
-        is_built = true;
-        build_condvar.notify_one();
-        if (shader_notify) {
-            shader_notify->MarkShaderComplete();
-        }
-    }};
+    });
+    build = std::make_shared<PipelineBuild>(
+        std::move(func), !device.HasBrokenParallelShaderCompiling());
     if (thread_worker) {
         if (Common::HitchDiagnostic::Enabled()) {
             hitch_trace_queued_ns = Common::HitchDiagnostic::NowNs();
         }
-        thread_worker->QueueWork(std::move(func));
+        thread_worker->QueueWork([build = build] { build->Run(); });
     } else {
-        func();
+        build->Run();
     }
 }
 
@@ -244,7 +231,8 @@ bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
                                                        1) != 0
                                                   ? cbufs[cbuf].Address()
                                                   : GPUVAddr{};
-                                   }),
+                                   },
+                                   device.GetStorageBufferAlignment()),
                                via_header_index);
         }
         ASSERT(((qmd.const_buffer_enable_mask >> desc.cbuf_index) & 1) != 0);
@@ -333,8 +321,7 @@ bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
     PushImageDescriptors(texture_cache, guest_descriptor_queue, info, rescaling, samplers_it,
                          views_it);
 
-    if (!is_built.load(std::memory_order::relaxed)) {
-        // Wait for the pipeline to be built
+    if (!build->IsComplete()) {
         scheduler.Record([this](vk::CommandBuffer) {
             PipelineHitchTrace::Scope hitch{PipelineHitchTrace::Phase::FirstUseWait,
                                             "compute-first-use-wait", shader_hash,
@@ -342,8 +329,7 @@ bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
             VideoCommon::StallDiagnostics::Scope diagnostic{
                 {VideoCommon::StallDiagnostics::Phase::PipelineBuildWait, "scheduler-worker",
                  shader_hash}};
-            std::unique_lock lock{build_mutex};
-            build_condvar.wait(lock, [this] { return is_built.load(std::memory_order::relaxed); });
+            build->Wait();
         });
     }
 

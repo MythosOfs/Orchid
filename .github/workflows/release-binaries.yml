@@ -1,16 +1,10 @@
 name: release-binaries
 
-# Releases are manual: Actions > release-binaries > Run workflow, or
-# `gh workflow run release-binaries.yml --ref <branch>`. A push to main builds every platform
-# without publishing, only to keep the compiler caches warm: a release built right after it hits
-# the cache for nearly every object, so the Windows jobs take minutes instead of most of an hour.
-# Pull requests never start a build.
+# Builds run only for releases, started by hand: Actions > release-binaries > Run workflow, or
+# `gh workflow run release-binaries.yml --ref <branch>`. Pushes and pull requests never start one
+# (the maintainer's choice, 2026-11-19). Without the old cache-warming push builds, a release after
+# many commits misses more of the compiler cache, so its Windows jobs take longer.
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - 'docs/**'
-      - '**.md'
   workflow_dispatch:
     inputs:
       publish_release:
@@ -28,7 +22,7 @@ permissions:
 env:
   PGO_LLVM_VERSION: "23.1.4"
 
-# A newer push cancels the older cache build; a release never cancels or waits for one.
+# A second run on the same ref cancels the first.
 concurrency:
   group: release-binaries-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
@@ -200,8 +194,10 @@ jobs:
             if [ "$attempt" -gt 1 ]; then
               # Also over HTTPS and in the runner's mirror list: on 2026-11-11 the runners reached
               # no Ubuntu archive over HTTP for hours, and the mirror list still named Azure's.
-              sudo sed -i -e 's|http://azure\.archive\.ubuntu\.com|https://archive.ubuntu.com|g' \
-                -e 's|http://\(archive\|security\|ports\)\.ubuntu\.com|https://\1.ubuntu.com|g' \
+              # Any regional cloud mirror (azure., us-east-2.ec2. ...): on 2026-11-18 the EC2 one
+              # delivered about 100 kB/s, so all three attempts on it timed out.
+              sudo sed -i -e 's|http://[a-z0-9.-]*\.archive\.ubuntu\.com|https://archive.ubuntu.com|g' \
+                -e 's#http://\(archive\|security\|ports\)\.ubuntu\.com#https://\1.ubuntu.com#g' \
                 /etc/apt/sources.list.d/*.sources /etc/apt/sources.list /etc/apt/apt-mirrors.txt \
                 2> /dev/null || true
             fi

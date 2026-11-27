@@ -185,12 +185,11 @@ Result VfsDirectoryServiceWrapper::RenameFile(const std::string& src_path_,
     std::string dest_path(Common::FS::SanitizePath(dest_path_));
     auto src = backing->GetFileRelative(src_path);
     auto dst = backing->GetFileRelative(dest_path);
+    if (src == nullptr) {
+        return FileSys::ResultPathNotFound;
+    }
     if (Common::FS::GetParentPath(src_path) == Common::FS::GetParentPath(dest_path)) {
         // Use more-optimized vfs implementation rename.
-        if (src == nullptr) {
-            return FileSys::ResultPathNotFound;
-        }
-
         if (dst && Common::FS::Exists(dst->GetFullPath())) {
             LOG_ERROR(Service_FS, "File at new_path={} already exists", dst->GetFullPath());
             return FileSys::ResultPathAlreadyExists;
@@ -337,6 +336,7 @@ Result FileSystemController::RegisterProcess(
     std::shared_ptr<FileSys::RomFSFactory>&& romfs_factory) {
     std::scoped_lock lk{registration_lock};
 
+    R_UNLESS(!registrations.contains(process_id), FileSys::ResultInvalidArgument);
     registrations.emplace(process_id, Registration{
                                           .program_id = program_id,
                                           .romfs_factory = std::move(romfs_factory),
@@ -345,6 +345,31 @@ Result FileSystemController::RegisterProcess(
 
     LOG_DEBUG(Service_FS, "Registered for process {}", process_id);
     return ResultSuccess;
+}
+
+void FileSystemController::UnregisterProcess(ProcessId process_id) {
+    std::scoped_lock lk{registration_lock};
+    if (const auto it = registrations.find(process_id); it != registrations.end()) {
+        it->second.romfs_factory->SetBootContent({});
+        registrations.erase(it);
+    }
+}
+
+Result FileSystemController::SetProcessBootContent(
+    ProcessId process_id, std::vector<FileSys::BootContent> entries) {
+    std::scoped_lock lk{registration_lock};
+    const auto it = registrations.find(process_id);
+    R_UNLESS(it != registrations.end(), FileSys::ResultTargetNotFound);
+    it->second.romfs_factory->SetBootContent(std::move(entries));
+    R_SUCCEED();
+}
+
+std::vector<u64> FileSystemController::ListProcessBootContent(
+    ProcessId process_id, FileSys::ContentRecordType type) {
+    std::scoped_lock lk{registration_lock};
+    const auto it = registrations.find(process_id);
+    return it != registrations.end() ? it->second.romfs_factory->ListBootContent(type)
+                                     : std::vector<u64>{};
 }
 
 Result FileSystemController::OpenProcess(

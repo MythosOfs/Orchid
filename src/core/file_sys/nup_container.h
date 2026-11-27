@@ -168,14 +168,10 @@ public:
 
     VirtualDir GetExeFSDir(std::size_t package_index);
     VirtualDir GetRomFSDir(std::size_t package_index);
-    /// Whether this package boots program1/exefs, independently of whether it has a program1/romfs.
     bool IsEditionProgram(std::size_t package_index) const;
-    /// The own RomFS of a Switch 2 Edition program packed as <package>/program1 next to the
-    /// legacy data: program1/romfs when the package boots program1/exefs, else nullptr.
     VirtualDir GetEditionRomFSDir(std::size_t package_index);
-    /// The Switch 1 ExeFS packed next to such a program1 package (<package>/exefs), the program
-    /// an ExecuteProgram restart into program index 0 boots. nullptr when absent.
     VirtualDir GetLegacyExeFSDir(std::size_t package_index);
+    VirtualDir GetPackageSubdirectory(std::size_t package_index, std::string_view name);
 
     std::vector<std::size_t> FindAddonPackages(u64 program_id) const;
 

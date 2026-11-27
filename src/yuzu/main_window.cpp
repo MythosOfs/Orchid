@@ -3,7 +3,6 @@
 
 #include <chrono>
 #include "common/game_fps.h"
-#include "core/tennis_speed_meter.h"
 
 // Static Qt on macOS doesn't use Vulkan
 // Other platforms do, and thus have conflicting VulkanMemoryAllocator symbols
@@ -112,6 +111,7 @@
 
 #include "qt_common/abstract/frontend.h"
 
+#include "qt_common/game_list/worker.h"
 #include "qt_common/qt_common.h"
 #include "qt_common/qt_string_lookup.h"
 
@@ -404,7 +404,8 @@ MainWindow::MainWindow(bool has_broken_vulkan)
             std::string str_path = Common::FS::GetEdenPathString(path);
             if (str_path.starts_with(user_data_migrator.selected_emu.get_user_dir())) {
                 boost::replace_all(
-                    str_path, user_data_migrator.selected_emu.lower_name().toStdString(), "eden");
+                    str_path, user_data_migrator.selected_emu.lower_name().toStdString(),
+                    Common::FS::GetUserDirectoryName());
                 Common::FS::SetEdenPath(path, str_path);
             }
         }
@@ -546,7 +547,11 @@ MainWindow::MainWindow(bool has_broken_vulkan)
         for (auto& e : qba)
             args_cstr.push_back(e.data());
 
-        auto const lp = Core::ParseLaunchParams(*QtCommon::system, args_cstr.size(), args_cstr.data(), nullptr);
+        args_cstr.push_back(nullptr);
+        auto const lp = Core::ParseLaunchParams(*QtCommon::system, args.size(), args_cstr.data(), nullptr);
+        if (lp.selected_user) {
+            Core::ApplyLaunchParams(Core::LaunchParams{.selected_user = lp.selected_user});
+        }
 
         // Override fullscreen setting if gamepath or argument is provided
         if (!lp.filepath.empty() || lp.fullscreen) {
@@ -919,7 +924,7 @@ void MainWindow::WebBrowserOpenWebPage(const std::string& main_url,
     }
 
     ui->action_Pause->setEnabled(true);
-    ui->action_Restart->setEnabled(true);
+    ui->action_Restart->setEnabled(!native_home_menu_running);
     ui->action_Stop->setEnabled(true);
 
     ui->menubar->removeAction(exit_action);
@@ -1666,6 +1671,10 @@ void MainWindow::ConnectMenuEvents() {
 void MainWindow::UpdateMenuState() {
     const bool is_paused = QtCommon::emu_thread == nullptr || !QtCommon::emu_thread->IsRunning();
     const bool is_firmware_available = CheckFirmwarePresence();
+    const auto* system_nand = QtCommon::system->GetFileSystemController().GetSystemNANDContents();
+    const bool has_nx2_home_menu = system_nand &&
+        system_nand->HasEntry(u64(Service::AM::AppletProgramId::QLaunchNx2),
+                              FileSys::ContentRecordType::Program);
 
     const std::array running_actions{
         ui->action_Stop,
@@ -1675,11 +1684,13 @@ void MainWindow::UpdateMenuState() {
         ui->action_Pause,
     };
 
+    ui->action_Restart->setEnabled(emulation_running && !native_home_menu_running);
+
     const std::array applet_actions{
         ui->action_Launch_PhotoViewer,       ui->action_Launch_Cabinet_Nickname_Owner,
         ui->action_Launch_Cabinet_Eraser,    ui->action_Launch_Cabinet_Restorer,
         ui->action_Launch_Cabinet_Formatter, ui->action_Launch_MiiEdit,
-        ui->action_Launch_QLaunch,           ui->action_Launch_Controller};
+        ui->action_Launch_Controller};
 
     for (QAction* action : running_actions) {
         action->setEnabled(emulation_running);
@@ -1692,6 +1703,11 @@ void MainWindow::UpdateMenuState() {
     for (QAction* action : applet_actions) {
         action->setEnabled(is_firmware_available && !emulation_running);
     }
+
+    ui->menu_Applets->setEnabled(is_firmware_available || has_nx2_home_menu);
+    ui->menu_Create_Shortcuts->setEnabled(is_firmware_available || has_nx2_home_menu);
+    ui->action_Launch_QLaunch->setEnabled(
+        (is_firmware_available || has_nx2_home_menu) && !emulation_running);
 
     ui->action_Capture_Screenshot->setEnabled(emulation_running && !is_paused);
 
@@ -1882,11 +1898,20 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
                 const auto title =
                     tr("Error while loading ROM! %1", "%1 signifies a numeric error code.")
                         .arg(QString::fromStdString(error_code));
+                const auto status = static_cast<Loader::ResultStatus>(error_id);
+                const bool missing_keys =
+                    status == Loader::ResultStatus::ErrorMissingProductionKeyFile ||
+                    status == Loader::ResultStatus::ErrorMissingHeaderKey ||
+                    status == Loader::ResultStatus::ErrorMissingTitlekek ||
+                    status == Loader::ResultStatus::ErrorMissingKeyAreaKey;
                 const auto description =
-                    tr("%1<br>Please redump your files or ask on Discord/Stoat for help.",
-                       "%1 signifies an error string.")
-                        .arg(QString::fromStdString(
-                            GetResultStatusString(static_cast<Loader::ResultStatus>(error_id))));
+                    (missing_keys
+                         ? tr("%1<br>Install your decryption keys with Tools > Install Decryption "
+                              "Keys, then start the game again.",
+                              "%1 signifies an error string.")
+                         : tr("%1<br>Please redump your files or ask on Discord/Stoat for help.",
+                              "%1 signifies an error string."))
+                        .arg(QString::fromStdString(GetResultStatusString(status)));
 
                 QMessageBox::critical(this, title, description);
             } else {
@@ -1954,8 +1979,8 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     }
     LOG_INFO(Frontend, "Orchid starting...");
 
-    if (params.program_id == 0 ||
-        params.program_id > static_cast<u64>(Service::AM::AppletProgramId::MaxProgramId)) {
+    const bool application = params.IsGameLaunch();
+    if (application) {
         StoreRecentFile(filename); // Put the filename on top of the list
     }
 
@@ -2000,7 +2025,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
 
     // Firmware applets are not games. Keep this independent of preset overrides so every
     // unsupported game launch requires acknowledgement, including launches with global settings.
-    if (title_id > static_cast<u64>(Service::AM::AppletProgramId::MaxProgramId) &&
+    if (application && !FileSys::IsFirmwareProgramId(title_id) && title_id != 0 &&
         !Settings::IsSupportedGame(title_id)) {
         QMessageBox warning(QMessageBox::Warning, tr("Unsupported Game"),
                             tr("I do not provide support for this game and will not investigate "
@@ -2174,6 +2199,9 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         LOG_ERROR(Frontend, "Core load failed: elapsed_ms={}", load_timer.elapsed());
         return;
     }
+    native_home_menu_running =
+        params.applet_id == Service::AM::AppletId::QLaunch &&
+        params.program_id == u64(Service::AM::AppletProgramId::QLaunchNx2);
     LOG_INFO(Frontend, "Core load completed: elapsed_ms={}", load_timer.elapsed());
 
     QtCommon::system->SetShuttingDown(false);
@@ -2246,9 +2274,11 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
 
     render_window->InitializeCamera();
 
-    std::string title_name;
     std::string title_version;
-    const auto res = QtCommon::system->GetGameName(title_name);
+    std::string loader_title;
+    if (QtCommon::system->GetGameName(loader_title) != Loader::ResultStatus::Success) {
+        loader_title.clear();
+    }
 
     const auto metadata = [title_id] {
         const FileSys::PatchManager pm(title_id, QtCommon::system->GetFileSystemController(),
@@ -2257,13 +2287,30 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     }();
     if (metadata.first != nullptr) {
         title_version = metadata.first->GetVersionString();
-        title_name = metadata.first->GetApplicationName();
     }
-    if (res != Loader::ResultStatus::Success || title_name.empty()) {
-        title_name = Common::FS::PathToUTF8String(
-            std::filesystem::path{Common::U16StringFromBuffer(filename.utf16(), filename.size())}
-                .filename());
-    }
+    std::string title_name = Loader::DisplayTitle(
+        loader_title,
+        [&metadata] {
+            return metadata.first != nullptr &&
+                           QtCommon::system->GetAppLoader().GetFileType() ==
+                               Loader::FileType::DeconstructedRomDirectory
+                       ? metadata.first->GetApplicationName()
+                       : std::string{};
+        },
+        [title_id] {
+            const auto& game_file = QtCommon::system->GetAppLoader().GetFile();
+            if (game_file == nullptr) {
+                return std::string{};
+            }
+            std::error_code ec;
+            const auto game_path = std::filesystem::absolute(
+                Common::FS::ToU8String(game_file->GetFullPath()), ec);
+            return LooseDumpName(*QtCommon::vfs,
+                                 Common::FS::PathToUTF8String(game_path.lexically_normal()),
+                                 title_id)
+                .toStdString();
+        },
+        QFileInfo(filename).completeBaseName().toStdString());
     const bool is_64bit = QtCommon::system->Kernel().ApplicationProcess()->Is64Bit();
     const auto instruction_set_suffix = is_64bit ? tr("(64-bit)") : tr("(32-bit)");
     title_name = tr("%1 %2", "%1 is the title name. %2 indicates if the title is 64-bit or 32-bit")
@@ -2311,8 +2358,7 @@ bool MainWindow::OnShutdownBegin() {
 
     if (QtCommon::system->IsShuttingDown()) {
         status_bar_update_timer.stop();
-        connect(QtCommon::emu_thread.get(), &QThread::finished, this,
-                &MainWindow::OnEmulationStopped, Qt::UniqueConnection);
+        ConnectEmulationFinished();
         return false;
     }
 
@@ -2331,7 +2377,7 @@ bool MainWindow::OnShutdownBegin() {
     QtCommon::emu_thread->disconnect();
     QtCommon::emu_thread->SetRunning(true);
 
-    connect(QtCommon::emu_thread.get(), &QThread::finished, this, &MainWindow::OnEmulationStopped);
+    ConnectEmulationFinished();
     emit EmulationStopping();
 
     int shutdown_time = 1000;
@@ -2377,9 +2423,20 @@ void MainWindow::OnEmulationStopTimeout() {
     OnEmulationStopped();
 }
 
+void MainWindow::ConnectEmulationFinished() {
+    connect(QtCommon::emu_thread.get(), &QThread::finished, this,
+            [this, session = emu_session.Current()] {
+                if (emu_session.IsCurrent(session)) {
+                    OnEmulationStopped();
+                }
+            });
+}
+
 void MainWindow::TerminateEmulationThread() {
     if (QtCommon::emu_thread && QtCommon::emu_thread->isRunning()) {
         LOG_ERROR(Frontend, "Emulation thread failed to stop, terminating it");
+        // Both callers finalize after terminate(); a queued finished() would finalize again.
+        disconnect(QtCommon::emu_thread.get(), &QThread::finished, this, nullptr);
         QtCommon::emu_thread->terminate();
         QtCommon::emu_thread->wait();
     }
@@ -2392,6 +2449,7 @@ void MainWindow::OnEmulationStopped() {
     if (QtCommon::emu_thread && QtCommon::emu_thread->isRunning()) {
         return;
     }
+    emu_session.End();
     shutdown_timer.stop();
     emu_terminate_timer.stop();
     if (QtCommon::emu_thread) {
@@ -2456,6 +2514,7 @@ void MainWindow::OnEmulationStopped() {
     }
 
     current_game_path.clear();
+    native_home_menu_running = false;
 
     // When closing the game, destroy the GLWindow to clear the context after the game is closed
     render_window->ReleaseRenderTarget();
@@ -2482,6 +2541,7 @@ void MainWindow::ShutdownGame() {
 
     // TODO(crueter): make this common as well (frontend_common?)
     play_time_manager->Stop();
+    const u64 session = emu_session.Current();
     OnShutdownBegin();
     OnEmulationStopTimeExpired();
     emu_terminate_timer.stop();
@@ -2493,6 +2553,10 @@ void MainWindow::ShutdownGame() {
         connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
         timeout.start(EmuThreadStopTimeoutMs);
         loop.exec(QEventLoop::ExcludeUserInputEvents);
+    }
+    // The loop may have finalized this session and booted the next one (ExecuteProgram).
+    if (!emu_session.IsCurrent(session)) {
+        return;
     }
     TerminateEmulationThread();
     OnEmulationStopped();
@@ -2801,33 +2865,47 @@ void MainWindow::OnGameListDumpRomFS(u64 program_id, const std::string& game_pat
         return;
     }
 
-    FileSys::VirtualFile packed_update_raw{};
-    loader->ReadUpdateRaw(packed_update_raw);
-
+    u64 title_id = program_id;
+    FileSys::VirtualFile romfs;
+    const auto uninstalled = Loader::ReadUninstalledRomFS(*loader);
     const auto& installed = QtCommon::system->GetContentProvider();
-
-    u64 title_id{};
     u8 raw_type{};
-    if (!SelectRomFSDumpTarget(installed, program_id, &title_id, &raw_type)) {
+    bool game_file_selected = false;
+    if (!SelectRomFSDumpTarget(installed, program_id, uninstalled && *uninstalled, &title_id,
+                               &raw_type, &game_file_selected)) {
+        failed();
+        return;
+    }
+    if (game_file_selected) {
+        title_id = program_id;
+        romfs = *uninstalled;
+    } else {
+        FileSys::VirtualFile packed_update_raw{};
+        loader->ReadUpdateRaw(packed_update_raw);
+
+        const auto type = static_cast<FileSys::ContentRecordType>(raw_type);
+        const auto base_nca = installed.GetEntry(title_id, type);
+        if (!base_nca) {
+            failed();
+            return;
+        }
+
+        const FileSys::NCA update_nca{packed_update_raw, nullptr};
+        if (type != FileSys::ContentRecordType::Program ||
+            update_nca.GetStatus() != Loader::ResultStatus::ErrorMissingBKTRBaseRomFS ||
+            update_nca.GetTitleId() != FileSys::GetUpdateTitleID(title_id)) {
+            packed_update_raw = {};
+        }
+
+        const FileSys::PatchManager pm{title_id, QtCommon::system->GetFileSystemController(),
+                                       installed};
+        romfs = pm.PatchRomFS(base_nca.get(), base_nca->GetRomFS(), type, packed_update_raw, false);
+    }
+    if (romfs == nullptr) {
         failed();
         return;
     }
 
-    const auto type = static_cast<FileSys::ContentRecordType>(raw_type);
-    const auto base_nca = installed.GetEntry(title_id, type);
-    if (!base_nca) {
-        failed();
-        return;
-    }
-
-    const FileSys::NCA update_nca{packed_update_raw, nullptr};
-    if (type != FileSys::ContentRecordType::Program ||
-        update_nca.GetStatus() != Loader::ResultStatus::ErrorMissingBKTRBaseRomFS ||
-        update_nca.GetTitleId() != FileSys::GetUpdateTitleID(title_id)) {
-        packed_update_raw = {};
-    }
-
-    const auto base_romfs = base_nca->GetRomFS();
     const auto dump_dir =
         target == DumpRomFSTarget::Normal
             ? Common::FS::GetEdenPath(Common::FS::EdenPath::DumpDir)
@@ -2836,15 +2914,19 @@ void MainWindow::OnGameListDumpRomFS(u64 program_id, const std::string& game_pat
 
     const auto path = Common::FS::PathToUTF8String(dump_dir / romfs_dir);
 
-    const FileSys::PatchManager pm{title_id, QtCommon::system->GetFileSystemController(),
-                                   installed};
-    auto romfs = pm.PatchRomFS(base_nca.get(), base_romfs, type, packed_update_raw, false);
+    // The SDMC target can already hold the user's LayeredFS files; keep a folder that existed.
+    const bool existed = Common::FS::Exists(dump_dir / romfs_dir);
+    const auto discard = [&] {
+        if (!existed) {
+            QtCommon::vfs->DeleteDirectory(path);
+        }
+    };
 
     const auto out = VfsFilesystemCreateDirectoryWrapper(path, FileSys::OpenMode::ReadWrite);
 
     if (out == nullptr) {
         failed();
-        QtCommon::vfs->DeleteDirectory(path);
+        discard();
         return;
     }
 
@@ -2858,7 +2940,7 @@ void MainWindow::OnGameListDumpRomFS(u64 program_id, const std::string& game_pat
         selections, 0, false, &ok);
     if (!ok) {
         failed();
-        QtCommon::vfs->DeleteDirectory(path);
+        discard();
         return;
     }
 
@@ -2898,7 +2980,7 @@ void MainWindow::OnGameListDumpRomFS(u64 program_id, const std::string& game_pat
     } else {
         progress.close();
         failed();
-        QtCommon::vfs->DeleteDirectory(path);
+        discard();
     }
 }
 
@@ -3294,14 +3376,19 @@ void MainWindow::OnStartGame() {
 }
 
 void MainWindow::OnRestartGame() {
-    if (!QtCommon::system->IsPoweredOn()) {
+    if (native_home_menu_running || !QtCommon::system->IsPoweredOn()) {
         return;
     }
 
-    if (ConfirmShutdownGame()) {
+    const u64 session = emu_session.Current();
+    if (ConfirmShutdownGame() && emu_session.IsCurrent(session)) {
         // Make a copy since ShutdownGame edits game_path
         const auto current_game = QString(current_game_path);
         ShutdownGame();
+        // Another program started while this one shut down; do not replace it.
+        if (emulation_running || !emu_session.IsCurrent(session + 1)) {
+            return;
+        }
         BootGame(current_game, ApplicationAppletParameters());
     }
 }
@@ -3325,7 +3412,8 @@ void MainWindow::OnPauseContinueGame() {
 }
 
 void MainWindow::OnStopGame() {
-    if (ConfirmShutdownGame()) {
+    const u64 session = emu_session.Current();
+    if (ConfirmShutdownGame() && emu_session.IsCurrent(session)) {
         play_time_manager->Stop();
         if (OnShutdownBegin()) {
             OnShutdownBeginDialog();
@@ -3369,6 +3457,10 @@ void MainWindow::OnLoadComplete() {
 }
 
 void MainWindow::OnExecuteProgram(std::size_t program_index) {
+    if (native_home_menu_running) {
+        return;
+    }
+
     const u64 previous_program_id = QtCommon::system->GetApplicationProcessProgramID();
 
     const auto current_path =
@@ -3582,6 +3674,7 @@ void MainWindow::ShowFullscreen() {
             return;
         }
         window->hide();
+        window->setWindowState(window->windowState() & ~Qt::WindowMaximized);
         window->setWindowFlags(window->windowFlags() | Qt::FramelessWindowHint);
         const auto screen_geometry = GuessCurrentScreen(window)->geometry();
         window->setGeometry(screen_geometry.x(), screen_geometry.y(), screen_geometry.width(),
@@ -3765,7 +3858,6 @@ void MainWindow::ToggleShowGameName() {
     CheckIconSize();
 
     game_list->UpdateIconSizes();
-    game_list->RefreshGameDirectory();
 }
 
 void MainWindow::ApplyInterfaceStyle() {
@@ -3817,6 +3909,7 @@ void MainWindow::OnConfigure() {
         !UISettings::values.reset_to_defaults) {
         // Runs if the user hit Cancel or closed the window, and did not ever press the Apply button
         // or `Reset to Defaults` button
+        configure_dialog.RestoreInputConfiguration();
         return;
     } else if (result == QDialog::Accepted) {
         // Only apply new changes if user hit Okay
@@ -3893,6 +3986,10 @@ void MainWindow::OnConfigure() {
     UISettings::values.configuration_applied = false;
 
     config->SaveAllValues();
+
+    if (result != QDialog::Accepted) {
+        configure_dialog.RestoreInputConfiguration();
+    }
 
     if ((UISettings::values.hide_mouse || Settings::values.mouse_panning) && emulation_running) {
         render_window->installEventFilter(render_window);
@@ -4110,6 +4207,13 @@ void MainWindow::OpenPerGameConfiguration(u64 title_id, const std::string& file_
 
     if (result != QDialog::Accepted && !UISettings::values.configuration_applied) {
         Settings::RestoreGlobalState(QtCommon::system->IsPoweredOn());
+        if (QtCommon::system->IsPoweredOn()) {
+            // Opening the dialog already reloaded the game's file and dropped the title defaults
+            // (Yoshi loads no save without reactive flushing, issue 181).
+            Core::GameSettings::LoadOverrides(QtCommon::system->GetApplicationProcessProgramID(),
+                                              QtCommon::system->Renderer());
+            QtCommon::system->ApplySettings();
+        }
         return;
     } else if (result == QDialog::Accepted) {
         dialog.ApplyConfiguration();
@@ -4326,6 +4430,7 @@ void MainWindow::OnGameListRefresh() {
     game_list->RefreshGameDirectory();
     game_list->RefreshExternalContent();
     SetFirmwareVersion();
+    UpdateMenuState();
 }
 
 void MainWindow::OnGameListConvertToNup(const std::string& game_path) {
@@ -4546,8 +4651,30 @@ void MainWindow::RunNupJob(const QString& window_title, const QString& title, co
 
 void MainWindow::LaunchFirmwareApplet(u64 raw_program_id,
                                       std::optional<Service::NFP::CabinetMode> cabinet_mode) {
-    auto const program_id = Service::AM::AppletProgramId(raw_program_id);
-    auto result = FirmwareManager::VerifyFirmware(*QtCommon::system.get());
+    using Service::AM::AppletProgramId;
+    auto program_id = AppletProgramId(raw_program_id);
+    const auto* bis_system = QtCommon::system->GetFileSystemController().GetSystemNANDContents();
+    if (program_id == AppletProgramId::QLaunch) {
+        if (game_list->IsPopulating()) {
+            connect(game_list, &GameList::PopulatingCompleted, this,
+                    [this, raw_program_id, cabinet_mode] {
+                        if (!emulation_running) {
+                            LaunchFirmwareApplet(raw_program_id, cabinet_mode);
+                        }
+                    },
+                    Qt::ConnectionType(Qt::QueuedConnection | Qt::SingleShotConnection));
+            return;
+        }
+        if (bis_system &&
+            bis_system->HasEntry(u64(AppletProgramId::QLaunchNx2),
+                                 FileSys::ContentRecordType::Program)) {
+            program_id = AppletProgramId::QLaunchNx2;
+        }
+    }
+
+    const auto result = program_id == AppletProgramId::QLaunchNx2
+                            ? FirmwareManager::FirmwareGood
+                            : FirmwareManager::VerifyFirmware(*QtCommon::system);
     using namespace QtCommon::StringLookup;
     switch (result) {
     case FirmwareManager::ErrorFirmwareMissing:
@@ -4560,9 +4687,9 @@ void MainWindow::LaunchFirmwareApplet(u64 raw_program_id,
     default:
         break;
     }
-    auto bis_system = QtCommon::system->GetFileSystemController().GetSystemNANDContents();
     if (auto applet_nca =
-            bis_system->GetEntry(u64(program_id), FileSys::ContentRecordType::Program);
+            bis_system ? bis_system->GetEntry(u64(program_id), FileSys::ContentRecordType::Program)
+                       : nullptr;
         applet_nca) {
         if (auto const applet_id =
                 [program_id] {
@@ -4571,6 +4698,7 @@ void MainWindow::LaunchFirmwareApplet(u64 raw_program_id,
                     case AppletProgramId::OverlayDisplay:
                         return AppletId::OverlayDisplay;
                     case AppletProgramId::QLaunch:
+                    case AppletProgramId::QLaunchNx2:
                         return AppletId::QLaunch;
                     case AppletProgramId::Starter:
                         return AppletId::Starter;
@@ -4864,22 +4992,7 @@ void MainWindow::UpdateStatusBar() {
     res_scale_label->setText(
         tr("Scale: %1x", "%1 is the resolution scaling factor").arg(res_scale));
 
-    const bool tennis_speed = QtCommon::system->GetApplicationProcessProgramID() ==
-                                  Settings::TennisFpsProgramId &&
-                              Settings::tennis_fps_active.load(std::memory_order_relaxed) != 0;
-    if (tennis_speed) {
-        const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count();
-        const auto measured = Core::g_tennis_speed_meter.Read(
-            Settings::tennis_fps_generation.load(std::memory_order_relaxed), now);
-        emu_speed_label->setText(measured ? tr("Game speed: %1%")
-                                                   .arg(*measured * 100.0, 0, 'f', 0)
-                                              : tr("Game speed: —"));
-        emu_speed_label->setToolTip(tr("Measured character simulation time per real second; "
-                                      "menu animation time when no character is active. "
-                                      "100% means normal game speed. No value is shown while "
-                                      "the measurement is missing or interrupted."));
-    } else if (Settings::values.use_speed_limit.GetValue()) {
+    if (Settings::values.use_speed_limit.GetValue()) {
         emu_speed_label->setText(tr("Speed: %1% / %2%")
                                      .arg(results.emulation_speed * 100.0, 0, 'f', 0)
                                      .arg(Settings::SpeedLimit()));
@@ -4887,10 +5000,6 @@ void MainWindow::UpdateStatusBar() {
         emu_speed_label->setText(tr("Speed: %1%").arg(results.emulation_speed * 100.0, 0, 'f', 0));
     }
 
-    if (!tennis_speed) {
-        emu_speed_label->setToolTip(tr("Current emulation speed. Values higher or lower than 100% "
-                                      "indicate emulation is running faster or slower than a Switch."));
-    }
     QString fpsText = tr("Game: %1 FPS").arg(std::round(results.average_game_fps), 0, 'f', 0);
     if (!m_fpsSuffix.isEmpty())
         fpsText = fpsText % QStringLiteral(" (%1)").arg(m_fpsSuffix);
@@ -5111,15 +5220,11 @@ void MainWindow::SetFirmwareVersion() {
 
     if (result.IsError() || !CheckFirmwarePresence()) {
         LOG_INFO(Frontend, "Installed firmware: No firmware available");
-        ui->menu_Applets->setEnabled(false);
-        ui->menu_Create_Shortcuts->setEnabled(false);
         firmware_label->setVisible(false);
         return;
     }
 
     firmware_label->setVisible(true);
-    ui->menu_Applets->setEnabled(true);
-    ui->menu_Create_Shortcuts->setEnabled(true);
 
     const std::string display_version(firmware_data.display_version.data());
     const std::string display_title(firmware_data.display_title.data());
@@ -5146,15 +5251,25 @@ void MainWindow::SetFPSSuffix() {
 }
 
 bool MainWindow::SelectRomFSDumpTarget(const FileSys::ContentProvider& installed, u64 program_id,
-                                       u64* selected_title_id, u8* selected_content_record_type) {
+                                       bool offer_game_file, u64* selected_title_id,
+                                       u8* selected_content_record_type,
+                                       bool* game_file_selected) {
     using ContentInfo = std::tuple<u64, FileSys::TitleType, FileSys::ContentRecordType>;
     boost::container::flat_set<ContentInfo> available_title_ids;
 
+    std::vector<u64> add_on_content;
+    for (const auto& entry :
+         installed.ListEntriesFilter(FileSys::TitleType::AOC, FileSys::ContentRecordType::Data)) {
+        add_on_content.push_back(entry.title_id);
+    }
+    const u64 add_on_base = FileSys::GetAddOnApplicationID(program_id, add_on_content);
+
     const auto RetrieveEntries = [&](FileSys::TitleType title_type,
                                      FileSys::ContentRecordType record_type) {
+        const u64 base = title_type == FileSys::TitleType::AOC ? add_on_base : program_id;
         const auto entries = installed.ListEntriesFilter(title_type, record_type);
         for (const auto& entry : entries) {
-            if (FileSys::GetBaseTitleID(entry.title_id) == program_id &&
+            if (FileSys::GetBaseTitleID(entry.title_id) == base &&
                 installed.GetEntry(entry)->GetStatus() == Loader::ResultStatus::Success) {
                 available_title_ids.insert({entry.title_id, title_type, record_type});
             }
@@ -5166,14 +5281,20 @@ bool MainWindow::SelectRomFSDumpTarget(const FileSys::ContentProvider& installed
     RetrieveEntries(FileSys::TitleType::Application, FileSys::ContentRecordType::LegalInformation);
     RetrieveEntries(FileSys::TitleType::AOC, FileSys::ContentRecordType::Data);
 
-    if (available_title_ids.empty()) {
+    // A loose game file (NUP) registers no installed program, so it is offered as its own entry.
+    const size_t game_file_entries = offer_game_file ? 1 : 0;
+    if (available_title_ids.size() + game_file_entries == 0) {
         return false;
     }
 
     size_t title_index = 0;
 
-    if (available_title_ids.size() > 1) {
+    if (available_title_ids.size() + game_file_entries > 1) {
         QStringList list;
+        if (offer_game_file) {
+            list.push_back(QStringLiteral("Program [%1] (game file)")
+                               .arg(QString::fromStdString(fmt::format("{:X}", program_id))));
+        }
         for (auto& [title_id, title_type, record_type] : available_title_ids) {
             const auto hex_title_id = QString::fromStdString(fmt::format("{:X}", title_id));
             if (record_type == FileSys::ContentRecordType::Program) {
@@ -5199,7 +5320,12 @@ bool MainWindow::SelectRomFSDumpTarget(const FileSys::ContentProvider& installed
         title_index = list.indexOf(res);
     }
 
-    const auto& [title_id, title_type, record_type] = *available_title_ids.nth(title_index);
+    if (offer_game_file && title_index == 0) {
+        *game_file_selected = true;
+        return true;
+    }
+    const auto& [title_id, title_type, record_type] =
+        *available_title_ids.nth(title_index - game_file_entries);
     *selected_title_id = title_id;
     *selected_content_record_type = static_cast<u8>(record_type);
     return true;

@@ -1,0 +1,130 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:4f875d1321fb9919229191745c171bd67c8ef8e31de5cb609a4843794a1cb041",
+  "claims": [
+    {
+      "id": "claim_4bb4942879dc48699b4dffcc5c5f81e9",
+      "statement": "GPU setup binds the configured renderer to the emulated GPU and resets the GPU on a renderer setup runtime error.",
+      "evidence": [
+        {
+          "resource": "repo://src/core/core.cpp#L335-L339",
+          "version": "repo-lines-v1:sha256:fddfae7179f059f52d73e6e53801e33b93ba8dcca4a0f7104e592a83a1b4a7be:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNjZlZmQyNzg5NGZjMTU1NWJhZmRjNDI2YjczMjE3MzdkNGI5YTdjZWM2ODY1NWJiNTBkZmQxMTYxMDYwZjhjNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDZkNjJjZGY3ZGQ4YTMyYzNhZWNiZGYzMmFhZjNhMjIyYmQxN2EyMzdmNjc4MWFlZDJmOWRjYTgxMzJjODU4OCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiY2JiZTg1MWMzODY1N2JmNDIwZmI0ZGNjYjZjNWZiMzk5YTFhNmNkZjAyZWY3ZjZmZmJkNWE4YzNiNzVhZjE3YiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOGZmYzdhMTUzOTk1ZGQ0OWE0ZTU3OTI3MDU1MWNjYjljODUzMDZhYTZmM2ZkYWNjYWIxMmVkZjA4YWIxMzc5MCJ9"
+        },
+        {
+          "resource": "repo://src/video_core/video_core.cpp#L26-L41",
+          "version": "repo-lines-v1:sha256:a4684cbcfc169cd3365dcae0ea20ba200d6ed95c9435a97bead06f76ac6a8283:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQzODM5YWU4Njk0ZmU2YmY0MGZkNTA4MjJjYjQzZWY2YzEyZDc0OTg5YzAxNzVhMzEzYTFhMDMyNzM3YjMwNjQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRiMmUzNGI0NDZmODQ5Y2UwMzY3NGFhYTE3YTMzNmEyNjY1ZjQyY2JiNGRhN2JkMDE1YjRhZjA5NzBjZmJhZjAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImEyNDU3MmE3Mzc2NjIzNWJiODBhZGVlN2JkOGNjYmExZjRiMmZmOWNjYmFhODFjYTYwMDZiM2NjNTZkZWY2YjAifQ"
+        },
+        {
+          "resource": "repo://src/video_core/video_core.cpp#L49-L65",
+          "version": "repo-lines-v1:sha256:b4dbdc3b0d37c7ce93bc321c95e4f64b29a807a272fc58ed62939a14d5e4f325:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhlOTk1Y2Q3MzQ3NDg2YjhmNzkzN2Q2OTEwYmU0Mzg0MDMxNWFmYTUwZDMwOGQ0MDEzYWNjOGJlMzVlMWUzNjIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRmOWE4OTNjNTQyYjY4NDkxOGMxM2RmMzY1ZGM1MDBhZWQ0MjJlNDc0NDRiNDQyMTQ3NjA4MzJlN2U4ODQ2MDIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjAxNzAzMjhjZTZkYWI4ZWQzZWI5ZWNmZjkyNTRlZThkZTBlN2ZiZWY4OTkwYjI3OGY2YTA4ZWM3YjRhZjM2ZjgifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_40a681f5ce8c474db6c68aca55c2e6ea",
+      "statement": "The nvdrv channel forwards guest command lists through Tegra GPU to ThreadManager submission with the asynchronous-emulation setting.",
+      "evidence": [
+        {
+          "resource": "repo://src/core/hle/service/nvdrv/devices/nvhost_gpu.cpp#L441-L466",
+          "version": "repo-lines-v1:sha256:5fc9be937e9c424f757cc0341416282e7f9d33dd620878cdc05577b10d7b1b14:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI2NjgyZDJmZWU0Yjk2NzU4YzliNmMxNDQxZDgwMWE4MjdlODczNmNhMmNhNDcyNDdkZjA0MWU5ZWExNGI1MTkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZjNzE3ODQ5ZTE3MWFjNTViYzBmOWMzMWEzOTc0ZTk1NGU4YjRjYmIyOGVhYjdmNGZkOTkxN2RhYzBlMmI3NDEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUxY2IzZTMwMDQzOTEwZDkwZWY4YzY0NGEwNzI2NzAyOTg0OTJjOTZmMjk4OTI0ZmU3MmExY2VjMTVkZmVkM2YiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM0ZDk5NGFjMWNmNTRmMjc3ZTljZGQwMzIwM2YyOWYwZjNjYTNlNDYzYjhiY2MzNzY5YmM3MDQ2MTg4M2IxOWQifQ"
+        },
+        {
+          "resource": "repo://src/video_core/gpu.cpp#L253-L260",
+          "version": "repo-lines-v1:sha256:12805e1c932bc77393d7e4f7be1ff32ea594ab51df73bd628000feac1b89fae6:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNDg5M2Y0MGUzNzgxZWI4OTZjODJkMDQ2YTA4MDY3YTExZTM1Y2RmMmYxZGZhZjI2ZmVhOTBiOGRiNjY3NjQxMyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiODI4MTc3YzZmZTZmNGZiOTExNWVjOTVhMDBlNzQ2ZDk0NzY3MWU2Zjc5YTg3MTc1YzM5NzRjMDMyZjZjNDNjNyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMjg2OWE5MDFhYWMwOGQ5ZmIyZDM1OWQxYTk3MDAxNWM1NjczZTIxOWI3NmFjZmEzODVhMDBhMmRhM2M0YjE3NyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYTViYTg0NWJjZTE2NTNhNjRjOGI2MzIxZGNhZjRkODExYzFhZjgyOGYyZmI3ZTZmMmJhMGVmMDYwZGMzODFkOCJ9"
+        },
+        {
+          "resource": "repo://src/video_core/gpu_thread.cpp#L220-L224",
+          "version": "repo-lines-v1:sha256:36dea6e53b9cf16b1d68e5c2874c0dd1ac3ab5a4c052e56bc6f95b51c3a63f5c:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYmNkZDVjMTY0YjVlMTYyYTk3MjFiMjQ2ZDcxYTg2OGZmMmViNTc1MjQxODE4ODFiYzQ2MjUxODU1ZTM2MzAyOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZDMzYmU0Y2ZjNWQ0ZjBiZmNhNGU0MjFhYjA4NzZiMjIyZjRiYzlkNzcwZmRiYTYyZWJhYWZmZDczMjFhNjI1YyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_c0e4907a84bf4ec78f176e360b88f293",
+      "statement": "The Vulkan pipeline cache translates Maxwell programs and emits SPIR-V.",
+      "evidence": [
+        {
+          "resource": "repo://src/video_core/renderer_vulkan/vk_pipeline_cache.cpp#L1914-L1944",
+          "version": "repo-lines-v1:sha256:a460d1f7dbb8447f34b728da9e1b317c194cc8b2ec4bc92e8c45b08343014f47:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg3NTQ3Mjk4ZGFmYWY2OWM3NTFhZDQ1YzA2ZDhjMjk1MTBmM2JjMzM2ZDQ5N2JiNzFkOTRkMjQxNTQ0OTNiMDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNkYTljZTg3NWYzYmE4OTM5NmZhZDUyNjNiNDM2ZmQ5OGZjNzkxNDE1ZThmNDFkZTlmZmZlODE5MDNmMzIxNGQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImMwOWY2MWMyYmRjYjgzMmY1ZjQyY2Q1NGQyMjBlYmM0NzRiYzZlY2QxMDVjYzQ3MTQyODc5MjlkZmE5MGNlNDkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc4ODQ5YzZlZDZiOTRmYzEyYzg4MTNmYmI4NzQyNzBkNjRhMjQwZTBiMGI4Yzg4Njg3ZTlmY2QxN2MyNDFkY2UifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_58a229ea34844a8fb3c3307c2c177b69",
+      "statement": "Vulkan composition processes applet capture before checking window visibility, and the visible path blits, flushes and presents a frame.",
+      "evidence": [
+        {
+          "resource": "repo://src/video_core/renderer_vulkan/renderer_vulkan.cpp#L291-L341",
+          "version": "repo-lines-v1:sha256:faac9302c6b79d89de03c8e250e93854491649c8bb95a2c2036ec6c0f97bdef4:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRmZjQxNWMyNGJjM2M2MjQ1NDZlMzRlN2IwMTFmYzJjMzcxMTU0ODEwYzY1YjljYTk1M2I3OTBkN2U2YTA4OTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFmYmVlNjhjMGM1Y2VlZTkyOTg0OTQxMTNlMDI3NDVmOGRhNTE2ODUzMDdjNmRhY2U2NGEzNmY3NjBkN2NiMjAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI2MTliMThhYTFjZDM5NmYwNTZjYWExYjllNGYwNWYwOGE2YzdjNzBhYTQ3NmJhNDZiYjJkMTgxODRhMzM4MDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk5YjQzYjMyZTJiZWVjOGYwZDg0ZmIxY2JhNjU5MDJhNTcxMjg2N2Y4NzBlZDNlN2RiNDVjODNjMjBjYWQzMzgifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_d2345e8407cc42499d99799121f826e6",
+      "statement": "ThreadManager tags each queued command with a monotonically increasing fence. Synchronous emulation forces a producer wait until that fence is signaled, while asynchronous submission can return after enqueueing. A CPU readback requests blocking submission even in asynchronous mode. This fence belongs to the emulated GPU worker queue; the host Vulkan scheduler has its own submission machinery.",
+      "evidence": [
+        {
+          "resource": "repo://src/video_core/gpu_thread.cpp#L221-L252",
+          "version": "repo-lines-v1:sha256:7f3173716dbb88e32ca398927b531db1a922c544c2dde1d0dc1ef5998489a903:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk3NGIwMmJmMDY3Zjk4YjBhYjkwMTg2NjI4YTllMmIyMjdkMmE4MmM2NDU2OGYxMTUxYTU0NjhmMDExOWM3ZmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVmYzcyNjI5MTVmNmZlN2FiOTYzMmQ0MWY4MjhmM2RjMTRiNzY0YmU3MTA3NTk2MTBiYWNjNjgzMjZkZTQwMzYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRmYWI3MTBkZGY3ODU5ZTU3NTc2NGE5MTNhMDAyYzc0NTg1ZmZhNzAwMTUxMGNiODgxMWRhODNkMmNmNzRiMzQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhjMjY3YmU1YmE4ZmIzNmNiNjkwZWRmMGM5Yjc5ZDUzYzk1ZTc1MmQ5ZWI3YzQ2OWQ5ZDliMTA3YjcyNWEwZGMifQ"
+        },
+        {
+          "resource": "repo://src/video_core/gpu_thread.cpp#L311-L342",
+          "version": "repo-lines-v1:sha256:6998009852b689fec59ff5acfdd9e0a062176a2b1418cc705dcdab955825aa6a:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFmMWQ3NmEzNWVmNzBmMTEwZTE4N2M4MzFkNzdiNzE1Nzc4YTA2NDUzYjI1Y2YxMjc4ZjE5MDFkOGU5OWMwOTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM2MWRhMjM2ZDBkYTQ3OGRkMDEyMDJmZTA1ZDcyMGY3NWE1ZWFlYjQ1NTY0M2FkNTIzNjFiZThmZDNhMzdjZTYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhjOGMyYTRkYTkzNmFjNjI3ZjM0ZjYzMDU2NzcxMGZjZDlkOWM5Y2ZiMWY4ZWZmODkzMDVlM2E3NDFkNzJkNzEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZiMGI1NmQ5MGNjMmRmN2Y0Y2U3ZTBkNDYyZDZhZjVmNmVjNmNhZjhmYjVhMWY4YmM5NjVjNTQ2NDBhOWE3NDkifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_1b8439a1880f44e5bafff6f9253c1abd",
+      "statement": "The worker's regular submit path applies pending guest writes through GPU cache invalidation before handing the list and channel to the GPU scheduler. The CPU readback branch also invalidates before asking the rasterizer to download contents. Read this ordering when tracking stale constants or unexpected guest-visible GPU memory.",
+      "evidence": [
+        {
+          "resource": "repo://src/video_core/gpu_thread.cpp#L183-L206",
+          "version": "repo-lines-v1:sha256:ed12b18cf0aeeddcb20821aa95597ae3e7fc69e9b88e4951c26eb053f875b7f3:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhhZWRjZGJlNjk1NmU3OTYwNzY5YTA5OTQ2YzUxNzFkZTgwNDk1N2EyMDMxYWZhNmJjYzhlOTcxN2U5MWQyNTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVhZjllMGViOTY5ZjE3MDZlYTNiMGIwMDE0OTJhZDdkOTgyNDRiMjg3OWY2OTQ4MGIzYWYxY2Q5YTE1YTQwMjIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJmM2Y4NGMxODlhYzlmYjg2YjhlZWE4Mjk4NThhOGVkZTc2NDkwMTFiNTAxOTFkYzU4ZTNkMDY1YjhlNjI1ZGUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM4ZGNiZjVjOTM0YTNkMzkzNDA4ZjQ2Nzk5Mjk5YTQ1MTEzZTgwYjJmOGVkNDJlMGUzZWRkOWRjOGUzMjcyMTEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_c1dd304624804c63aae4207c1f473408",
+      "statement": "DmaPusher distinguishes control methods handled by the puller from methods forwarded to an engine bound to the selected subchannel. An unbound subchannel is reported and skipped. The engine can buffer methods until an execution method consumes that state and calls into the engine. Follow this boundary when the guest method is accepted but the expected engine work is missing.",
+      "evidence": [
+        {
+          "resource": "repo://src/video_core/dma_pusher.cpp#L808-L829",
+          "version": "repo-lines-v1:sha256:30494d7679d933b195ad3c47ad29e74c275a065f40b59aaae202f0f7c73042a0:eyJzZWxlY3RlZExpbmVDb3VudCI6MjIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdjMzY5YmQwZjQ0OTdkNzA3MWYyNjI3NTQzZWQ1Nzg5ZmNkZjE1ZDliYmNkMjIwNTgzOTEzNDUxOTEwMmRlMGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlkZjliMmViZGFmYTcwOGNhYTI5NTA1Y2U1YWVmZjRmY2U1NTE0YzY0YmRhNDk1YzI1YjlhN2ViN2U2OWM5MzUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJmNzg4NWQ4NTZlNWYwYmNiZGQyY2JiNmI0ODk4ZjU4YzhlZjRhMTRkZjgwM2E0ZjhhYjYzMDJiODNlNmNlYTYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc5OTcwYzFiNTg2NmUzYWI5ZjA4ODhlYmRiNzBkNWE4NDZiOWYwN2U2YzVmMzlhNTcyMDU2MjM5NDYxOTlhMWIifQ"
+        },
+        {
+          "resource": "repo://src/video_core/dma_pusher.cpp#L858-L878",
+          "version": "repo-lines-v1:sha256:c2c3f1c0b89adf2fe156414ec6ae4444aaa744ba0b11efb44488bcf64c54936d:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjljNWY1NjQ1YTdlOWJhOTUyYzRkMzlhNmVkMjZlZjhiZmU0NjQ3N2ZkOGM4YTFjOGU0OTUwMzQ0MmNkNDlkZjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc4NzAwYTBiZGY0ODExNjFlZGJlMzVkMzFmYjNjMTY2MWE4MGUzMTVkN2Y3NWYwYWIxNzA2MjNhYzA0MDAzZTcifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_54c8eea0fbd9483dbb01a0ed3e6a1a1a",
+      "statement": "The Switch 2 `nx2:gsv` dispatcher has separate GPU and video decode session openers. Follow `INx2GpuSession` for GPU memory and command synchronization, and `INx2VideoSession` for decoder input and output.",
+      "evidence": [
+        {
+          "resource": "repo://docs/adr/0004-nx2-video-decoder-service.md#L5-L15",
+          "version": "repo-lines-v1:sha256:fd26a0d59c72d1e13f7db8d2da4b1cc8952c0621d1dda17f82ae359dba66ebd5:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRlMzYzNGRiYjgwMWE3M2I3MGU4OWVkNzc1NDZjNzdiMTA5M2JiODhjOWU0NzkxOGU5NjY1OTRkYTQ5OTRhZjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkxYjNlNWI3NjBlMDAwODkyNTU2YjJkM2NiNDQ3NDgyMTA5ZjU0NmQ2NTRmNTM5MjJhY2Y5YmI5MGE2YzdiYmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYzNjZiZDkwNjAyOWJiYWUxNDFmY2QxZTdiNDRjZjI3ZDY2NjAxZjRiNzFiYjA0NGM5ZTI5NjZkMWJjYzBhOGUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRiODUzNjA0ZWJjMTFjNThhNWJiMzAyOTkzN2UxNDY1NjY1MDQ0ZDllYzYxZGFmNDdiYThhZDI3YTk5MGU5MTgifQ"
+        },
+        {
+          "resource": "repo://docs/adr/0005-nx2-gpu-session-gpu-memory-and-command-synchronisation.md#L5-L15",
+          "version": "repo-lines-v1:sha256:d9a9c02009882293fe7d31fb0e085f07f800a813b8c69bc49cac3fe5edfa3042:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRlMzYzNGRiYjgwMWE3M2I3MGU4OWVkNzc1NDZjNzdiMTA5M2JiODhjOWU0NzkxOGU5NjY1OTRkYTQ5OTRhZjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdiODc0YmY2ZjY2N2IxODRhNWU1Mzg0NjRhNWM4Nzg4YWFlYTc1YjM0YTY1ZDFiMjMzY2QxMTM2NjBlMDE0ZGIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYzNjZiZDkwNjAyOWJiYWUxNDFmY2QxZTdiNDRjZjI3ZDY2NjAxZjRiNzFiYjA0NGM5ZTI5NjZkMWJjYzBhOGUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImIzY2FkMWY1MDUxYzc0NTk2YzE5NDgwNWNmZDMwMzM2ODY5ZjM5ZTJiMDZlMjU1YWU4ZDIyM2YzNWVkMWFlMzIifQ"
+        },
+        {
+          "resource": "repo://src/core/hle/service/nx2_gsv.h#L2190-L2233",
+          "version": "repo-lines-v1:sha256:78e5d1629ce83deff610f7b387ecc566be63446acfe5c2cae5555c09c7d7b06b:eyJzZWxlY3RlZExpbmVDb3VudCI6NDQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxZjUwYWQwNTFiYTQ3ODBhMGMzZjVjODJmYTM1YjUyZDE1YzE5YWMxNWI5ZTYwNTI3NDVmNmRlNDZkM2ExZjMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImVjMmY2NjVmNmU2YTIzODViMDVhZGM1OWExMmM3ZTUzMGZhOWJmYmNkNGNlN2QyMDcxNWE2YjIxZmZhYjVlOGIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjEyOTBiNmFlOWQxNjg5YjhjNDg5ZTkxMGU2MjViZDA4NTA4MDdlZjdlNTQ2M2JmYWIxODVmYzIzZDIxMzE3YjUifQ"
+        },
+        {
+          "resource": "repo://src/core/hle/service/nx2_gsv.h#L2757-L2763",
+          "version": "repo-lines-v1:sha256:54cc4b9982afc691695594a9c322fa5bf188598c81ef1e5134a4a4a5483a6b55:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMGIzYTAwZjc1MGNmYzFjMzMyZjc3NDBiYmRlZjA0MTEwYTk4NGY4NGZkZTgyZmRmMjFlYTZmMjk4NTlhZjVhOCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNjdiNDcwOTJkZGQ0OGE5M2NiY2FhNTRlYzY2ZTNjY2Y1ZmJkNWFjMTc1NTU2ZDcxNDVhMGJiNTMyMzI5NGFiMyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYmIwZmZkZjg1ZjQ3NDhiODM2MDFjM2YxN2Q5MGZmODYxZGI2MzAyYWQyYjkyZWM5MzNiYTRlNWJiYzIyZmQzYyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTAxZThlOTVkYzEzOWVkMTQwYjRjM2I5MTgwNzA3ZjBlOWRkYWFlMjQyMmFmNmIxY2U5NDY1Y2NhMzNmZjkwNCJ9"
+        },
+        {
+          "resource": "repo://src/core/hle/service/nx2_gsv.h#L309-L334",
+          "version": "repo-lines-v1:sha256:66e3afd17daf956cb78f0abb077486194a2f06d9531cb742ddf7ba7f763f2673:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJiYzkxZWUwNjcxNzcwODYxZTI2NmQ5MzBjMDU1MzdmYzdkMDBmMjQ0OTdjNzFjY2Q1YjI3MzVhYzZhNjk4NWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc3M2QxYmUxYWY3MGZmOTc5ZDk1OGMwYjQ5NGNlNDgwMzFjOTY5OTJkZjY2YjJhNzM5ODllMTQ3NDA5NGI0ZDEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRkZWI4MDFmYzE3YjQ3YmQ3YTc2ZjFkZGQyOWNhN2RhZjUzZjkwZDI4ODNmNWJjY2M5OWYxZjM1NDY0ZjY2NGMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImJkNTJjN2I0NWQ2NTkzNzIwNGUxMTE0NTQ3YjNjZTgwZGNmNzE0NTJlYTNlNzVmMmYyYWIwYmM0NGE5OGJkOTcifQ"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-11-26T22:05:23.195Z"
+  }
+}

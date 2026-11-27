@@ -4,6 +4,8 @@
 // SPDX-FileCopyrightText: Copyright 2024 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <optional>
+
 #include <openssl/evp.h>
 
 #include "common/hex_util.h"
@@ -26,7 +28,7 @@
 #include "core/hle/service/filesystem/filesystem.h"
 #include "core/hle/service/filesystem/save_data_controller.h"
 #include "core/hle/service/glue/glue_manager.h"
-#include "core/hle/service/ns/application_manager_interface.h"
+#include "core/hle/service/ns/read_only_application_control_data_interface.h"
 #include "core/hle/service/ns/service_getter_interface.h"
 #include "core/hle/service/sm/sm.h"
 #include "core/loader/loader.h"
@@ -35,7 +37,7 @@ namespace Service::AM {
 
 namespace {
 
-FileSys::PatchManager::Metadata GetApplicationMetadata(Core::System& system, u64 program_id) {
+FileSys::PatchManager::Metadata GetInstalledApplicationMetadata(Core::System& system, u64 program_id) {
     auto metadata = FileSys::PatchManager::GetMetadataFromBaseOrUpdate(system, program_id);
     if (metadata.first != nullptr) {
         return metadata;
@@ -50,6 +52,13 @@ FileSys::PatchManager::Metadata GetApplicationMetadata(Core::System& system, u64
               "no metadata for program_id={:016X}, falling back to application_id={:016X}",
               program_id, application_id);
     return FileSys::PatchManager::GetMetadataFromBaseOrUpdate(system, application_id);
+}
+
+FileSys::PatchManager::Metadata GetApplicationMetadata(Core::System& system, u64 program_id) {
+    if (system.GetContentProviderUnion().GetApplicationProgram(program_id).loader_backed) {
+        return FileSys::PatchManager::GetApplicationControlMetadata(system, program_id);
+    }
+    return GetInstalledApplicationMetadata(system, program_id);
 }
 
 } // Anonymous namespace
@@ -180,36 +189,57 @@ Result IApplicationFunctions::EnsureSaveData(Out<u64> out_size, Common::UUID use
     R_SUCCEED();
 }
 
+Result ResolveDesiredLanguage(NS::IReadOnlyApplicationControlDataInterface& control_data,
+                              u64 program_id, const FileSys::NACP* installed_control,
+                              Loader::AppLoader* app_loader, Out<u64> out_language_code) {
+    std::optional<u32> supported_languages;
+
+    if (installed_control != nullptr) {
+        supported_languages = installed_control->GetSupportedLanguages();
+    } else if (app_loader != nullptr) {
+        u64 loader_program_id{};
+        FileSys::NACP control{};
+        if (app_loader->ReadProgramId(loader_program_id) == Loader::ResultStatus::Success &&
+            FileSys::GetBaseTitleID(loader_program_id) == FileSys::GetBaseTitleID(program_id) &&
+            app_loader->ReadControlData(control) == Loader::ResultStatus::Success) {
+            supported_languages = control.GetSupportedLanguages();
+        }
+    }
+
+    if (!supported_languages.has_value()) {
+        LOG_WARNING(Service_AM,
+                    "No control data for program_id={:016X}; reporting the fallback language",
+                    program_id);
+        R_TRY(control_data.ConvertApplicationLanguageToLanguageCode(
+            out_language_code, NS::ApplicationLanguage::AmericanEnglish));
+        LOG_DEBUG(Service_AM, "got desired_language={:016X}", *out_language_code);
+        R_SUCCEED();
+    }
+
+    NS::ApplicationLanguage desired_language{};
+    R_TRY(control_data.GetApplicationDesiredLanguage(&desired_language, *supported_languages));
+    R_TRY(control_data.ConvertApplicationLanguageToLanguageCode(out_language_code, desired_language));
+
+    LOG_DEBUG(Service_AM, "got desired_language={:016X}", *out_language_code);
+    R_SUCCEED();
+}
+
 Result IApplicationFunctions::GetDesiredLanguage(Out<u64> out_language_code) {
     // FIXME: all of this stuff belongs to ns
     // TODO(bunnei): This should be configurable
     LOG_DEBUG(Service_AM, "called");
 
-    // Get supported languages from NACP, if possible
-    // Default to 0 (all languages supported)
-    u32 supported_languages = 0;
-
     const auto res = GetApplicationMetadata(system, m_applet->program_id);
-    if (res.first != nullptr) {
-        supported_languages = res.first->GetSupportedLanguages();
-    }
 
-    // Call IApplicationManagerInterface implementation.
     auto& service_manager = system.ServiceManager();
     auto ns_am2 = service_manager.GetService<NS::IServiceGetterInterface>("ns:am2");
 
-    std::shared_ptr<NS::IApplicationManagerInterface> app_man;
-    R_TRY(ns_am2->GetApplicationManagerInterface(&app_man));
+    std::shared_ptr<NS::IReadOnlyApplicationControlDataInterface> control_data;
+    R_TRY(ns_am2->GetReadOnlyApplicationControlDataInterface(&control_data));
 
-    // Get desired application language
-    NS::ApplicationLanguage desired_language{};
-    R_TRY(app_man->GetApplicationDesiredLanguage(&desired_language, supported_languages));
-
-    // Convert to settings language code.
-    R_TRY(app_man->ConvertApplicationLanguageToLanguageCode(out_language_code, desired_language));
-
-    LOG_DEBUG(Service_AM, "got desired_language={:016X}", *out_language_code);
-    R_SUCCEED();
+    auto* app_loader = res.first ? nullptr : &system.GetAppLoader();
+    R_RETURN(ResolveDesiredLanguage(*control_data, m_applet->program_id, res.first.get(),
+                                    app_loader, out_language_code));
 }
 
 Result IApplicationFunctions::SetTerminateResult(Result terminate_result) {
@@ -224,29 +254,19 @@ Result IApplicationFunctions::SetTerminateResult(Result terminate_result) {
     R_SUCCEED();
 }
 
-// A loose ExeFS/RomFS dump has no installed control data: its loader's (a control.nacp next to the
-// dump, else the RomFS's version tag). Only for the program it loaded, not for library applets.
-bool IApplicationFunctions::LooseDumpDisplayVersion(std::string& version) {
-    auto& loader = system.GetAppLoader();
-    u64 program_id{};
-    if (loader.ReadProgramId(program_id) != Loader::ResultStatus::Success ||
-        FileSys::GetBaseTitleID(program_id) != FileSys::GetBaseTitleID(m_applet->program_id) ||
-        loader.ReadDisplayVersion(version) != Loader::ResultStatus::Success || version.empty()) {
-        return false;
-    }
-    LOG_INFO(Service_AM, "Display version {} from the dump's files", version);
-    return true;
-}
-
 Result IApplicationFunctions::GetDisplayVersion(Out<DisplayVersion> out_display_version) {
     LOG_DEBUG(Service_AM, "called");
 
-    const auto res = GetApplicationMetadata(system, m_applet->program_id);
+    const auto installed = GetInstalledApplicationMetadata(system, m_applet->program_id);
     std::string version;
-    if (res.first != nullptr) {
-        version = res.first->GetVersionString();
-    } else if (!LooseDumpDisplayVersion(version)) {
-        version = "1.0.0";
+    if (installed.first) {
+        version = installed.first->GetVersionString();
+    } else {
+        std::scoped_lock lk{m_applet->lock};
+        version = m_applet->process->GetDisplayVersion();
+        if (version.empty()) {
+            version = "1.0.0";
+        }
     }
     std::memcpy(out_display_version->string.data(), version.data(),
                 (std::min)(version.size(), out_display_version->string.size()));
@@ -472,6 +492,8 @@ Result IApplicationFunctions::ExecuteProgram(ProgramSpecifyKind kind, u64 value)
     ASSERT(kind == ProgramSpecifyKind::ExecuteProgram ||
            kind == ProgramSpecifyKind::RestartProgram);
 
+    R_UNLESS(!m_applet->launched_from_native_home_menu, ResultUnknown);
+
     // Copy user channel ownership into the system so that it will be preserved
     system.GetUserChannel() = m_applet->user_channel_launch_parameter;
     system.ExecuteProgram(ExecuteProgramIndex(kind, value, m_applet->program_id));
@@ -482,9 +504,9 @@ Result IApplicationFunctions::ExecuteProgram(ProgramSpecifyKind kind, u64 value)
 Result IApplicationFunctions::CreateApplicationAndRequestToStart(u64 application_id) {
     LOG_INFO(Service_AM, "called, application_id={:016X} current_program_id={:016X}", application_id, m_applet->program_id);
 
+    R_UNLESS(!m_applet->launched_from_native_home_menu, ResultUnknown);
     if (application_id == 0 ||
         FileSys::GetBaseTitleID(application_id) == FileSys::GetBaseTitleID(m_applet->program_id)) {
-        // Application id 0 names the running application, so it keeps the running program.
         const auto program_index =
             ProgramIndexOf(application_id == 0 ? m_applet->program_id : application_id);
 
@@ -568,6 +590,7 @@ Result IApplicationFunctions::GetHealthWarningDisappearedSystemEvent(
 Result IApplicationFunctions::GetOperationModeRefreshEvent(
     OutCopyHandle<Kernel::KReadableEvent> out_event) {
     LOG_DEBUG(Service_AM, "called");
+    std::scoped_lock lk{m_applet->lock};
     const auto* process = m_applet->process ? m_applet->process->GetHandle() : nullptr;
     if (process != nullptr && process->IsSwitch2()) {
         *out_event = m_applet->lifecycle_manager.GetOperationModeRefreshEvent().GetHandle();

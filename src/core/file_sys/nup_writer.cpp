@@ -156,8 +156,6 @@ bool IsProgramVariant(const fs::path& main) {
            Lower(ToUtf8(package.parent_path().filename())) == "program";
 }
 
-// Consolidated cross-generation updates keep program 1 beside the legacy update:
-// updates/<version>/program1/{exefs,romfs}.
 bool IsConsolidatedProgram(const fs::path& main) {
     return Lower(ToUtf8(main.parent_path().parent_path().filename())) == "program1";
 }
@@ -245,7 +243,9 @@ void PutLE(std::vector<u8>& buffer, size_t offset, u64 value, size_t bytes) {
 }
 
 void PutBytes(std::vector<u8>& buffer, size_t offset, std::span<const u8> bytes) {
-    std::memcpy(buffer.data() + offset, bytes.data(), bytes.size());
+    if (!bytes.empty()) {
+        std::memcpy(buffer.data() + offset, bytes.data(), bytes.size());
+    }
 }
 
 using Digest = std::array<u8, 32>;
@@ -516,7 +516,11 @@ Layout BuildLayout(const Plan& plan) {
                 program1 = id;
             }
         }
-        if (program1 != NoDir) {
+        const bool standalone_legacy = (plan.packages[i].flags & FlagStandaloneUpdate) &&
+                                       package.exefs_dir != NoDir &&
+                                       has_file(package.exefs_dir, "main") &&
+                                       has_file(package.exefs_dir, "main.npdm");
+        if (program1 != NoDir && !standalone_legacy) {
             const auto& edition = layout.dirs[program1];
             for (u32 slot = edition.first_child; slot < edition.first_child + edition.child_count;
                  ++slot) {
@@ -527,8 +531,6 @@ Layout BuildLayout(const Plan& plan) {
                 const auto id = static_cast<u32>(child);
                 if (Lower(layout.dirs[id].name) == "exefs" && has_file(id, "main") &&
                     has_file(id, "main.npdm")) {
-                    // Keep the legacy root exefs/ in the package tree for ExecuteProgram(0),
-                    // but point normal NUP boots at the native program1 executable.
                     package.exefs_dir = id;
                     break;
                 }
@@ -777,7 +779,8 @@ private:
 
         const auto exefs = FindDirectory(dir, "exefs");
         const auto program1 = FindDirectory(dir, "program1");
-        const bool complete_edition = HasCompleteExeFS(program1);
+        const bool complete_edition = HasCompleteExeFS(program1) &&
+                                      (!(flags & FlagStandaloneUpdate) || !HasCompleteExeFS(dir));
         const auto edition_exefs =
             complete_edition ? FindDirectory(program1, "exefs") : fs::path{};
         const auto metadata_exefs = complete_edition ? edition_exefs : exefs;
@@ -793,6 +796,19 @@ private:
                 package.title_id = *id;
             }
             tlvs.emplace_back(TlvNpdm, std::move(npdm));
+        }
+
+        if (kind == KindUpdate) {
+            for (const auto& sidecar_dir : {exefs, dir}) {
+                if (sidecar_dir.empty() || !IsFile(sidecar_dir / "control.nacp")) {
+                    continue;
+                }
+                if (auto nacp = ReadWholeFile(sidecar_dir / "control.nacp");
+                    nacp.size() == sizeof(RawNACP)) {
+                    tlvs.emplace_back(TlvNacp, std::move(nacp));
+                    break;
+                }
+            }
         }
 
         if (kind != KindAddon) {
@@ -859,7 +875,9 @@ private:
             if (!have_control &&
                 loader->ReadControlData(control) == Loader::ResultStatus::Success) {
                 have_control = true;
-                tlvs.emplace_back(TlvNacp, control.GetRawBytes());
+                if (std::ranges::none_of(tlvs, [](const auto& tlv) { return tlv.first == TlvNacp; })) {
+                    tlvs.emplace_back(TlvNacp, control.GetRawBytes());
+                }
                 if (const auto name = control.GetApplicationName(); !name.empty()) {
                     tlvs.emplace_back(TlvTitleName, StringBytes(name));
                 }

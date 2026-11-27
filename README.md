@@ -28,11 +28,16 @@ Mario Tennis Fever first, plus the shader, kernel and graphics work other games 
   <a href="#branches-and-builds">Branches and builds</a> |
   <a href="#what-orchid-adds">What Orchid adds</a> |
   <a href="#performance-and-compatibility">Performance</a> |
+  <a href="#showcase">Showcase</a> |
   <a href="#download">Download</a> |
   <a href="#build-the-newest-commit-yourself">Build it yourself</a> |
   <a href="#documentation">Documentation</a> |
   <a href="#license">License</a>
 </p>
+
+Orchid opens NXFormat (`.nx`) game archives directly from the file picker or a game directory.
+The reader comes from [nxformat](https://github.com/fab918/nxformat), with the loader adapted
+from [Lichii](https://github.com/sheepbun/Lichii/tree/2f0c8df47af2a4de0477839ed54c80b260377ea8).
 
 ## Project scope
 
@@ -54,6 +59,16 @@ Orchid's support and development focus is on demonstrably improving these games:
 These are the project's target games; inclusion here does not mean a game is already fully
 playable or free of issues. See [Performance and compatibility](#performance-and-compatibility)
 for the currently reported results and their test conditions.
+
+## Community discussions
+
+Use [Ideas](https://github.com/MythosOfs/Orchid/discussions/categories/ideas) for feature suggestions,
+[Game requests](https://github.com/MythosOfs/Orchid/discussions/categories/game-requests) for game
+support requests, and [Q&A](https://github.com/MythosOfs/Orchid/discussions/categories/q-a) for help.
+Upvote an existing discussion to show support and save comments for new information.
+
+The maintainer (@MythosOfs) decides which proposals go on the roadmap or become tracked issues.
+Switch 2 exclusives get priority. Report reproducible bugs in [Issues](https://github.com/MythosOfs/Orchid/issues).
 
 ## Branches and builds
 
@@ -87,6 +102,14 @@ Compared with the Eglantine it started from:
 - **Updates:** release builds check this repository for updates and only offer builds of their
   own channel.
 
+## Home Menu startup
+
+Run `orchid --home-menu` or choose **Tools > Launch Applet > Home Menu** in the Qt frontend.
+Switch 2 Home Menu firmware is required to launch Switch 2 titles from the applet. Add
+your Switch 2 game folder to Orchid's game list so the applet can find its titles. To relaunch a
+game started from the Switch 2 Home Menu, exit it and select it again from Home Menu. In-game
+restart and program switching are currently unavailable for these launches.
+
 ## Performance and compatibility
 
 > [!NOTE]
@@ -99,12 +122,32 @@ Compared with the Eglantine it started from:
 | Hyrule Warriors: Age of Imprisonment | 60 | drops to 20-40 in Combat |
 | Donkey Kong Bananza | 30-40, 15-25 in heavy areas | 30FPS Mod recommended (Built in) |
 | Mario Tennis Fever | 60 | runs flawlessly |
-| Yoshi and the Mysterious Book | 60 | First Level tested |
+| Yoshi and the Mysterious Book | 60 | First Level tested; optional fixed-resolution patch, 1080p/1440p/4K (Built in) |
 | Super Mario Bros. Wonder | 160 | custom FPS targets (only set what you can hit) |
 | Star Fox | 60 |  |
 | Pokémon Pokopia | 60 | |
 | Orbitals | 30 | Background Texture flickering |
+| Kirby and the Forgotten Land – Nintendo Switch 2 Edition + Star-Crossed World | 60 | Playable; reported 100 % completion on v0.12.0 (Windows, Vulkan, NVIDIA) |
 | Kirby Air Riders |DO NOT PLAY MOST LIKELY CRASHES YOUR PC 30 SECONDS IN A RACE|
+
+### Known issues
+
+- Native compute storage and DLSS dispatch tracing are validated on CPU tests and diagnostics only so far. No NVIDIA GLASM same-runtime mixed test or delayed-setter control has run on real hardware, and a full DLSS dispatch sequence was not demonstrated in the tested real-game scenes: Fortune's Weave showed only output evidence and Star Fox never produced the expected program keys in the tested run. On AMD radeonsi, only the normal GLSL SSBO configuration is observed (3774 configure records; gameplay stopped on a memory assertion). The OpenGL mode checker passed its CPU fixtures and a negative control, and Mario Tennis Fever rendered visibly correct models and arena at 1x in the A/B run on the pre-rebase build. Real DLSS behavior in games is not yet confirmed.
+
+## Showcase
+
+Community-reported playthrough highlights on current releases.
+
+![Kirby and the Forgotten Land – Nintendo Switch 2 Edition + Star-Crossed World final boss title card on Orchid v0.12.0 at 60 FPS](docs/screenshots/kirby-forgotten-land-boss-statusbar.webp)
+
+<table>
+  <tr>
+    <td width="49%"><img src="docs/screenshots/kirby-forgotten-land-victory.webp" alt="Kirby and the Forgotten Land Ultimate Cup Z EX victory screen in Orchid v0.12.0"></td>
+    <td width="51%"><img src="docs/screenshots/kirby-forgotten-land-completion.webp" alt="Kirby and the Forgotten Land Star-Crossed World completion screen"></td>
+  </tr>
+</table>
+
+*Kirby and the Forgotten Land – Nintendo Switch 2 Edition + Star-Crossed World, played to 100 % completion on Orchid v0.12.0 (Windows, Vulkan, NVIDIA). Screenshots by [@GameplaysconElPepe](https://github.com/GameplaysconElPepe).*
 
 ## Download
 
@@ -172,6 +215,7 @@ update checker; `git pull` is the update. Windows (MSVC) and macOS builds are de
 ## Credits
 
 - [zortos293/Lichii](https://github.com/zortos293/Lichii) (Zortos, with capy-ai): release compute IR and SPIR-V backing storage before synchronous driver compilation, adapted from [fd4ce24c9b9390e660be345b467521e7fb08dfd3](https://github.com/zortos293/Lichii/commit/fd4ce24c9b9390e660be345b467521e7fb08dfd3).
+- [Walnutoast830](https://github.com/Walnutoast830): the fixed-resolution patches for Yoshi and the Mysterious Book (1080p, 1440p or 4K without the game's own upscaling, with no anti-aliasing, FXAA or DLAA, HUD size kept), built in as the game's add-on "Fixed resolution (built-in, by Walnutoast830)" ([issue 144](https://github.com/MythosOfs/Orchid/issues/144)).
 
 Orchid takes fixes from Eglantine and its forks; after every release
 [tools/fork-scan.sh](docs/ForkScan.md) lists what they fixed since. Each ported commit names its
@@ -180,16 +224,45 @@ source and author in its message.
 - [zortos293/Eglantine](https://github.com/zortos293/Eglantine) (Zortos), the project Orchid
   started from: paged scalar guest memory access, SPSCQueue value lifetime, timed Event waits on
   Windows, GPU teardown order, buffer cache and query fixes, native Ampere nanosecond timestamps,
-  the separate pipeline cache file names.
+  the separate pipeline cache file names, an empty content provider for a fresh System, the NPDM
+  platform reset on reload, update control metadata in NUPs, and keeping a Switch 2 Edition base
+  program over a legacy update.
+  Reiixan: balance shader build progress when a queued Vulkan compute pipeline build is dropped.
   Radu Ursache: no mesh pipelines without `VK_EXT_mesh_shader`.
   Kaj (co-authored with Claude Opus 5.5): skip guest uploads for new render targets fully
   overwritten by a clear, adapted with framebuffer render-area, transformed-scissor,
   linear-attachment and zero-layer guards from
   [27226d2568c99c70cf78aa37adaf98b60457b2e5](https://github.com/zortos293/Eglantine/commit/27226d2568c99c70cf78aa37adaf98b60457b2e5).
   Paulo Tumabing: 32-bit global `ATOM.CAS`, adapted to Orchid's storage lowering and atomic routing.
+  Daniel Jesús Martín Flores: fix unsigned bitfield folding at the edges of a 32-bit word.
+- [kurebeyashi-noah/Lichii](https://github.com/kurebeyashi-noah/Lichii) (Kurebayashi): bind both words
+  of 64-bit texture-handle reads and preserve immediate phi operands in SPIR-V.
+- [tomvita/Lichii](https://github.com/tomvita/Lichii) (tomvita): a cancelled game list rescan keeps
+  the registered updates, so Restart boots the updated version.
 - [Djihads80/Eglantine](https://github.com/Djihads80/Eglantine) and its contributors: merged
   regularly. Idle staging buffers freed (Takoroka), the RangeSet empty-query guard (néo Luigi),
   test fixes (kraibse).
+- Fork scan of 2026-11-21, audio and texture upload fixes (Cubeb and SDL streams reopen after
+  losing the host device, ASTC opacity scan without a copy, inline uploads in native tiling); each
+  commit names its source:
+  [tomvita/Lichii](https://github.com/tomvita/Lichii) (tomvita),
+  [atmanli/Lichii](https://github.com/atmanli/Lichii) (Luke Evanson),
+  [gamehhh7/Lichii](https://github.com/gamehhh7/Lichii) (SmileyTatsu) and
+  [zortos293/Eglantine](https://github.com/zortos293/Eglantine) (zortos293).
+- Fork scan of 2026-11-21, native compute storage binding safeguards and the opt-in DLSS
+  dispatch trace; each commit names its source:
+  [zortos293/Eglantine](https://github.com/zortos293/Eglantine) (Zortos, bindless handle words
+  read from the host-aligned storage base [e0a04ce8bb](https://github.com/zortos293/Eglantine/commit/e0a04ce8bbeb33408679d8bc3e3e7b44c5b34c14),
+  tracker rules and pass fingerprints b9d6b4a71e and 2c1314aa04),
+  [gamehhh7/Lichii](https://github.com/gamehhh7/Lichii) (SmileyTatsu,
+  [1dda300da0](https://github.com/gamehhh7/Lichii/commit/1dda300da0), derived from rdenno's
+  8820bb79aa relanded upstream), Duck912 (skipped-dispatch launch bound 85001681e0).
+- Fork scan of 2026-11-21, texture lifetime and guest memory fixes (unregistering and writing back
+  images through their own GPU address space, scratch allocation recovery, sparse segments that
+  no longer translate, clear coverage, targets padded to whole GOBs, guest memory span checks,
+  race-free Dynarmic code-page invalidation); each commit names its source:
+  [zortos293/Eglantine](https://github.com/zortos293/Eglantine) (Zortos, zortos293, RomainROCH,
+  Kaj, DuskDarf1).
 - Fork scan of 2026-11-11, 68 fixes for correctness, stability and AMD hosts (audio ADPCM decode,
   guest memory and address space bookkeeping, shutdown hangs, syncpoint waits behind Yoshi's movie
   player abort, Vulkan barriers and samplers, shader NaN and atomics handling, texture cache
@@ -306,6 +379,38 @@ source and author in its message.
   Graphics use the 32-lane broadcast fallback only when subgroup size 32 can be enforced for
   that stage. Compute and unsupported graphics stages retain Shuffle; Qualcomm keeps its
   existing full-subgroup fallback. Pipeline hash diagnostics are omitted.
+- Host and container fixes of the 2026-11-21 fork scan:
+  [zortos293/Eglantine](https://github.com/zortos293/Eglantine) (Daniel Jesús Martín Flores: KIP
+  section, BLZ and NUP parsing, orphaned profile scan, play time and config saves; goof787lord:
+  range map lookups; Luke Evanson: unmapped-write log throttle; Zortos: Joy-Con assignment,
+  sampler fallback, borderless fullscreen, controller Cancel),
+  [Lancito01/Lichii](https://github.com/Lancito01/Lichii) (Andy: motion feedback without integral
+  term), [dzervas/Lichii](https://github.com/dzervas/Lichii) (Dimitris Zervas: Windows partial
+  unmap protections) and [luizIK/Kizuna](https://github.com/luizIK/Kizuna) (Frizti: kernel
+  shutdown order, present device loss). Origins behind these: the sampler fallback comes from
+  [Frizti/Fritchii](https://github.com/Frizti/Fritchii) `ba590516ef`, the kernel shutdown order
+  from [zortos293/Lichii](https://github.com/zortos293/Lichii) #1932 (`a3b4397afd`, Zortos, with
+  ZeroOneTV's variant), the present device-loss handling from HeyListen `619a8d58c` (Yanis
+  Manseur).
+- Network, loader, audio, profile and game-list fixes of the fork-scan batch 1:
+  [zortos293/Eglantine](https://github.com/zortos293/Eglantine) (Zortos: would-block socket
+  logging, non-IPv4 socket domain logging, per-scan game-list patch cache, Switch 2 Edition add-on
+  matching; cerroverb: zero-product IMAD negated constant-buffer addend; Daniel Jesús Martín Flores:
+  duplicated XTS key handling, profile reset current user and numeric `-u` parsing; Dimitris Zervas:
+  real-time Null sink pacing; atk3001: audio controller boot volume),
+  [astraea-emu/nx2](https://github.com/astraea-emu/nx2) (astraea-emu: absent NPDM null check and
+  header tests), [inxomnyaa/Lichii](https://github.com/inxomnyaa/Lichii) (inxomnyaa: avoid folder
+  rescan on Show Game Name toggle) and [atmanli/Lichii](https://github.com/atmanli/Lichii) (Luke
+  Evanson: AM fallback language when control data is missing).
+- Shader, mesh and rasterizer fixes of the fork-scan batch 2:
+  [zortos293/Eglantine](https://github.com/zortos293/Eglantine) (pete842 with Pierre Kohler:
+  negated register IMAD addend in Orbitals compute shaders; zortos293: reject compute constant
+  buffers past slot 7, output stage buffer readback `ISBERD.ATTR.32.O`, ignore leftover vertex
+  input on native mesh pipeline keys, scale slope depth bias on rescaled targets),
+  [SokolskyNikita/Lichii](https://github.com/SokolskyNikita/Lichii) (Nikita Sokolsky: native mesh
+  prologue NaN guard for unwritten vertices) and
+  [kurebeyashi-noah/Lichii](https://github.com/kurebeyashi-noah/Lichii) (Kurebayashi: native local
+  stack mapping and per-width `SignedZeroInfNanPreserve` selection).
 
 ## License
 

@@ -36,6 +36,7 @@
 #include "video_core/memory_manager.h"
 #include "video_core/renderer_vulkan/fixed_pipeline_state.h"
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
+#include "video_core/renderer_vulkan/mesh_shader_limits.h"
 #include "video_core/renderer_vulkan/pipeline_helper.h"
 #include "video_core/renderer_vulkan/pipeline_statistics.h"
 #include "video_core/renderer_vulkan/vertex_repack.h"
@@ -45,6 +46,7 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_reuse.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
+#include "video_core/renderer_vulkan/vk_state_tracker.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
 #include "video_core/shader_cache.h"
 #include "video_core/shader_environment.h"
@@ -72,7 +74,7 @@ using VideoCommon::GenericEnvironment;
 using VideoCommon::GraphicsEnvironment;
 using VideoCommon::ShaderSnapshotFailure;
 
-constexpr u32 CACHE_VERSION = 0x4e4f0008; // IMAD.HI adds the complete 64-bit addend before selecting high.
+constexpr u32 CACHE_VERSION = 0x4e4f0009;
 constexpr size_t VULKAN_CACHE_FLUSH_PIPELINES = 128;
 constexpr size_t VULKAN_CACHE_FLUSH_MIN_SECONDS = 30;
 constexpr std::array<char, 8> VULKAN_CACHE_MAGIC_NUMBER{'y', 'u', 'z', 'u', 'v', 'k', 'c', 'h'};
@@ -327,6 +329,30 @@ void PruneUnreadGeometryOutputs(Shader::IR::Program& geometry, const Shader::IR:
     }
 }
 
+// Maxwell keeps screen-linear (noperspective) varyings linear in screen space where a primitive
+// is clipped; hosts clip them in clip space, wrong once a vertex lies behind the camera. Donkey
+// Kong Bananza's map draws boxes around the camera that pass screen positions this way: their
+// masks came out as a checkerboard and hatched the map (issue 53). Written times w and read
+// perspective-correct times FragCoord.w they are exact. Only for a vertex or tessellation
+// evaluation stage before the fragment stage: a geometry stage may emit a written output twice,
+// transform feedback would capture the scaled values, indexed or legacy reads skip the rescale.
+std::bitset<32> ScreenLinearGenerics(std::span<const Shader::IR::Program> programs,
+                                     const ShaderTranslationKey& key) {
+    std::bitset<32> generics;
+    const auto& fragment{programs[static_cast<size_t>(Maxwell::ShaderType::Pixel)]};
+    const bool has_geometry{key.unique_hashes[4] != 0 ||
+                            programs[4].stage == Shader::Stage::Geometry};
+    if (key.unique_hashes[5] == 0 || has_geometry || key.xfb_enabled ||
+        fragment.info.loads_indexed_attributes || fragment.info.loads.Legacy()) {
+        return generics;
+    }
+    for (size_t index = 0; index < generics.size(); ++index) {
+        generics[index] = fragment.info.interpolation[index] == Shader::Interpolation::NoPerspective &&
+                          fragment.info.loads.Generic(index);
+    }
+    return generics;
+}
+
 Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> programs,
                                     const ShaderTranslationKey& key,
                                     const Shader::IR::Program& program,
@@ -351,6 +377,14 @@ Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> program
     }
     const Shader::Stage stage{program.stage};
     const bool has_geometry{key.unique_hashes[4] != 0 && !programs[4].is_geometry_passthrough};
+    const bool feeds_fragment{stage == Shader::Stage::TessellationEval ||
+                              (stage == Shader::Stage::VertexB && key.unique_hashes[3] == 0)};
+    const bool after_vertex{stage == Shader::Stage::Fragment && previous_program &&
+                            (previous_program->stage == Shader::Stage::VertexB ||
+                             previous_program->stage == Shader::Stage::TessellationEval)};
+    if (feeds_fragment || after_vertex) {
+        info.screen_linear_generics = ScreenLinearGenerics(programs, key);
+    }
     const float point_size{std::bit_cast<float>(key.point_size)};
     switch (stage) {
     case Shader::Stage::VertexB:
@@ -742,7 +776,8 @@ std::unordered_map<u64, u8> LoadUsedPipelines(const std::filesystem::path& path,
         !file.read(reinterpret_cast<char*>(&count), sizeof(count))) {
         return used;
     }
-    used.reserve(count);
+    // The count comes from the file; the loop below stops at its end anyway.
+    used.reserve((std::min)(count, u32{65536}));
     for (u32 i = 0; i < count; ++i) {
         u64 hash{};
         u8 age{};
@@ -831,7 +866,24 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline() {
         current_pipeline = nullptr;
         return nullptr;
     }
+    const bool mesh_draw =
+        maxwell3d->GetNativeMacroEngine().native_turing && maxwell3d->regs.IsMeshEnabled();
+    if (vertex_input_lent && !mesh_draw) {
+        vertex_input_lent = false;
+        maxwell3d->dirty.flags[Dirty::VertexInput] = true;
+    }
     graphics_key.state.Refresh(*maxwell3d, dynamic_features);
+    if (mesh_draw) {
+        if (!mesh_vertex_inputs_seeded) {
+            mesh_vertex_inputs_seeded = true;
+            for (const auto& [key, pipeline] : graphics_cache) {
+                if (pipeline && pipeline->IsMeshPipeline()) {
+                    mesh_vertex_inputs.Add(key);
+                }
+            }
+        }
+        vertex_input_lent |= mesh_vertex_inputs.Lend(graphics_key);
+    }
 
     if (current_pipeline) {
         GraphicsPipeline* const next{current_pipeline->Next(graphics_key)};
@@ -851,7 +903,7 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(std::optional<u64>& diagn
         return nullptr;
     }
     if (shader->lowered_native)
-        diagnostic_key = shader->lowered_native->diagnostic_native_key;
+        diagnostic_key = shader->lowered_native->native_program_key;
     const auto& qmd{kepler_compute->launch_description};
     const ComputePipelineCacheKey key{
         .unique_hash = shader->unique_hash,
@@ -903,10 +955,13 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
     // names move over once.
     // Serialized environments contain lowered Maxwell code. The corrected Yoshi carry/gather
     // lowering must not reuse an older translation; leave V3's cache intact for comparisons.
+    // The Kirby fog workaround changes lowered code, so it keeps its own files.
+    const std::string_view cache_suffix =
+        Settings::values.kirby_fog_workaround ? "mythos-kirby-fog-v1" : "mythos-v4";
     const auto cache_path = [&](std::string_view stem) {
-        return base_dir / fmt::format("{}.mythos-v4.bin", stem);
+        return base_dir / fmt::format("{}.{}.bin", stem, cache_suffix);
     };
-    if (!Common::FS::Exists(cache_path("vulkan")) &&
+    if (!Settings::values.kirby_fog_workaround && !Common::FS::Exists(cache_path("vulkan")) &&
         IsOwnPipelineCache(base_dir / "vulkan.bin", CACHE_VERSION)) {
         for (const std::string_view stem : {"vulkan", "vulkan_pipelines", "vulkan_used"}) {
             std::error_code ec;
@@ -1457,81 +1512,96 @@ std::shared_ptr<ReusableShaders> PipelineCache::BuildGraphicsShaders(
             }
         }
     }
-    std::array<const Shader::Info*, Maxwell::MaxShaderStage> infos{};
-    auto modules{std::make_shared<GraphicsShaderModules>()};
-
-    const Shader::IR::Program* previous_stage{};
-    Shader::Backend::Bindings binding;
-    for (size_t index = uses_vertex_a && uses_vertex_b ? 1 : 0; index < Maxwell::MaxShaderProgram;
-         ++index) {
-        const bool is_emulated_stage = layer_source_program != nullptr &&
-                                       index == static_cast<u32>(Maxwell::ShaderType::Geometry);
-        if (key.unique_hashes[index] == 0 && !is_emulated_stage) {
-            continue;
+    const auto reject = [&](size_t index, MeshShaderLimitViolation violation) {
+        const u64 shader_key = key.unique_hashes[index];
+        const bool is_mesh = programs[index].stage == Shader::Stage::Mesh;
+        std::scoped_lock lock{mesh_limit_warning_mutex};
+        if (warned_mesh_limits[is_mesh].insert(shader_key).second) {
+            LOG_WARNING(Render_Vulkan,
+                        "Skipping graphics pipeline: {} shader {:#018x} declares {} for {}, "
+                        "device limit is {}",
+                        is_mesh ? "mesh" : "task", shader_key, violation.declared, violation.name,
+                        violation.limit);
         }
-        UNIMPLEMENTED_IF(index == 0);
+    };
+    const auto build = [&] {
+        std::array<const Shader::Info*, Maxwell::MaxShaderStage> infos{};
+        auto modules{std::make_shared<GraphicsShaderModules>()};
 
-        Shader::IR::Program& program{programs[index]};
-        const size_t stage_index{index - 1};
-        infos[stage_index] = &program.info;
-
-        const auto runtime_info{MakeRuntimeInfo(programs, key, program, previous_stage)};
-        ConvertLegacyToGeneric(program, runtime_info);
-        const bool relative_layer_geometry = key.layer_viewport_relative &&
-            index == static_cast<size_t>(Maxwell::ShaderType::Geometry);
-        if (index == static_cast<size_t>(Maxwell::ShaderType::Geometry)) {
-            PruneUnreadGeometryOutputs(program, programs[static_cast<size_t>(Maxwell::ShaderType::Pixel)],
-                                       key, device.IsNvGeometryShaderPassthroughSupported() &&
-                                                !relative_layer_geometry);
-        }
-        Shader::Profile stage_profile{profile};
-        stage_profile.has_broken_spirv_dynamic_subgroup_shuffle =
-            device.NeedsGraphicsSubgroupShuffleWorkaround(MaxwellToVK::ShaderStage(program.stage));
-        if (relative_layer_geometry) {
-            // Translated as on hosts without the NV extensions (StageHostInfo), emitted the same.
-            stage_profile.support_viewport_mask = false;
-            stage_profile.support_geometry_shader_passthrough = false;
-        }
-        const std::vector<u32> code{EmitSPIRV(stage_profile, runtime_info, program, binding)};
-        device.SaveShader(code);
-        (*modules)[stage_index] = BuildShader(device, code);
-
-        // Text log + .spv dump. Text log is gated by gpu_log_level != Off; .spv dump
-        // is independent and gated only by gpu_log_shader_dumps.
-        const bool should_log = GPU::Logging::IsActive();
-        const bool should_dump = Settings::values.gpu_log_shader_dumps.GetValue();
-        if (should_log || should_dump) {
-            static constexpr std::array stage_names{"vertex", "tess_control", "tess_eval", "geometry", "fragment"};
-            const std::string shader_name = fmt::format("shader_{:016x}_{}", key.unique_hashes[index], stage_names[stage_index]);
-            if (should_log) {
-                const std::string shader_info = fmt::format("SPIR-V size: {} bytes, hash: {:016x}",
-                    code.size() * sizeof(u32), key.unique_hashes[index]);
-                GPU::Logging::GPULogger::GetInstance().LogShaderCompilation(shader_name, shader_info);
+        const Shader::IR::Program* previous_stage{};
+        Shader::Backend::Bindings binding;
+        for (size_t index = uses_vertex_a && uses_vertex_b ? 1 : 0; index < Maxwell::MaxShaderProgram;
+             ++index) {
+            const bool is_emulated_stage = layer_source_program != nullptr &&
+                                           index == static_cast<u32>(Maxwell::ShaderType::Geometry);
+            if (key.unique_hashes[index] == 0 && !is_emulated_stage) {
+                continue;
             }
-            if (should_dump) {
-                GPU::Logging::DumpSpirvShader(key.unique_hashes[index],
-                                              std::span<const u32>(code.data(), code.size()));
+            UNIMPLEMENTED_IF(index == 0);
+
+            Shader::IR::Program& program{programs[index]};
+            const size_t stage_index{index - 1};
+            infos[stage_index] = &program.info;
+
+            const auto runtime_info{MakeRuntimeInfo(programs, key, program, previous_stage)};
+            ConvertLegacyToGeneric(program, runtime_info);
+            const bool relative_layer_geometry = key.layer_viewport_relative &&
+                index == static_cast<size_t>(Maxwell::ShaderType::Geometry);
+            if (index == static_cast<size_t>(Maxwell::ShaderType::Geometry)) {
+                PruneUnreadGeometryOutputs(program, programs[static_cast<size_t>(Maxwell::ShaderType::Pixel)],
+                                           key, device.IsNvGeometryShaderPassthroughSupported() &&
+                                                    !relative_layer_geometry);
+            }
+            Shader::Profile stage_profile{profile};
+            stage_profile.has_broken_spirv_dynamic_subgroup_shuffle =
+                device.NeedsGraphicsSubgroupShuffleWorkaround(MaxwellToVK::ShaderStage(program.stage));
+            if (relative_layer_geometry) {
+                // Translated as on hosts without the NV extensions (StageHostInfo), emitted the same.
+                stage_profile.support_viewport_mask = false;
+                stage_profile.support_geometry_shader_passthrough = false;
+            }
+            const std::vector<u32> code{EmitSPIRV(stage_profile, runtime_info, program, binding)};
+            device.SaveShader(code);
+            (*modules)[stage_index] = BuildShader(device, code);
+
+            // Text log + .spv dump. Text log is gated by gpu_log_level != Off; .spv dump
+            // is independent and gated only by gpu_log_shader_dumps.
+            const bool should_log = GPU::Logging::IsActive();
+            const bool should_dump = Settings::values.gpu_log_shader_dumps.GetValue();
+            if (should_log || should_dump) {
+                static constexpr std::array stage_names{"vertex", "tess_control", "tess_eval", "geometry", "fragment"};
+                const std::string shader_name = fmt::format("shader_{:016x}_{}", key.unique_hashes[index], stage_names[stage_index]);
+                if (should_log) {
+                    const std::string shader_info = fmt::format("SPIR-V size: {} bytes, hash: {:016x}",
+                        code.size() * sizeof(u32), key.unique_hashes[index]);
+                    GPU::Logging::GPULogger::GetInstance().LogShaderCompilation(shader_name, shader_info);
+                }
+                if (should_dump) {
+                    GPU::Logging::DumpSpirvShader(key.unique_hashes[index],
+                                                  std::span<const u32>(code.data(), code.size()));
+                }
+            }
+
+            if (device.HasDebuggingToolAttached()) {
+                const std::string name{fmt::format("Shader {:016x}", key.unique_hashes[index])};
+                (*modules)[stage_index].SetObjectNameEXT(name.c_str());
+            }
+            previous_stage = &program;
+        }
+
+        auto shaders{std::make_shared<ReusableShaders>()};
+        shaders->modules = std::move(modules);
+        for (size_t stage = 0; stage < infos.size(); ++stage) {
+            if (infos[stage]) {
+                shaders->infos[stage] = *infos[stage];
             }
         }
-
-        if (device.HasDebuggingToolAttached()) {
-            const std::string name{fmt::format("Shader {:016x}", key.unique_hashes[index])};
-            (*modules)[stage_index].SetObjectNameEXT(name.c_str());
+        for (RecordingEnvironment& recorder : recorders) {
+            shaders->reads.push_back(recorder.TakeReads());
         }
-        previous_stage = &program;
-    }
-
-    auto shaders{std::make_shared<ReusableShaders>()};
-    shaders->modules = std::move(modules);
-    for (size_t stage = 0; stage < infos.size(); ++stage) {
-        if (infos[stage]) {
-            shaders->infos[stage] = *infos[stage];
-        }
-    }
-    for (RecordingEnvironment& recorder : recorders) {
-        shaders->reads.push_back(recorder.TakeReads());
-    }
-    return shaders;
+        return shaders;
+    };
+    return BuildWithMeshShaderLimits(programs, device.GetMeshShaderProperties(), reject, build);
 }
 
 namespace {
@@ -1788,11 +1858,11 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
     namespace diag = VideoCommon::ComputeBindingDiagnostic;
     std::optional<diag::Record> trace;
     std::optional<diag::Scope> trace_scope;
-    if (shader->lowered_native && diag::Matches(shader->lowered_native->diagnostic_native_key) &&
+    if (shader->lowered_native && diag::Matches(shader->lowered_native->native_program_key) &&
         diag::compile_limit.Claim()) {
         trace.emplace();
         trace->phase = diag::Phase::Compile;
-        trace->native_key = *shader->lowered_native->diagnostic_native_key;
+        trace->native_key = *shader->lowered_native->native_program_key;
         trace->shader_hash = key.unique_hash;
         trace->serial = diag::sequence.fetch_add(1, std::memory_order_relaxed);
         trace->program = program_base + qmd.program_start;
@@ -1847,6 +1917,10 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
     }
 
     auto program{TranslateProgram(pools.inst, pools.block, env, cfg, host_info)};
+    if (program.info.constant_buffer_mask >> Tegra::Engines::KeplerCompute::NumConstBuffers) {
+        throw Shader::RuntimeError("Compute program reads constant buffer mask {:#x}",
+                                   program.info.constant_buffer_mask);
+    }
     const VkDriverIdKHR driver_id = device.GetDriverID();
     const bool needs_shared_mem_clamp =
         driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY ||

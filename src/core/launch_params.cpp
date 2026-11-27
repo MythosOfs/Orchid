@@ -1,8 +1,11 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include <regex>
+#include <algorithm>
 #include <cctype>
+#include <charconv>
+#include <regex>
+#include <string_view>
 
 #include "common/assert.h"
 #include "common/logging.h"
@@ -30,6 +33,7 @@ LaunchParams ParseLaunchParams(Core::System& system, int argc, char *argv[], wch
         {"config", required_argument, 0, 'c'},
         {"fullscreen", no_argument, 0, 'f'},
         {"help", no_argument, 0, 'h'},
+        {"home-menu", no_argument, 0, 'Q'},
         {"game", required_argument, 0, 'g'},
         {"multiplayer", required_argument, 0, 'm'},
         {"program", optional_argument, 0, 'p'},
@@ -45,10 +49,18 @@ LaunchParams ParseLaunchParams(Core::System& system, int argc, char *argv[], wch
         // clang-format on
     };
 
+    constexpr char short_options[] = "d::c:fhg:m:p:u:vi:nsx";
+    optind = 0;
+    getopt_long(1, argv, short_options, long_options, &option_index);
     while (optind < argc) {
+        if (std::string_view{argv[optind]} == "-qlaunch") {
+            p.launch_qlaunch = true;
+            ++optind;
+            continue;
+        }
         // -d takes an optional port (-d1234); -i takes the input profile. Both read optarg but
         // were declared without arguments, so optarg was null and they crashed.
-        if (int arg = getopt_long(argc, argv, "d::c:fhg:m:p:u:vi:nsx", long_options, &option_index); arg != -1) {
+        if (int arg = getopt_long(argc, argv, short_options, long_options, &option_index); arg != -1) {
             switch (char(arg)) {
             case 'd':
                 p.override_gdb_port = optarg != nullptr
@@ -61,6 +73,9 @@ LaunchParams ParseLaunchParams(Core::System& system, int argc, char *argv[], wch
             case 'f':
                 p.fullscreen = true;
                 LOG_INFO(Frontend, "Starting in fullscreen mode...");
+                break;
+            case 'Q':
+                p.launch_qlaunch = true;
                 break;
             case 'h':
                 p.print_help = true;
@@ -106,22 +121,34 @@ LaunchParams ParseLaunchParams(Core::System& system, int argc, char *argv[], wch
                 break;
             case 'u': {
                 // Launch game with a specific user
-                bool argument_ok = isdigit(optarg[0]) != 0;
-                p.selected_user = atoi(optarg);
-                if (!argument_ok) {
+                const std::string_view argument{optarg};
+                const bool argument_ok = !argument.empty() && std::ranges::all_of(argument, [](char c) {
+                    return isdigit(static_cast<unsigned char>(c)) != 0;
+                });
+                p.selected_user.reset();
+                int candidate = -1;
+                if (argument_ok) {
+                    const auto parsed = std::from_chars(argument.data(),
+                                                        argument.data() + argument.size(), candidate);
+                    if (parsed.ec != std::errc{}) {
+                        LOG_ERROR(Frontend, "Invalid user index '{}'", argument);
+                        break;
+                    }
+                } else {
                     // try to look it up by username, only finds the first username that matches.
                     auto const user_idx = system.GetProfileManager().GetUserIndex(optarg);
                     if (user_idx != std::nullopt) {
-                        p.selected_user = user_idx.value();
+                        candidate = static_cast<int>(user_idx.value());
                     } else {
                         LOG_ERROR(Frontend, "Invalid user argument '{}'", optarg);
                         break;
                     }
                 }
-                if (system.GetProfileManager().UserExistsIndex(*p.selected_user)) {
-                    Settings::values.current_user = s32(*p.selected_user);
+                if (candidate >= 0 &&
+                    system.GetProfileManager().UserExistsIndex(static_cast<std::size_t>(candidate))) {
+                    p.selected_user = candidate;
                 } else {
-                    LOG_ERROR(Frontend, "Selected user {} doesn't exist", *p.selected_user);
+                    LOG_ERROR(Frontend, "Selected user {} doesn't exist", candidate);
                 }
                 break;
             }
@@ -139,12 +166,9 @@ LaunchParams ParseLaunchParams(Core::System& system, int argc, char *argv[], wch
                 ++optind;
                 break;
             }
-        } else {
-            // only kept due to shortcuts made by Qt frontend which use "-qlaunch"
+        } else if (optind < argc) {
             if (strcmp(argv[optind], "-hlaunch") == 0) {
                 p.launch_hlaunch = true;
-            } else if (strcmp(argv[optind], "-qlaunch") == 0) {
-                p.launch_qlaunch = true;
             } else if (strcmp(argv[optind], "-setup") == 0) {
                 p.launch_setup = true;
             } else {
@@ -203,6 +227,7 @@ void ApplyLaunchParams(LaunchParams const& lp) noexcept {
             "-f, --fullscreen      Start in fullscreen mode\n"
             "-g, --game            File path of the game to load\n"
             "-h, --help            Display this help and exit\n"
+            "--home-menu           Start the firmware Home Menu (Qt)\n"
             "-m, --multiplayer=nick:password@address:port"
             " Nickname, password, address and port for multiplayer\n"
             "-p, --program         Pass following string as arguments to executable\n"

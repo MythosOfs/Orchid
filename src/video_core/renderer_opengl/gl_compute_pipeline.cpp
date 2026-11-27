@@ -5,9 +5,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <cstring>
+#include <atomic>
 #include <bit>
+#include <cstdlib>
+#include <limits>
+#include <mutex>
 #include <numeric>
+#include <unordered_map>
 #include "common/cityhash.h"
+#include "common/logging.h"
 #include "common/settings.h"
 #include "video_core/renderer_opengl/gl_compute_pipeline.h"
 #include "video_core/renderer_opengl/gl_shader_manager.h"
@@ -37,7 +43,8 @@ ComputePipeline::ComputePipeline(const Device& device, TextureCache& texture_cac
                                  const Shader::Info& info_, std::string code,
                                  std::vector<u32> code_v, bool force_context_flush)
     : texture_cache{texture_cache_}, buffer_cache{buffer_cache_},
-      program_manager{program_manager_}, info{info_} {
+      program_manager{program_manager_}, info{info_},
+      storage_buffer_alignment{device.GetShaderStorageBufferAlignment()} {
     switch (::Settings::values.renderer_backend.GetValue()) {
     case Settings::RendererBackend::OpenGL_GLSL:
         source_program = CreateProgram(code, GL_COMPUTE_SHADER);
@@ -82,6 +89,38 @@ ComputePipeline::ComputePipeline(const Device& device, TextureCache& texture_cac
 }
 
 void ComputePipeline::Configure() {
+    buffer_cache.runtime.SetEnableStorageBuffers(use_storage_buffers);
+    static const bool trace_mode = std::getenv("EDEN_NX2_TRACE_GL_SSBO") != nullptr;
+    if (trace_mode) {
+        static std::atomic<u64> configure_serial{};
+        struct TraceRuntimes {
+            std::mutex mutex;
+            std::unordered_map<const void*, u64> serials;
+            ~TraceRuntimes() {
+                for (const auto& [runtime, count] : serials) {
+                    LOG_INFO(Render_OpenGL, "compute SSBO end runtime={} configures={}", runtime,
+                             count);
+                }
+            }
+        };
+        static TraceRuntimes trace_runtimes;
+        const void* const runtime_id = static_cast<const void*>(&buffer_cache.runtime);
+        const u64 serial = configure_serial.fetch_add(1);
+        {
+            const std::scoped_lock lock{trace_runtimes.mutex};
+            auto [it, first] = trace_runtimes.serials.try_emplace(runtime_id, 0);
+            if (first) {
+                LOG_INFO(Render_OpenGL, "compute SSBO begin runtime={} block_size={:#x}",
+                         runtime_id, buffer_cache.runtime.DeviceMaxStorageBufferBlockSize());
+            }
+            ++it->second;
+        }
+        LOG_INFO(Render_OpenGL,
+                 "compute SSBO configure={} runtime={} requested={} actual={} range={:#x}", serial,
+                 runtime_id, use_storage_buffers, buffer_cache.runtime.UseStorageBuffers(),
+                 std::min<u64>(buffer_cache.runtime.GetMaxStorageBufferRange(),
+                               u64{std::numeric_limits<u32>::max()}));
+    }
     buffer_cache.SetComputeUniformBufferState(info.constant_buffer_mask, &uniform_buffer_sizes);
     buffer_cache.UnbindComputeStorageBuffers();
     size_t ssbo_index{};
@@ -116,7 +155,8 @@ void ComputePipeline::Configure() {
                                                        1) != 0
                                                   ? cbufs[cbuf].Address()
                                                   : GPUVAddr{};
-                                   }),
+                                   },
+                                   storage_buffer_alignment),
                                via_header_index);
         }
         ASSERT(((qmd.const_buffer_enable_mask >> desc.cbuf_index) & 1) != 0);
@@ -200,7 +240,6 @@ void ComputePipeline::Configure() {
 
     buffer_cache.UpdateComputeBuffers();
 
-    buffer_cache.runtime.SetEnableStorageBuffers(use_storage_buffers);
     buffer_cache.runtime.SetImagePointers(textures.data(), images.data());
     buffer_cache.BindHostComputeBuffers();
     if (buffer_cache.any_buffer_uploaded) {

@@ -21,6 +21,10 @@
 #include "video_core/texture_cache/types.h"
 #include "video_core/textures/texture.h"
 
+namespace Settings {
+struct ResolutionScalingInfo;
+}
+
 namespace VideoCommon {
 
 using Tegra::Texture::TICEntry;
@@ -41,6 +45,9 @@ struct OverlapResult {
 
 /// True if no 16-byte ASTC block in `data` decodes to alpha below 1.
 [[nodiscard]] bool AstcDataLooksOpaque(std::span<const u8> data) noexcept;
+
+[[nodiscard]] bool AstcDataLooksOpaque(Tegra::MemoryManager& memory, GPUVAddr address, size_t size,
+                                      Common::ScratchBuffer<u8>& scratch);
 
 [[nodiscard]] u32 CalculateLayerStride(const ImageInfo& info) noexcept;
 
@@ -71,9 +78,15 @@ struct OverlapResult {
 
 [[nodiscard]] bool IsValidEntry(const Tegra::MemoryManager& gpu_memory, const TICEntry& config);
 
+/// Unswizzles the guest bytes `input` of a block-linear image into `output`. A pitch-linear image
+/// is read from guest memory straight into `output` instead: `input` is not used and can be empty.
 [[nodiscard]] boost::container::small_vector<BufferImageCopy, 16> UnswizzleImage(
     Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr, const ImageInfo& info,
     std::span<const u8> input, std::span<u8> output);
+
+[[nodiscard]] boost::container::small_vector<BufferImageCopy, 16> UnswizzleImage(
+    const std::function<void(GPUVAddr, std::span<u8>)>& read, GPUVAddr gpu_addr,
+    const ImageInfo& info, std::span<const u8> input, std::span<u8> output, bool native_tiling);
 
 /// Switch 2 block-linear surfaces swap GOB offset bits 5 and 6, unless their texture header asks
 /// for the Maxwell GOB layout (ImageInfo::maxwell_gobs).
@@ -137,6 +150,22 @@ void SwizzleImage(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr, const Ima
                                                const ImageInfo& overlap_info, u32 new_level,
                                                u32 overlap_level, bool strict_size) noexcept;
 
+[[nodiscard]] bool IsPaddedWidth(const ImageInfo& info, u32 width) noexcept;
+
+[[nodiscard]] u32 PaddedTargetWidth(const ImageInfo& info, u32 clip_right) noexcept;
+
+[[nodiscard]] u32 PaddedBlitWidth(const ImageInfo& info, s32 x0, s32 x1) noexcept;
+
+struct RenderTargetClip {
+    bool Update(u32 clip_right) noexcept {
+        const bool moved = clip_right != right;
+        right = clip_right;
+        return moved;
+    }
+
+    u32 right = 0;
+};
+
 [[nodiscard]] bool IsPitchLinearSameSize(const ImageInfo& lhs, const ImageInfo& rhs,
                                          bool strict_size) noexcept;
 
@@ -168,5 +197,17 @@ void DeduceBlitImages(ImageInfo& dst_info, ImageInfo& src_info, const ImageBase*
                       const ImageBase* src);
 
 [[nodiscard]] u32 MapSizeBytes(const ImageBase& image);
+
+/// Largest scaled image the device takes, in texels.
+struct ScaledExtentLimit {
+    u32 width;
+    u32 height;
+};
+
+/// Whether an image scaled by the resolution setting stays within 16384 per side of info.size
+/// (the sample grid for MSAA) and within the device's max_extent texels.
+[[nodiscard]] bool ScaledImageFits(const ImageInfo& info,
+                                   const Settings::ResolutionScalingInfo& resolution,
+                                   ScaledExtentLimit max_extent) noexcept;
 
 } // namespace VideoCommon

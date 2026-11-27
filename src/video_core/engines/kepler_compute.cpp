@@ -555,22 +555,38 @@ bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& 
     }
     if (!launch_description.block_dim_x || !launch_description.block_dim_y || !launch_description.block_dim_z)
         return false;
+    dlss_dispatch_chain.NoteDispatch();
+    if (DlssTraceEnabled()) {
+        DlssTrace().BeginDispatch();
+    }
+    const auto finish = [this](bool result) {
+        if (dlss_trace) {
+            dlss_trace->EndDispatch(result);
+        }
+        return result;
+    };
     try {
         rasterizer->DispatchCompute();
     } catch (const Shader::Exception& error) {
+        const std::string_view what{error.what()};
         static std::unordered_set<std::string> logged;
         if (logged.insert(error.what()).second) {
-            LOG_ERROR(HW_GPU, "Native compute shader rejected: {}", error.what());
+            if (what.find("cooperative path unavailable") != std::string_view::npos) {
+                LOG_INFO(HW_GPU, "Tensor-core program replaced by an upscale, the normal path without "
+                                 "EDEN_NX2_TENSOR: {}", what);
+            } else {
+                LOG_ERROR(HW_GPU, "Native compute shader rejected: {}", what);
+            }
         }
-        if (std::string_view{error.what()}.find("matrix multiply") != std::string_view::npos) {
+        if (what.find("matrix multiply") != std::string_view::npos) {
             DescribeNativeResources(qmd);
             // The console runs this on tensor cores; stand in with a plain upscale of its input.
-            return UpscaleInsteadOfNativeProgram();
+            return finish(UpscaleInsteadOfNativeProgram());
         }
         RememberDlssMotionVectors();
-        return false;
+        return finish(false);
     }
-    return true;
+    return finish(true);
 }
 
 // Logs the images a rejected program's handles (constant bank 0, bytes 0x80-0x11c) point to, so a
@@ -776,7 +792,7 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram() {
             }
         }
         known->second = threshold && exponent;
-        LOG_INFO(HW_GPU, "Upscale fallback for program {:#x}: {}", program,
+        LOG_INFO(HW_GPU, "Upscale for tensor-core program {:#x}: {}", program,
                  known->second ? "decodes sRGB like the program" : "plain copy");
     }
     Fermi2D::Config config{

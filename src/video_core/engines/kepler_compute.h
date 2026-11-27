@@ -16,6 +16,8 @@
 #include "common/bit_field.h"
 #include "common/common_funcs.h"
 #include "common/common_types.h"
+#include "video_core/engines/dlss_dispatch_chain.h"
+#include "video_core/engines/dlss_dispatch_trace.h"
 #include "video_core/engines/engine_interface.h"
 #include "video_core/engines/engine_upload.h"
 #include "video_core/macro.h"
@@ -242,6 +244,37 @@ public:
     }
 
     bool IsNativeMode() const { return native_mode; }
+    bool IsDlssDispatch() const { return native_mode && dlss_dispatch_chain.active; }
+    void NoteComputeProgram(u64 native_key, bool cache_hit = false) {
+        dlss_dispatch_chain.NoteProgram(native_key);
+        if (dlss_trace) {
+            dlss_trace->NoteProgram(native_key, cache_hit);
+        }
+    }
+    bool DlssTraceEnabled() const {
+        return dlss_trace ? dlss_trace->Enabled() : DlssDispatchTrace::DefaultOptIn();
+    }
+    bool DlssTraceCapturing() const {
+        return dlss_trace && dlss_trace->Capturing();
+    }
+    DlssDispatchTrace& DlssTrace() {
+        if (!dlss_trace) {
+            dlss_trace.emplace();
+        }
+        return *dlss_trace;
+    }
+    void NoteDlssTraceSsbo(DlssDispatchTrace::SsboRecord record) {
+        if (dlss_trace) {
+            dlss_trace->NoteSsbo(record);
+        }
+    }
+    void NoteDlssTraceSsboHost(u32 ssbo_index, bool bound, u8 host_path, u32 host_offset,
+                               u64 host_span, u32 host_segments, u32 source_offset) {
+        if (dlss_trace) {
+            dlss_trace->NoteSsboHost(ssbo_index, bound, host_path, host_offset, host_span,
+                                     host_segments, source_offset);
+        }
+    }
 
     /// GPU thread split with macros on its front half (gpu_split.h, EDEN_NX2_SPLIT=2), called by
     /// the front instead of CallMethod for native compute engines: runs their macros and macro
@@ -276,6 +309,8 @@ private:
     std::optional<Texture::TICEntry> dlss_depth;
     GPUVAddr dlss_motion_color{};
     std::array<f32, 2> dlss_jitter{};
+    DlssDispatchChain dlss_dispatch_chain;
+    std::optional<DlssDispatchTrace> dlss_trace;
     bool ProcessNativeMethod(Core::System& system, u32 method, u32 argument, bool is_last_call);
     NativeQmdScheduler native_qmd;
     std::array<u32, 0xc00>* native_data_ram{};

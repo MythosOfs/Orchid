@@ -4,9 +4,11 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string_view>
+#include <utility>
 
 #include "common/logging.h"
 #include "common/settings.h"
@@ -38,7 +40,6 @@ std::optional<NvdecCommon::VideoCodec> CodecFromMime(std::string_view mime) {
     if (mime.find("vp8") != std::string_view::npos) {
         return NvdecCommon::VideoCodec::VP8;
     }
-    // "video/av01" or "video/av1". FFmpeg decodes AV1 with libdav1d.
     if (mime.find("av01") != std::string_view::npos || mime.find("av1") != std::string_view::npos) {
         return NvdecCommon::VideoCodec::AV1;
     }
@@ -48,7 +49,7 @@ std::optional<NvdecCommon::VideoCodec> CodecFromMime(std::string_view mime) {
     return std::nullopt;
 }
 
-} // namespace
+}
 
 std::optional<Nx2VideoConfiguration> ParseNx2VideoConfiguration(std::span<const u8> configuration) {
     if (configuration.empty()) {
@@ -101,7 +102,6 @@ std::optional<Nx2VideoConfiguration> ParseNx2VideoConfiguration(std::span<const 
 
 bool IsH264Stream(std::span<const u8> data) {
     if (data.size() >= 4) {
-        // Annex-B 3-byte start code: 00 00 01 <nal_header>
         if (data[0] == 0 && data[1] == 0 && data[2] == 1) {
             const u8 nal_type = data[3] & 0x1F;
             if ((data[3] & 0x80) == 0 && nal_type >= 1 && nal_type <= 23) {
@@ -110,14 +110,12 @@ bool IsH264Stream(std::span<const u8> data) {
         }
     }
     if (data.size() >= 5) {
-        // Annex-B 4-byte start code: 00 00 00 01 <nal_header>
         if (data[0] == 0 && data[1] == 0 && data[2] == 0 && data[3] == 1) {
             const u8 nal_type = data[4] & 0x1F;
             if ((data[4] & 0x80) == 0 && nal_type >= 1 && nal_type <= 23) {
                 return true;
             }
         }
-        // avcC / MP4 length-prefixed NAL unit: [u32 be length] <nal_header>
         const u32 nalu_len = (static_cast<u32>(data[0]) << 24) |
                              (static_cast<u32>(data[1]) << 16) |
                              (static_cast<u32>(data[2]) << 8) |
@@ -130,7 +128,6 @@ bool IsH264Stream(std::span<const u8> data) {
         }
     }
     if (data.size() >= 7) {
-        // avcC configuration record: version=1, profile, compat, level, lengthSizeMinusOne | 0xFC, numSPS | 0xE0
         if (data[0] == 1 && (data[4] & 0xFC) == 0xFC && (data[5] & 0xE0) == 0xE0 && (data[5] & 0x1F) > 0) {
             return true;
         }
@@ -143,19 +140,112 @@ struct Nx2VideoDecoder::Impl {
     NvdecCommon::VideoCodec codec{};
     std::optional<FFmpeg::Decoder> decoder;
     std::optional<FFmpeg::HardwareContext> hardware;
-    std::optional<FFmpeg::DecoderContext> context;
+    std::unique_ptr<FFmpeg::DecoderContext> context;
     SwsContext* scaler{};
     bool open{};
+    bool on_gpu{};
+    bool received{};
+    Nx2GpuDecodeFault gpu_fault{};
     H264PacketConverter h264_packets;
-    /// Timestamps of submitted frames not yet output. Frames copied back from a host GPU decoder
-    /// lose theirs and take the earliest one instead.
     std::multiset<u64> pending_pts;
-    std::vector<u8> packet; ///< FFmpeg reads up to AV_INPUT_BUFFER_PADDING_SIZE past the data
+    std::vector<std::pair<std::vector<u8>, u64>> gpu_packets;
+    bool gpu_packets_lost{};
+    std::vector<u8> packet;
 
     ~Impl() {
         sws_freeContext(scaler);
         context.reset();
         hardware.reset();
+    }
+
+    bool OpenGpu() {
+        context = std::make_unique<FFmpeg::DecoderContext>(*decoder);
+        hardware.emplace();
+        on_gpu = gpu_fault != Nx2GpuDecodeFault::None ||
+                 hardware->InitializeForDecoder(*context, *decoder);
+        return !(on_gpu && gpu_fault == Nx2GpuDecodeFault::Open) &&
+               context->OpenContext(*decoder, ParseNx2VideoConfiguration(configuration)->extradata);
+    }
+
+    std::unique_ptr<FFmpeg::DecoderContext> OpenCpu() const {
+        auto cpu = std::make_unique<FFmpeg::DecoderContext>(*decoder);
+        if (gpu_fault == Nx2GpuDecodeFault::NoCpu ||
+            !cpu->OpenContext(*decoder, ParseNx2VideoConfiguration(configuration)->extradata)) {
+            return {};
+        }
+        return cpu;
+    }
+
+    void UseCpu(std::unique_ptr<FFmpeg::DecoderContext> cpu) {
+        context = std::move(cpu);
+        hardware.reset();
+        on_gpu = false;
+    }
+
+    static bool Rejected(int ret) {
+        return ret < 0 && ret != AVERROR_EOF && ret != AVERROR(EAGAIN);
+    }
+
+    int Send(FFmpeg::DecoderContext& target, const FFmpeg::Packet& av_packet, bool gpu) const {
+        const int ret = gpu && gpu_fault == Nx2GpuDecodeFault::Busy   ? AVERROR(EAGAIN)
+                        : gpu && gpu_fault == Nx2GpuDecodeFault::Hold ? 0
+                        : gpu && (gpu_fault == Nx2GpuDecodeFault::Packet ||
+                                  gpu_fault == Nx2GpuDecodeFault::NoCpu ||
+                                  gpu_fault == Nx2GpuDecodeFault::Replay ||
+                                  gpu_fault == Nx2GpuDecodeFault::ReplayReceive ||
+                                  gpu_fault == Nx2GpuDecodeFault::SwitchReceive)
+                            ? AVERROR_INVALIDDATA
+                            : avcodec_send_packet(target.GetCodecContext(), av_packet.GetPacket());
+        if (Rejected(ret)) {
+            LOG_ERROR(HW_GPU, "nx2 video: avcodec_send_packet error {}", ret);
+        }
+        return ret;
+    }
+
+    bool Replay(const FFmpeg::Packet& av_packet, u64 pts, std::vector<Nx2Picture>& pictures) {
+        for (const auto& [data, data_pts] : gpu_packets) {
+            FFmpeg::Packet replay{
+                std::span<const u8>{data.data(), data.size() - AV_INPUT_BUFFER_PADDING_SIZE}};
+            replay.GetPacket()->pts = static_cast<s64>(data_pts);
+            pending_pts.insert(data_pts);
+            const bool last = &data == &gpu_packets.back().first;
+            if ((gpu_fault == Nx2GpuDecodeFault::Replay && last) ||
+                Rejected(Send(*context, replay, false))) {
+                return false;
+            }
+            Receive(pictures);
+            if (context->ReceiveFailed() ||
+                (gpu_fault == Nx2GpuDecodeFault::ReplayReceive && last)) {
+                return false;
+            }
+        }
+        pending_pts.insert(pts);
+        if (Rejected(Send(*context, av_packet, false))) {
+            return false;
+        }
+        Receive(pictures);
+        return !context->ReceiveFailed() && gpu_fault != Nx2GpuDecodeFault::SwitchReceive;
+    }
+
+    void FallBackToCpu(const FFmpeg::Packet& av_packet, u64 pts,
+                       std::vector<Nx2Picture>& pictures) {
+        auto cpu = gpu_packets_lost ? nullptr : OpenCpu();
+        if (!cpu) {
+            return;
+        }
+        auto gpu = std::exchange(context, std::move(cpu));
+        auto gpu_pts = std::exchange(pending_pts, {});
+        const size_t count = pictures.size();
+        if (Replay(av_packet, pts, pictures)) {
+            LOG_WARNING(HW_GPU, "nx2 video: host GPU decoder rejected the stream, decoding on the CPU");
+            gpu.reset();
+            UseCpu(std::move(context));
+            return;
+        }
+        context = std::move(gpu);
+        pending_pts = std::move(gpu_pts);
+        pictures.resize(count);
+        received = false;
     }
 
     void Receive(std::vector<Nx2Picture>& pictures) {
@@ -175,12 +265,14 @@ struct Nx2VideoDecoder::Impl {
             }
             pictures.push_back({static_cast<u32>(f->width), static_cast<u32>(f->height), pts,
                                 std::move(frame)});
+            received = true;
         }
     }
 };
 
-Nx2VideoDecoder::Nx2VideoDecoder(std::span<const u8> configuration)
+Nx2VideoDecoder::Nx2VideoDecoder(std::span<const u8> configuration, Nx2GpuDecodeFault fault)
     : impl{std::make_unique<Impl>()} {
+    impl->gpu_fault = fault;
     impl->configuration.assign(configuration.begin(), configuration.end());
     const auto parsed = ParseNx2VideoConfiguration(impl->configuration);
     if (!parsed) {
@@ -194,18 +286,26 @@ Nx2VideoDecoder::Nx2VideoDecoder(std::span<const u8> configuration)
                   static_cast<u64>(parsed->codec));
         return;
     }
-    impl->context.emplace(*impl->decoder);
     if (Settings::values.nvdec_emulation.GetValue() == Settings::NvdecEmulation::Gpu) {
-        impl->hardware.emplace();
-        impl->hardware->InitializeForDecoder(*impl->context, *impl->decoder);
+        impl->open = impl->OpenGpu();
     }
-    impl->open = impl->context->OpenContext(*impl->decoder, parsed->extradata);
+    if (!impl->open) {
+        if (impl->on_gpu) {
+            LOG_WARNING(HW_GPU, "nx2 video: host GPU decoder failed to open, decoding on the CPU");
+        }
+        impl->UseCpu(impl->OpenCpu());
+        impl->open = impl->context != nullptr;
+    }
     LOG_INFO(HW_GPU, "nx2 video: decoder for codec {} ({} configuration bytes) {}",
              static_cast<u64>(parsed->codec), parsed->extradata.size(),
              impl->open ? "open" : "failed to open");
 }
 
 Nx2VideoDecoder::~Nx2VideoDecoder() = default;
+
+void Nx2VideoDecoder::SetGpuDecodeFault(Nx2GpuDecodeFault fault) {
+    impl->gpu_fault = fault;
+}
 
 bool Nx2VideoDecoder::IsOpen() const {
     return impl->open;
@@ -222,20 +322,32 @@ void Nx2VideoDecoder::Decode(std::span<const u8> data, u64 pts, std::vector<Nx2P
     impl->packet.assign(data.size() + AV_INPUT_BUFFER_PADDING_SIZE, 0);
     std::memcpy(impl->packet.data(), data.data(), data.size());
 
-    // Convert MP4/avcC length-prefixed NALUs to Annex-B start codes for FFmpeg if needed.
     if (impl->codec == NvdecCommon::VideoCodec::H264) {
         impl->h264_packets.Convert(std::span<u8>{impl->packet.data(), data.size()});
     }
 
     FFmpeg::Packet packet{std::span<const u8>{impl->packet.data(), data.size()}};
     packet.GetPacket()->pts = static_cast<s64>(pts);
-    // Hidden VP9 frames never come out: keep the set from growing over a long movie.
     if (impl->pending_pts.size() >= 64) {
         impl->pending_pts.erase(impl->pending_pts.begin());
     }
     impl->pending_pts.insert(pts);
-    impl->context->SendPacket(packet);
+    const bool waiting = impl->on_gpu && !impl->received;
+    const int ret = impl->Send(*impl->context, packet, impl->on_gpu);
+    if (Impl::Rejected(ret)) {
+        if (waiting) {
+            impl->FallBackToCpu(packet, pts, pictures);
+        }
+    } else if (ret == 0 && waiting && impl->gpu_packets.size() == 64) {
+        impl->gpu_packets.clear();
+        impl->gpu_packets_lost = true;
+    } else if (ret == 0 && waiting && !impl->gpu_packets_lost) {
+        impl->gpu_packets.emplace_back(impl->packet, pts);
+    }
     impl->Receive(pictures);
+    if (impl->received || !impl->on_gpu) {
+        impl->gpu_packets.clear();
+    }
 }
 
 void Nx2VideoDecoder::Drain(std::vector<Nx2Picture>& pictures) {
@@ -252,6 +364,9 @@ void Nx2VideoDecoder::Reset() {
         avcodec_flush_buffers(impl->context->GetCodecContext());
     }
     impl->pending_pts.clear();
+    impl->gpu_packets.clear();
+    impl->gpu_packets_lost = false;
+    impl->received = false;
     impl->h264_packets.Reset();
 }
 
@@ -261,7 +376,6 @@ void Nx2VideoDecoder::Render(const Nx2Picture& picture, Nx2PictureFormat format,
     const u64 needed = format == Nx2PictureFormat::Nv12
                            ? chroma_offset + pitch * ((u64{height} + 1) / 2)
                            : pitch * height;
-    // NV12 chroma rows hold interleaved U/V pairs, so odd widths write one extra byte.
     const u64 min_pitch = format == Nx2PictureFormat::Nv12 ? u64{(width + 1) / 2} * 2 : 0;
     if (width == 0 || height == 0 || pitch < min_pitch || out.size() < needed) {
         return;
@@ -269,9 +383,6 @@ void Nx2VideoDecoder::Render(const Nx2Picture& picture, Nx2PictureFormat format,
     const AVPixelFormat target = format == Nx2PictureFormat::Nv12    ? AV_PIX_FMT_NV12
                                  : format == Nx2PictureFormat::Rgba8 ? AV_PIX_FMT_RGBA
                                                                      : AV_PIX_FMT_BGRA;
-    // Frames copied back from a host GPU decoder are already NV12. Copy them as they are:
-    // FFmpeg 6.1's swscale leaves the chroma plane of an NV12 to NV12 copy at zero, which shows
-    // the movies green.
     if (target == AV_PIX_FMT_NV12 && f->format == AV_PIX_FMT_NV12 &&
         static_cast<u32>(f->width) == width && static_cast<u32>(f->height) == height) {
         for (u32 y = 0; y < height; ++y) {
@@ -283,8 +394,6 @@ void Nx2VideoDecoder::Render(const Nx2Picture& picture, Nx2PictureFormat format,
         }
         return;
     }
-    // Software-decoded frames are planar: interleave U and V ourselves instead of using swscale.
-    // Full-range frames stay on the swscale path so they are converted to limited range.
     if (target == AV_PIX_FMT_NV12 && f->format == AV_PIX_FMT_YUV420P &&
         f->color_range != AVCOL_RANGE_JPEG && static_cast<u32>(f->width) == width &&
         static_cast<u32>(f->height) == height) {
@@ -313,13 +422,10 @@ void Nx2VideoDecoder::Render(const Nx2Picture& picture, Nx2PictureFormat format,
                   av_get_pix_fmt_name(target));
         return;
     }
-    // The YUVJ formats are full range even when the frame leaves its range unset.
     const bool full_range_source =
         f->color_range == AVCOL_RANGE_JPEG || f->format == AV_PIX_FMT_YUVJ420P ||
         f->format == AV_PIX_FMT_YUVJ422P || f->format == AV_PIX_FMT_YUVJ444P ||
         f->format == AV_PIX_FMT_YUVJ440P || f->format == AV_PIX_FMT_YUVJ411P;
-    // The stream's matrix and range; untagged HD video is BT.709. NV12 output is limited range.
-    // Set for every frame: the cached scaler keeps the previous frame's details otherwise.
     int space = SWS_CS_ITU601;
     if (f->colorspace == AVCOL_SPC_BT709 ||
         (f->colorspace == AVCOL_SPC_UNSPECIFIED && f->height >= 720)) {
@@ -339,4 +445,4 @@ void Nx2VideoDecoder::Render(const Nx2Picture& picture, Nx2PictureFormat format,
     sws_scale(impl->scaler, f->data, f->linesize, 0, f->height, planes.data(), strides.data());
 }
 
-} // namespace Tegra::Host1x
+}

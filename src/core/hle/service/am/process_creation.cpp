@@ -15,6 +15,7 @@
 #include "core/hle/service/glue/glue_manager.h"
 #include "core/hle/service/os/process.h"
 #include "core/loader/loader.h"
+#include "core/loader/nx.h"
 
 namespace Service::AM {
 
@@ -40,11 +41,18 @@ namespace {
     }
 }
 
-[[nodiscard]] inline std::unique_ptr<Process> CreateProcessImpl(std::unique_ptr<Loader::AppLoader>& out_loader, Loader::ResultStatus& out_load_result, Core::System& system, FileSys::VirtualFile file, u64 program_id, u64 program_index, std::optional<std::size_t> switched_index) {
+[[nodiscard]] inline std::unique_ptr<Process> CreateProcessImpl(
+    std::unique_ptr<Loader::AppLoader>& out_loader, Loader::ResultStatus& out_load_result,
+    Core::System& system, FileSys::VirtualFile file, u64 program_id, u64 program_index,
+    std::optional<std::size_t> switched_index, bool use_discovered_content = false) {
     // Get the appropriate loader to parse this NCA.
     out_loader = Loader::GetLoader(system, file, program_id, program_index, switched_index);
     // Ensure we have a loader which can parse the NCA.
+    out_load_result = Loader::ResultStatus::ErrorNotInitialized;
     if (out_loader) {
+        if (use_discovered_content && out_loader->GetFileType() == Loader::FileType::NX) {
+            static_cast<Loader::AppLoader_NX&>(*out_loader).UseDiscoveredContent();
+        }
         // Try to load the process.
         auto process = std::make_unique<Process>(system);
         if (process->Initialize(*out_loader, out_load_result)) {
@@ -85,10 +93,17 @@ std::unique_ptr<Process> CreateProcess(Core::System& system, u64 program_id, u8 
     return CreateProcessImpl(loader, status, system, nca_raw, program_id, 0, std::nullopt);
 }
 
-std::unique_ptr<Process> CreateApplicationProcess(std::vector<u8>& out_control, std::unique_ptr<Loader::AppLoader>& out_loader, Loader::ResultStatus& out_load_result, Core::System& system, FileSys::VirtualFile file, u64 program_id, u64 program_index, std::optional<std::size_t> switched_index) {
-    if (auto process = CreateProcessImpl(out_loader, out_load_result, system, file, program_id, program_index, switched_index); process) {
+std::unique_ptr<Process> CreateApplicationProcess(
+    std::vector<u8>& out_control, std::unique_ptr<Loader::AppLoader>& out_loader,
+    Loader::ResultStatus& out_load_result, Core::System& system, FileSys::VirtualFile file,
+    u64 program_id, u64 program_index, std::optional<FileSys::ContentProviderUnionSlot> base_slot,
+    bool use_discovered_content, std::optional<std::size_t> switched_index) {
+    if (auto process = CreateProcessImpl(out_loader, out_load_result, system, file, program_id,
+                                         program_index, switched_index, use_discovered_content);
+        process) {
         FileSys::NACP nacp;
-        if (out_loader->ReadControlData(nacp) == Loader::ResultStatus::Success) {
+        const bool has_control = out_loader->ReadControlData(nacp) == Loader::ResultStatus::Success;
+        if (has_control) {
             out_control = nacp.GetRawBytes();
         } else {
             out_control.resize(sizeof(FileSys::RawNACP));
@@ -104,10 +119,19 @@ std::unique_ptr<Process> CreateApplicationProcess(std::vector<u8>& out_control, 
 
         // TODO(DarkLordZach): When FSController/Game Card Support is added, if
         // current_process_game_card use correct StorageId
-        launch.base_game_storage_id = GetStorageIdForFrontendSlot(storage.GetSlotForEntry(launch.title_id, FileSys::ContentRecordType::Program));
+        launch.base_game_storage_id = GetStorageIdForFrontendSlot(
+            base_slot ? base_slot
+                      : storage.GetSlotForEntry(launch.title_id, FileSys::ContentRecordType::Program));
         launch.update_storage_id = GetStorageIdForFrontendSlot(storage.GetSlotForEntry(FileSys::GetUpdateTitleID(launch.title_id), FileSys::ContentRecordType::Program));
 
-        system.GetARPManager().Register(launch.title_id, launch, out_control);
+        const auto registration = system.GetARPManager().Register(
+            launch.title_id, launch, out_control, process->GetProcessId(), has_control);
+        if (registration.IsError()) {
+            LOG_ERROR(Service_AM, "ARP registration failed for {:016X}: {:#x}", launch.title_id,
+                      registration.GetInnerValue());
+            out_load_result = Loader::ResultStatus::ErrorNotInitialized;
+            return nullptr;
+        }
         return process;
     }
     return nullptr;

@@ -13,6 +13,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  comments:
+    name: Comment ratchet
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/comments_test.py && python3 tools/comments.py check
+
   tests:
     name: Unit tests (windows-x86_64)
     runs-on: windows-2022
@@ -87,6 +94,24 @@ jobs:
         shell: bash
         run: build/tests/bin/tests.exe --reporter console --durations yes
 
+      - name: Run tests in their own process
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: build/tests/bin/tests.exe "[service]" --reporter console --durations yes
+
+      - name: Run the key manager tests, each in its own process
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          for tag in eticket keyblob nax keys_file; do
+            build/tests/bin/tests.exe "[$tag]" --reporter console --durations yes || exit 1
+          done
+
       - name: Run dynarmic tests
         shell: bash
         run: build/tests/bin/dynarmic_tests.exe --durations yes
+
+      - name: Run the GPU split ring test in its own process
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: build/tests/bin/tests.exe "[gpu_split]" --reporter console --durations yes

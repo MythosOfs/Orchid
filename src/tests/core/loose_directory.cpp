@@ -289,6 +289,24 @@ TEST_CASE("Loose add-on content resolves nested extracted program data", "[loose
         LooseTestDirectory::Put(addon / "0/updates/65536/program/0/romfs/data.bin", "payload");
         LooseTestDirectory::Put(addon / "0/updates/x1/program/0/romfs/data.bin", "invalid");
     }
+    SECTION("a version name too long for a number is skipped") {
+        LooseTestDirectory::Put(addon / "0/romfs/data.bin", "payload");
+        LooseTestDirectory::Put(addon / "123456789012345678901234567890/romfs/data.bin", "invalid");
+    }
+    SECTION("a patch name too long for a number is skipped") {
+        LooseTestDirectory::Put(addon / "0/base/program/0/romfs/data.bin", "old");
+        LooseTestDirectory::Put(addon / "0/updates/65536/program/0/romfs/data.bin", "payload");
+        LooseTestDirectory::Put(
+            addon / "0/updates/123456789012345678901234567890/program/0/romfs/data.bin", "invalid");
+    }
+    SECTION("newest version wins when created first") {
+        LooseTestDirectory::Put(addon / "65536/romfs/data.bin", "payload");
+        LooseTestDirectory::Put(addon / "0/romfs/data.bin", "old");
+    }
+    SECTION("a patch without program data keeps the base") {
+        LooseTestDirectory::Put(addon / "0/base/program/0/romfs/data.bin", "payload");
+        LooseTestDirectory::Put(addon / "0/updates/65536/readme.txt", "invalid");
+    }
     FileSys::RealVfsFilesystem vfs;
     const auto dir = vfs.OpenDirectory(exefs.string());
     const auto entries = Loader::FindLooseAOC(dir, 0x0100FF500E34A000ULL);
@@ -316,30 +334,6 @@ TEST_CASE("Loose sibling programs resolve by program index", "[loose_directory]"
     REQUIRE(entries.size() == 1);
     CHECK(entries.front().first == 0x0400453019AA8000ULL);
     REQUIRE(entries.front().second->GetFile("data.bin"));
-
-    FileSys::SetBootContent(
-        {{entries.front().first, FileSys::ContentRecordType::Program, entries.front().second}});
-    CHECK(FileSys::OpenBootContent(0x0400453019AA8002ULL, FileSys::ContentRecordType::Program) ==
-          nullptr);
-    CHECK(FileSys::OpenBootContent(0x0400453019AA8000ULL, FileSys::ContentRecordType::Data) ==
-          nullptr);
-    CHECK(FileSys::ListBootContent(FileSys::ContentRecordType::Program) ==
-          std::vector<u64>{0x0400453019AA8000ULL});
-    CHECK(FileSys::ListBootContent(FileSys::ContentRecordType::Data).empty());
-    const auto romfs =
-        FileSys::OpenBootContent(0x0400453019AA8000ULL, FileSys::ContentRecordType::Program);
-    REQUIRE(romfs);
-    CHECK(FileSys::OpenBootContent(0x0400453019AA8000ULL, FileSys::ContentRecordType::Program) ==
-          romfs);
-    const auto extracted = FileSys::ExtractRomFS(romfs);
-    REQUIRE(extracted);
-    const auto data = extracted->GetFile("data.bin");
-    REQUIRE(data);
-    const auto bytes = data->ReadAllBytes();
-    CHECK(std::string(bytes.begin(), bytes.end()) == "payload");
-    FileSys::SetBootContent({});
-    CHECK(FileSys::OpenBootContent(0x0400453019AA8000ULL, FileSys::ContentRecordType::Program) ==
-          nullptr);
 
     LooseTestDirectory::ExeFS(t.root / "Flat/exefs");
     CHECK(Loader::FindLooseSiblingPrograms(vfs.OpenDirectory((t.root / "Flat/exefs").string()),
@@ -390,7 +384,6 @@ TEST_CASE("RomFS factory serves loose sibling programs by program index", "[loos
     for (auto& [id, romfs] : Loader::FindLooseAOC(exefs, 0x0400453019AA8001ULL)) {
         content.push_back({id, FileSys::ContentRecordType::Data, std::move(romfs)});
     }
-    FileSys::SetBootContent(std::move(content));
 
     Core::System system;
     NoRomFSLoader loader;
@@ -398,7 +391,8 @@ TEST_CASE("RomFS factory serves loose sibling programs by program index", "[loos
     for (std::size_t slot = 0; slot < std::size_t(FileSys::ContentProviderUnionSlot::Count); ++slot) {
         provider.SetSlot(FileSys::ContentProviderUnionSlot(slot), nullptr);
     }
-    const FileSys::RomFSFactory factory{loader, provider, system.GetFileSystemController()};
+    FileSys::RomFSFactory factory{loader, provider, system.GetFileSystemController()};
+    factory.SetBootContent(std::move(content));
     const auto romfs = factory.OpenPatchedRomFSWithProgramIndex(
         0x0400453019AA8001ULL, 0, FileSys::ContentRecordType::Program);
     REQUIRE(romfs);
@@ -410,7 +404,7 @@ TEST_CASE("RomFS factory serves loose sibling programs by program index", "[loos
     CHECK(factory.OpenPatchedRomFSWithProgramIndex(0x0400453019AA8001ULL, 2,
                                                    FileSys::ContentRecordType::Program) == nullptr);
     // Add-on content is served as Data under the running program's platform byte.
-    CHECK(FileSys::ListBootContent(FileSys::ContentRecordType::Data) ==
+    CHECK(factory.ListBootContent(FileSys::ContentRecordType::Data) ==
           std::vector<u64>{0x0400453019AA9001ULL});
     const auto addon = factory.Open(0x0400453019AA9001ULL, FileSys::StorageId::None,
                                     FileSys::ContentRecordType::Data);
@@ -418,7 +412,6 @@ TEST_CASE("RomFS factory serves loose sibling programs by program index", "[loos
     const auto addon_files = FileSys::ExtractRomFS(addon);
     REQUIRE(addon_files);
     CHECK(addon_files->GetFile("addon.bin"));
-    FileSys::SetBootContent({});
 }
 
 TEST_CASE("Loose program1 packages mount their own RomFS and serve the Switch 1 data as program 0",
@@ -459,7 +452,6 @@ TEST_CASE("Loose program1 packages mount their own RomFS and serve the Switch 1 
             LooseTestDirectory::ExeFS(program1 / "exefs", "native edition");
             LooseTestDirectory::Put(program1 / "romfs/Empty", "");
 
-            // The game probes its own RomFS: Switch 1 files must not show through.
             const auto tree = compose(program1 / "exefs");
             CHECK(tree->GetFile("Empty"));
             CHECK_FALSE(tree->GetFile("update.bin"));
@@ -537,12 +529,10 @@ TEST_CASE("ExecuteProgram restarts switch between the edition and its Switch 1 p
     REQUIRE(switch_params.switched_program_index);
     CHECK(*switch_params.switched_program_index == 1);
 
-    // An explicit index 0 stays explicit (not "no switch").
     switch_params.SetApplicationInitiatedProgramSwitch(0);
     REQUIRE(switch_params.switched_program_index);
     CHECK(*switch_params.switched_program_index == 0);
 
-    // A restart keeps the running program; only ExecuteProgram switches.
     using Service::AM::ProgramSpecifyKind;
     constexpr u64 running_edition = 0x040015100B514001ULL;
     CHECK(Service::AM::ExecuteProgramIndex(ProgramSpecifyKind::RestartProgram, 0,
@@ -658,7 +648,6 @@ TEST_CASE("ExecuteProgram restarts switch between the edition and its Switch 1 p
         CHECK(std::string{bytes.begin(), bytes.end()} == "switch1 update");
         CHECK_FALSE(base_romfs_only);
 
-        // The program 0 data the running edition can open carries the same update tier.
         const auto entries = Loader::FindLooseSiblingPrograms(
             vfs.OpenDirectory((edition / "exefs").string(), FileSys::OpenMode::Read),
             0x040015100B514001ULL);

@@ -40,7 +40,7 @@ directory between edits; do not clean or recreate it routinely.
 - Extra arguments are CMake configure options. `ORCHID_BUILD_DIR` sets another output directory.
   Never share one build directory between source worktrees.
 - Share dependency downloads with `-DCPM_SOURCE_CACHE=/absolute/cache/path` (CMake keeps the choice
-  in that build directory). On the maintainer's PC reuse `~/src/Eglantine/.cache/cpm`.
+  in that build directory). On the maintainer's PC reuse `$HOME/src/Eglantine/.cache/cpm`.
 - First builds fill the compiler cache and take time. Do not claim a speedup without measuring.
   Verify the build and report limitations. Cached rebuild timings are not timings for changed
   source. Details: [docs/Build.md](docs/Build.md#faster-local-linux-test-builds), measured results
@@ -70,6 +70,24 @@ The code is almost entirely C++. For symbol questions (definition, references, c
   and `ast-grep run -l cpp -p '<pattern>' [--rewrite '<new>'] <dir>` (structural search and
   multi-file rewrite). After a rewrite, build and run the tests.
 
+## Code comments: ADRs instead
+
+Code in `src/` carries no comments: name things so the code reads on its own, and write a
+non-obvious decision or reverse-engineered fact into the matching ADR in `docs/adr/`
+([0001](docs/adr/0001-no-code-comments.md)). The pre-commit hook runs
+`python3 tools/comments.py check --staged`, which fails when a file has more comment lines than
+`tools/comment-baseline.txt` allows. Code ported from upstream or forks arrives with comments:
+delete the ported ones in the same change. To clear a whole section: `/delete-comment`.
+
+## Expect tests
+
+Tests tagged `[expect]` compare a text dump (e.g. shader IR) with a reference file in
+`src/tests/expect/` via `Tests::CheckExpect` (`src/tests/expect.h`). When one goes red, read the
+diff: an unintended change is a bug; an intended one is accepted by
+`ORCHID_EXPECT_UPDATE=1 build-local/bin/tests "[expect]"` and committing the rewritten files. The
+commit message says why each reference changed; a reference update without that reason counts as
+a failed test. Purpose and where to add more: [docs/ExpectTests.md](docs/ExpectTests.md).
+
 ## Mutation check (mandatory part of final verification)
 
 When production code or unit tests change, run it yourself, unasked. Pick the Catch2 filter,
@@ -77,11 +95,20 @@ build directory and diff base yourself.
 
 ```sh
 orchid-agent-test -- "<matching Catch2 filter>"
-# Other build directories or already committed changes:
-orchid-agent-test --build-dir build-local --base origin/main -- "<filter>"
-# Test-only changes: name the matching production file:
+# Already committed changes:
+orchid-agent-test --base origin/main -- "<filter>"
+# Test-only changes: name the matching production file (its changed lines come first):
 orchid-agent-test --file src/common/example.h -- "<filter>"
+# Exact lines of the new logic:
+orchid-agent-test --line src/common/example.h:42 --line src/common/example.h:57 -- "<filter>"
 ```
+
+- Build directory: `build-local` when configured, else `build` (`--build-dir` overrides). It needs
+  the tests target: `./tools/build-local.sh -DYUZU_TESTS=ON -DBUILD_TESTING=ON` once per worktree.
+- Mutant rebuild timeout defaults to 180 s (`ORCHID_MUTATION_BUILD_TIMEOUT_MS`, at most 300000).
+- When the automatic pick lands on lines no unit test loads (e.g. `texture_cache.h`), run again
+  with `--line` on the new logic; more than three lines need `--lines N`. A red or incomplete
+  run blocks the push like a failing test; hand-made mutants do not stand in for it.
 
 - The runner builds and tests normally, then mutates a limited selection of production code with
   dumbmutate in a private source copy. Default: at most three changed lines, at least 80 % of
@@ -101,33 +128,47 @@ orchid-agent-test --file src/common/example.h -- "<filter>"
 - Do not aim ninja diagnostics (`-n`, `-t`) at a build directory while another ninja runs there;
   even diagnostics can corrupt ninja log files.
 
-## Emulator tests: on the PC, run by the agent
+## Emulator tests: on the test host, run by the agent
 
 Every test that starts the emulator (performance/fps, headless boots, repro runs, A/B
-comparisons, screenshots, logs) runs on the PC (RX 9070 XT). The agent runs performance and sound
+comparisons, screenshots, logs) runs on the RDNA4 test host. The agent runs performance and sound
 tests itself, even while the maintainer is at home. Start emulators with `agent-run` (the `orchid`
 MCP does this already), keep runs short, end the emulator afterwards. The laptop runs no emulator
-tests; it may only compile (see "Builds: PC or laptop"). The maintainer tests only the final build
-before a release.
+tests; it may only compile (see "Builds: test host or laptop"). The maintainer tests only the final
+build before a release.
 
-### Test runs go to a Terra subagent
+Use the Orchid harness's private display and virtual input for every automated run, including
+benchmarks and delegated runs. Keep the maintainer's mouse, keyboard, window focus and active
+desktop free. If a measurement requires the active desktop, report the limitation. A desktop run
+requires explicit permission for that individual run. Include the private-display requirement in
+every test brief.
 
-Routine test runs (boot a game, drive the `orchid` MCP, `orchid-test-run`, screenshots, sound
-recordings, collecting logs, CSV and `summary.txt`) go to a subagent on GPT-6.1 Terra
-(`gpt-6.1-terra`), reasoning effort `medium`, started with `delegate_task` on the Codex provider.
-It runs on the maintainer's ChatGPT subscription and spares the Claude limits. Not the default
-`low`: clearly weaker at computer use.
+### Every emulator run goes to the Sol test subagent
 
+Every run that starts the emulator (boot a game, drive the `orchid` MCP, `orchid-test-run`,
+repro and diagnosis runs while debugging, screenshots, sound recordings, collecting logs, CSV
+and `summary.txt`) goes to a test subagent on GPT-6.2 Sol (`gpt-6.2-sol`), reasoning effort
+`medium`, started with `delegate_task` on the Codex provider. It runs on the maintainer's
+ChatGPT subscription and spares the Claude limits. The maintainer chose Sol over GPT-6.1 Terra
+on 2026-11-18 (better at this work). Not the default `low`: for Terra it was clearly weaker at
+computer use.
+
+- This section is the maintainer's standing, explicit request for that subagent. It holds in
+  every harness, also where the harness's own rules allow subagents only when the user asks
+  (Devin ran a whole debugging session's boots itself on that ground, 2026-11-19).
+- `delegate_task` is a T3 Code tool. Where it is not among your tools, call it on the `t3-code`
+  MCP server (`orchestrator_capabilities` first, for the provider and option names). If Sol
+  cannot be reached, report that and run a test yourself only with the maintainer's go-ahead.
 - The main agent (Fable or Opus) writes the brief up front: game, scene, exact steps, what to
-  record, return format (file paths, raw numbers, screenshot paths).
+  record, return format (file paths, raw numbers, screenshot paths). While debugging, one brief
+  per experiment (build, snapshot, settings, environment variables, what to wait for).
 - The subagent returns data only. The main agent decides: regression or not, root cause, code
   changes, whether to ship. When a screenshot decides the outcome, look at it yourself.
-- All rules in this file apply to the subagent run (`agent-run`, `orchid-test-run` for performance
-  numbers, short runs, end the emulator afterwards).
+- All rules in this file apply to the subagent run (private display and input, short runs, end the emulator afterwards).
 - Basis (2026-11-10): 21 Orchid screenshots classified by scene type (gameplay, cutscene, menu,
-  loading, title, black screen, error dialog): Terra `medium` 21/21, Haiku 5.5 21/21. Not covered:
-  subtle rendering artifacts and small status-bar text; check those yourself until a harder test
-  says otherwise.
+  loading, title, black screen, error dialog): Terra `medium` 21/21, Haiku 5.5 21/21 (Sol not
+  measured yet). Not covered: subtle rendering artifacts and small status-bar text; check those
+  yourself until a harder test says otherwise.
 
 ### Harness facts every test brief relies on (`orchid` MCP)
 
@@ -137,21 +178,23 @@ It runs on the maintainer's ChatGPT subscription and spares the Claude limits. N
 
   | Game | Snapshot | Route | Ends in |
   |---|---|---|---|
-  | Mario Tennis Fever | `mtf-after-first-practice-20261107` | `mtf-stadium-match-v3` | Free Play match (waits for the player HUD) |
-  | Donkey Kong Bananza | `bananza-maintainer-import-20261107` | `bananza-maintainer-tunnel-entry-v4` | mining tunnel, HUD checkpoint |
+  | Mario Tennis Fever | `mtf-after-first-practice-20261107` | `mtf-stadium-match-v4` | Free Play match (waits for the player HUD) |
+  | Donkey Kong Bananza | imported save (see `gate_list`) | tunnel entry v4 (see `gate_list`) | mining tunnel, HUD checkpoint |
   | Yoshi and the Mysterious Book | `yoshi-chapter-one-saved-20261106-2114` | `yoshi-wildwoods-entry-v2` | Wildwoods level, Yoshi controllable |
   | Super Mario Bros. Wonder | `wonder-goal60-overworld-20261107` | `wonder-level-entry-v2` | inside a level, HUD checkpoint |
   | Pokémon Pokopia | `pokopia-intro-language-set-20261107` | `pokopia-cave-v3` | first cave, character controllable |
   | Hyrule Warriors: Age of Imprisonment | `hw-blur-mission-20261106` (2x; the gate overrides to 1x) | `hw-mission-v2` (long: `route_start`) | mission, objective text checkpoint |
   | Star Fox | `starfox-tutorial-controls-loop-20261107` | `starfox-flight-v3` | flight tutorial, Arwing controllable |
-  | Kirby and the Forgotten Land | `kirby-maintainer-dlc-20261110` | `kirby-stage-v2` | stage "Meteor Shower's Arrival" (no HUD at full health: checkpoint on the mission screen before, confirm on the screenshot) |
+  | Kirby and the Forgotten Land | DLC save (see `snapshot_list`) | `kirby-stage-v2` | stage "Meteor Shower's Arrival" (no HUD at full health: checkpoint on the mission screen before, confirm on the screenshot) |
   | Orbitals | `initial`, boot with `settings={"player_1_connected":"true"}` (co-op: needs a second controller) | `orbitals-gameplay-v2` | ship interior, both characters controllable |
-  | Xenoblade Chronicles: Definitive Edition | `xbde-maintainer-20261112` (no save: New Game) | `xbde-battle-v2` | prologue battle |
-  | Xenoblade Chronicles 2 | `xb2-maintainer-20261112` (no save: New Game) | `xb2-field-v2` | first battle, Rex controllable |
-  | Xenoblade Chronicles X: Definitive Edition | `xbx-maintainer-20261112` (the maintainer's save) | `xbx-field-v2-a` | field, minimap HUD |
+  | Xenoblade Chronicles: Definitive Edition | no save: New Game (see `snapshot_list`) | `xbde-battle-v2` | prologue battle |
+  | Xenoblade Chronicles 2 | no save: New Game (see `snapshot_list`) | `xb2-field-v2` | first battle, Rex controllable |
+  | Xenoblade Chronicles X: Definitive Edition | the maintainer's save (see `snapshot_list`) | `xbx-field-v2-a` | field, minimap HUD |
 
-  All twelve are registered for the gate (`gate_list`). Kirby Air Riders has no route on purpose:
-  its races can hang the GPU (README: do not play).
+  Snapshots and routes imported from the maintainer's saves are described by scene above; get
+  the concrete IDs from `snapshot_list` and `route_list`. All twelve are registered for the gate
+  (`gate_list`). Kirby Air Riders has no route on purpose: its races can hang the GPU (README:
+  do not play).
 
 - Routes should wait for screens, not for seconds: `wait_checkpoint(name, buttons=..)` waits until
   a recorded screen region appears (optionally pressing a button meanwhile) and is saved into the
@@ -186,6 +229,14 @@ It runs on the maintainer's ChatGPT subscription and spares the Claude limits. N
   new against the baseline of that game and route), `clip` (a few seconds as one sheet of frames,
   for flicker and animation). `stop` returns the summary, the audio report and, after a crash,
   a backtrace from the core dump. `baseline_save` stores a run you checked as "last good".
+- Rendering against real hardware: `reference_import` stores frames of Switch 2 footage (video
+  URL + timestamp) per game; `reference_compare(game, image)` puts an emulator screenshot next to
+  them, and the gate adds a `reference_sheet` per game that has references. A judge subagent
+  follows `briefs/judge-rendering.md` (match / differs / broken / unsure); new references:
+  `briefs/collect-references.md`, one game per brief.
+- What slows agents down (GPU lock queueing, emulator hours per day, gate and build times, OOM
+  kills, disk budget): `orchid-bottlenecks [days]`. Run it when the loop feels slow, before
+  guessing.
 - Long runs are jobs, polled with `job_status(wait_s=240)`: `soak_start` (minutes under watch,
   ends at a hang with thread backtraces), `gate_start`, `desktop_run_start`, `benchmark_start`.
 - `boot` returns `out`, the run directory. Screenshots: `<out>/NNNN-<name>.png`. Frame times:
@@ -205,42 +256,41 @@ It runs on the maintainer's ChatGPT subscription and spares the Claude limits. N
 - Its `state/` cleans itself at every boot (`cleanup`): profile clones of runs after 2 days, whole
   runs and bundles after 14 days. Screenshots, logs and frame times of a run stay until then.
 
-### Gameplay gate: only before a release or a PR
+### Gameplay gate: only before a release
 
-Before starting a release build and before opening or pushing a pull request, boot every game
-listed under "Project scope" in `README.md` once and play it briefly into real gameplay (not the
-title or main menu). Plain commits and pushes to `main` need no gate, including the maintainer's
-own commits.
+Before starting a release build, boot every game listed under "Project scope" in `README.md`
+once and play it briefly into real gameplay (not the title or main menu). Commits, pushes to
+`main` and pull requests need no gate: the full gate takes about an hour, too long for every
+change. A fix for a specific game is still verified in that game's real gameplay (its route
+from the table above, or by hand) before the commit. CI builds run only for a release, started by
+hand (`release-binaries`); pushes start none.
 
+- Release freeze: before the gate, write the SHA under test to `~/Orchid/release-freeze`; delete
+  the file after publication. While it exists, the local pre-push hook refuses pushes to `main`
+  from every worktree (other sessions commit and push afterwards; the release session pushes its
+  own fixes with `ORCHID_RELEASE_PUSH=1`). Why: on 2026-11-18 a push during the 0.11 gate forced a
+  second hour-long gate.
 - Run it with `gate_start(bin=<build>)`: every game registered with `gate_set` (see `gate_list`)
   is booted, played along its route into gameplay and on for about a minute, and stopped; the
   result gives pass / review / fail per game with reasons and one contact sheet of all last
   frames. A scope game without a gate entry is played by hand as before. Skip a game only if it
-  is not on the PC or is known not to reach gameplay yet (README table); name every skipped game.
+  is not on the test host or is known not to reach gameplay yet (README table); name every skipped game.
 - The harness cannot judge rendering: open the contact sheet (and single screenshots where it is
-  too small). After a gate you accept, `gate_accept` stores its runs as the new baselines.
+  too small), and have the `reference_sheet`s judged against hardware (`judge-rendering.md`;
+  look at every `differs`/`broken` yourself). After a gate you accept, `gate_accept` stores its
+  runs as the new baselines.
 - Pass: each game renders correctly (characters, world, HUD, text without missing glyphs), runs
   without hang, crash or device loss, and its log shows no new errors compared with the last good
-  build. A game that worked in the last good build and fails now blocks the release or PR.
-- The Terra subagent runs it and returns screenshots and log excerpts. The main agent looks at
+  build. A game that worked in the last good build and fails now blocks the release.
+- The test subagent runs it and returns screenshots and log excerpts. The main agent looks at
   the key screenshots and decides pass or fail.
-- Fail: no release or PR; find the regression, fix it, run the gate again.
+- Fail: no release; find the regression, fix it, run the gate again.
 
 ### Performance measurements
 
-- Every reported number comes from `orchid-test-run <label> <binary|AppImage> -g <game>`. It
-  freezes `agent-work.slice` (parallel builds and emulators of other sessions) for the duration,
-  thaws it afterwards, and records MangoHud CSV, per-thread CPU, log, settings and a verdict in
-  `~/orchid-perf/<date>-<label>/summary.txt`. Compare runs with `orchid-perf-summary <dir>...`.
-  Plain `agent-run` is not a valid measurement while other builds may run. The visible window on
-  the desktop is expected.
-- Unattended: `desktop_run_start(label, bin, game, snapshot, route)` of the `orchid` MCP runs
-  `orchid-test-run` with a clone of the snapshot and replays the route's button presses by time
-  (`EDEN_AUTO_BUTTONS`; play the route once with `route_play` before, that records the times). It
-  returns `summary.txt` and a screenshot of the window; where the run ended is known only from
-  that screenshot. An AppImage works as `bin`, so this also covers the release build in a real
-  window. The frame times of a normal `boot` are guest work on a software-presented private
-  display: good for comparing two runs there, not a number to report.
+- Compare builds using the same private harness display, snapshot, route and settings. Report
+  guest frame times as private-display measurements. Record the scene, sampling window, host
+  contention and screenshots. Desktop FPS requires a separately authorized desktop measurement.
 - Measure in the real scene (an actual match or gameplay, not menus or videos) at 1x resolution
   scaling, and judge against the fps cap. Loop (baseline first, one change per run): skill
   `orchid-fps-bench`.
@@ -277,13 +327,13 @@ recording stayed silent and the game played on the speakers); `PIPEWIRE_NODE` is
   and a spectrogram with the baseline. Verified with a test tone containing an 80 ms gap and
   with a Mario Tennis Fever boot (recording not silent, peak -31.7 dB).
 
-### Builds: PC or laptop
+### Builds: test host or laptop
 
-If the laptop is idle, compile there to relieve the PC. Check:
+If the laptop is idle, compile there to relieve the test host. Check:
 `ssh <laptop> 'pgrep -x orchid || pgrep -x eden-cli || pgrep -x ninja'` (no output = idle; address
 in the maintainer's `~/.claude/CLAUDE.md`). One full build per machine at a time; otherwise build
-on the PC (`build-scope`/`agent-run`). Copy the finished binary or AppImage to the PC with `scp`
-and check it with `ldd`.
+on the test host (`build-scope`/`agent-run`). Copy the finished binary or AppImage to the test
+host with `scp` and check it with `ldd`.
 
 ## Test shortcuts for the maintainer (final build before a release)
 
@@ -367,3 +417,20 @@ the maintainer what blocks (e.g. worktrees with unpushed work); do not delete un
 Measured 2026-11-10, before this rule: about 120 GB (62 worktrees under
 `~/.t3/worktrees/Eglantine` 39 GB, `~/Documents/Codex` 38 GB, `~/Orchid/orchid-builds` 20 GB,
 `~/.cache/orchid-mutation` 12 GB, `~/src/Eglantine-*` about 7 GB, compiler cache 2 GB).
+
+<!-- OPENWIKI:START -->
+
+## OpenWiki
+
+This repository has a generated `openwiki/` evidence index. It is optional just-in-time context, not required startup reading.
+
+- Do not enumerate, preload, or search wikis at task start. Use retrieval when the user asks for it, when unfamiliar architecture or dependency behavior materially affects the task, or when source inspection leaves an important uncertainty. Stop once the question is grounded.
+- When those conditions apply and OpenWiki retrieval tools are available, use `openwiki_search` for just-in-time context and `openwiki_read` for the relevant complete sections. If search returns `workspace_required`, ask which listed workspace to use and retry with its ID.
+- Use `openwiki_list_workspaces` or `openwiki_list_wikis` when workspace membership itself needs to be discovered.
+- If the retrieval tools are unavailable, read `openwiki/quickstart.md` and follow its links to the relevant pages.
+- Treat source code and tests as authoritative. A brief's unknowns and review items are verification gaps, not automatic requirements.
+- Prefer the narrowest quiet validation that proves the changed behavior. Preserve complete failure output.
+
+Use the repository's documented maintenance process to refresh generated pages after source changes. Check its configuration and completed runs before relying on automatic updates. Do not hand-edit generated OpenWiki pages unless explicitly asked; prefer updating source code/docs and letting OpenWiki regenerate.
+
+<!-- OPENWIKI:END -->

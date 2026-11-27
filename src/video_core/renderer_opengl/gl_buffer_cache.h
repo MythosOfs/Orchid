@@ -7,6 +7,7 @@
 #pragma once
 
 #include <array>
+#include <limits>
 #include <span>
 #include "common/container/unordered_map.h"
 
@@ -191,6 +192,10 @@ public:
         use_storage_buffers = use_storage_buffers_;
     }
 
+    [[nodiscard]] bool UseStorageBuffers() const {
+        return use_storage_buffers;
+    }
+
     u64 GetDeviceLocalMemory() const {
         return device_access_memory;
     }
@@ -205,6 +210,15 @@ public:
 
     u32 GetStorageBufferAlignment() const {
         return static_cast<u32>(device.GetShaderStorageBufferAlignment());
+    }
+
+    u64 GetMaxStorageBufferRange() const {
+        return use_storage_buffers ? device.GetMaxStorageBufferBlockSize()
+                                   : u64{std::numeric_limits<GLsizei>::max()};
+    }
+
+    u64 DeviceMaxStorageBufferBlockSize() const {
+        return device.GetMaxStorageBufferBlockSize();
     }
 
 private:

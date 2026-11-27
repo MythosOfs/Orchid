@@ -30,6 +30,7 @@
 #include "core/loader/nso.h"
 #include "core/loader/nsp.h"
 #include "core/loader/nup.h"
+#include "core/loader/nx.h"
 #include "core/loader/xci.h"
 
 namespace Loader {
@@ -133,6 +134,8 @@ FileType IdentifyFile(FileSys::VirtualFile file) {
         return *xci_type;
     } else if (const auto nup_type = IdentifyFileLoader<AppLoader_NUP>(file)) {
         return *nup_type;
+    } else if (const auto nx_type = IdentifyFileLoader<AppLoader_NX>(file)) {
+        return *nx_type;
     } else if (const auto nro_type = IdentifyFileLoader<AppLoader_NRO>(file)) {
         return *nro_type;
     } else if (const auto nca_type = IdentifyFileLoader<AppLoader_NCA>(file)) {
@@ -153,7 +156,7 @@ FileType IdentifyFile(FileSys::VirtualFile file) {
 
 bool IsContainerType(FileType type) {
     return type == FileType::NSP || type == FileType::NSZ || type == FileType::XCI ||
-           type == FileType::XCZ || type == FileType::NUP;
+           type == FileType::XCZ || type == FileType::NUP || type == FileType::NX;
 }
 
 bool IsBootableGameContainer(FileSys::VirtualFile file, FileType type, u64 program_id,
@@ -192,6 +195,10 @@ bool IsBootableGameContainer(FileSys::VirtualFile file, FileType type, u64 progr
         return false;
     }
 
+    if (type == FileType::NX) {
+        return AppLoader_NX::IsBootable(file);
+    }
+
     if (!IsContainerType(type)) {
         return false;
     }
@@ -221,6 +228,8 @@ FileType GuessFromFilename(const std::string& name) {
         return FileType::NSP;
     else if (extension == "nup")
         return FileType::NUP;
+    else if (extension == "nx")
+        return FileType::NX;
     else if (extension == "nsz")
         return FileType::NSZ;
     else if (extension == "kip")
@@ -248,6 +257,8 @@ std::string GetFileTypeString(FileType type) {
         return "NSZ";
     case FileType::NUP:
         return "NUP";
+    case FileType::NX:
+        return "NX";
     case FileType::KIP:
         return "KIP";
     case FileType::DeconstructedRomDirectory:
@@ -275,14 +286,16 @@ constexpr std::array<const char*, 70> RESULT_MESSAGES{
     "The PFS/HFS partition has incorrect size as determined by the header.",
     "The NCA file has a bad header.",
     "The general keyfile could not be found.",
-    "The NCA Header key could not be found.",
+    "The NCA header could not be read: the header key (header_key) is missing from your keys, "
+    "or the file is damaged.",
     "The NCA Header key is incorrect or the header is invalid.",
     "Support for NCA2-type NCAs is not implemented.",
     "Support for NCA0-type NCAs is not implemented.",
-    "The titlekey for this Rights ID could not be found.",
-    "The titlekek for this crypto revision could not be found.",
+    "The title key for this game is missing. Add it to title.keys, or use a dump that includes "
+    "its ticket.",
+    "The titlekek for this game's key generation is missing from prod.keys.",
     "The Rights ID in the header is invalid.",
-    "The key area key for this application type and crypto revision could not be found.",
+    "The key area key for this game's key generation is missing from prod.keys.",
     "The key area key is incorrect or the section header is invalid.",
     "The titlekey and/or titlekek is incorrect or the section header is invalid.",
     "The XCI file is missing a Program-type NCA.",
@@ -332,6 +345,22 @@ constexpr std::array<const char*, 70> RESULT_MESSAGES{
     "The NUP container is malformed or its TOC hash does not match.",
     "The NUP container does not contain a loadable base package.",
 };
+
+std::string DisplayTitle(std::string_view loader_title,
+                         const std::function<std::string()>& installed,
+                         const std::function<std::string()>& loose_dump,
+                         std::string_view file_name) {
+    const auto usable = [](std::string_view name) { return !name.empty() && name != " "; };
+    if (usable(loader_title)) {
+        return std::string{loader_title};
+    }
+    for (const auto* fallback : {&installed, &loose_dump}) {
+        if (std::string name = (*fallback)(); usable(name)) {
+            return name;
+        }
+    }
+    return std::string{file_name};
+}
 
 std::string GetResultStatusString(ResultStatus status) {
     return RESULT_MESSAGES.at(static_cast<std::size_t>(status));
@@ -420,6 +449,11 @@ static std::unique_ptr<AppLoader> GetFileLoader(Core::System& system, FileSys::V
     case FileType::NUP:
         return std::make_unique<AppLoader_NUP>(std::move(file), switched_index);
 
+    // NX game archive.
+    case FileType::NX:
+        return std::make_unique<AppLoader_NX>(system, std::move(file), program_id,
+                                              program_index);
+
     // NX deconstructed ROM directory.
     case FileType::DeconstructedRomDirectory: {
         bool base_romfs_only = false;
@@ -478,6 +512,17 @@ std::unique_ptr<AppLoader> GetLoader(Core::System& system, FileSys::VirtualFile 
 
     return GetFileLoader(system, std::move(file), type, program_id, program_index,
                          switched_index);
+}
+
+std::optional<FileSys::VirtualFile> ReadUninstalledRomFS(AppLoader& loader) {
+    if (loader.GetFileType() != FileType::NUP) {
+        return std::nullopt;
+    }
+    FileSys::VirtualFile romfs;
+    if (loader.ReadRomFS(romfs) != ResultStatus::Success) {
+        return FileSys::VirtualFile{};
+    }
+    return romfs;
 }
 
 } // namespace Loader

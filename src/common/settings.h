@@ -64,6 +64,8 @@ SETTING(std::string, false);
 SETTING(u16, false);
 SWITCHABLE(AnisotropyMode, true);
 SWITCHABLE(AntiAliasing, false);
+SWITCHABLE(HdrMode, false);
+SWITCHABLE(HdrSwapchain, false);
 SWITCHABLE(AspectRatio, true);
 SWITCHABLE(AstcDecodeMode, true);
 SWITCHABLE(AstcRecompression, true);
@@ -335,6 +337,18 @@ struct Values {
                                                                 linkage, true, "cpuopt_unsafe_ignore_global_monitor", Category::CpuUnsafe};
 
     // Renderer
+    // Off: the game always renders SDR. On: HDR whenever the surface offers an HDR format.
+    // Auto: HDR while the monitor showing the game runs in HDR, where the host can tell (Windows;
+    // elsewhere SDR). The game is told HDR only while the swapchain really presents HDR.
+    SwitchableSetting<HdrMode> hdr_mode{linkage, HdrMode::Off, "hdr_mode", Category::Renderer};
+    // HDR10: 10-bit PQ BT.2020 swapchain. scRGB: 16-bit float linear BT.709, for displays or
+    // drivers that band with 10-bit (reported on NVIDIA in fullscreen).
+    SwitchableSetting<HdrSwapchain> hdr_swapchain{linkage, HdrSwapchain::Hdr10, "hdr_swapchain",
+                                                  Category::Renderer};
+    SwitchableSetting<u16, true> hdr_reference_white{linkage, 0, 0, 1000, "hdr_reference_white",
+                                                  Category::Renderer, Specialization::Scalar};
+    SwitchableSetting<u16, true> hdr_peak_luminance{linkage, 0, 0, 10000, "hdr_peak_luminance",
+                                                 Category::Renderer, Specialization::Scalar};
     SwitchableSetting<RendererBackend, true> renderer_backend{linkage,
 #if defined(__sun__) || defined(__managarm__)
         RendererBackend::OpenGL_GLSL,
@@ -651,8 +665,20 @@ struct Values {
     /// Built-in code patch for titles whose frame-rate controller can be held at 30 fps
     /// (FileSys::PatchManager, FPS30_PATCHES). Ignored for other titles and builds.
     SwitchableSetting<bool> fps30_patch{linkage, false, "fps30_patch", Category::System};
-    SwitchableSetting<u32, true> tennis_fps{linkage, 60, 1, 1000, "tennis_fps_target",
-                                          Category::System, Specialization::Countable};
+    SwitchableSetting<bool> yoshi_patch{linkage, false, "yoshi_4k_patch", Category::System};
+    SwitchableSetting<YoshiPatchResolution> yoshi_patch_resolution{
+        linkage, YoshiPatchResolution::Res2160p, "yoshi_patch_resolution", Category::System};
+    SwitchableSetting<YoshiPatchAntiAliasing> yoshi_patch_anti_aliasing{
+        linkage, YoshiPatchAntiAliasing::None, "yoshi_patch_anti_aliasing", Category::System};
+    /// Report a variable refresh rate display to Switch 2 titles (nx2:vi2 107), so games with
+    /// their own dynamic frame rate use it.
+    SwitchableSetting<bool> vrr_display{linkage, false, "vrr_display", Category::System};
+    /// Keep the game speed below 60 FPS in titles that simulate whole 60 Hz frames per rendered
+    /// frame (Core::FrameStepFps; Hyrule Warriors: Age of Imprisonment, checked build only).
+    SwitchableSetting<bool> frame_step_fps{linkage, false, "frame_step_fps", Category::System};
+    /// Present rate for titles that measure real time (Settings::IsTimeBasedTitle); no game patch.
+    SwitchableSetting<u32, true> timed_fps{linkage, 60, 1, 1000, "timed_fps_target",
+                                         Category::System, Specialization::Countable};
     SwitchableSetting<u32, true> wonder_fps{linkage, 60, 1, 1000, "wonder_fps_target",
                                           Category::System, Specialization::Countable};
 
@@ -964,6 +990,7 @@ struct Values {
 
     // Per-game overrides
     bool use_squashed_iterated_blend;
+    bool kirby_fog_workaround; // Issue 164, see game_settings.cpp
 
 };
 

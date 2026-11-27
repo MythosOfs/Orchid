@@ -28,10 +28,11 @@
 #include "core/device_memory.h"
 #include "core/file_sys/content_archive.h"
 #include "core/file_sys/fs_filesystem.h"
-#include "core/file_sys/nup_container.h"
 #include "core/loader/loose_directory.h"
 #include "core/file_sys/patch_manager.h"
+#include "core/file_sys/control_metadata.h"
 #include "core/file_sys/program_metadata.h"
+#include "core/file_sys/vfs/vfs_vector.h"
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/romfs_factory.h"
 #include "core/file_sys/savedata_factory.h"
@@ -62,9 +63,10 @@
 #include "core/hle/service/set/system_settings_server.h"
 #include "core/hle/service/sm/sm.h"
 #include "core/internal_network/network.h"
-#include "core/loader/loader.h"
 #include "core/loader/deconstructed_rom_directory.h"
+#include "core/loader/loader.h"
 #include "core/loader/nup.h"
+#include "core/loader/nx.h"
 #include "core/memory.h"
 #include "core/memory/cheat_engine.h"
 #include "core/perf_stats.h"
@@ -74,7 +76,6 @@
 #include "hid_core/hid_core.h"
 #include "network/network.h"
 #include "video_core/host1x/host1x.h"
-#include "video_core/nx2.h"
 #include "video_core/renderer_base.h"
 #include "video_core/video_core.h"
 
@@ -135,16 +136,14 @@ bool IsSwitch2Program(Core::System& system, const FileSys::VirtualFilesystem& vf
         return false;
     }
 
+    if (Loader::AppLoader_NX::IdentifyType(file) == Loader::FileType::NX) {
+        return Loader::AppLoader_NX::ReadPlatform(file, program_id) == 2;
+    }
+
     FileSys::ProgramMetadata metadata;
-    if (FileSys::NupContainer::IsNupFile(file)) {
-        FileSys::NupContainer nup{file};
-        if (nup.GetStatus() != Loader::ResultStatus::Success) {
-            return false;
-        }
-        // The ExeFS AppLoader_NUP boots.
-        const auto exefs = Loader::SelectNupBootProgram(nup, switched).exefs;
-        const auto npdm = exefs != nullptr ? exefs->GetFile("main.npdm") : nullptr;
-        return npdm != nullptr && metadata.Load(npdm) == Loader::ResultStatus::Success &&
+    if (Loader::AppLoader_NUP::IdentifyType(file) == Loader::FileType::NUP) {
+        Loader::AppLoader_NUP loader{file, switched};
+        return loader.ReadProgramMetadata(metadata) == Loader::ResultStatus::Success &&
                metadata.IsSwitch2();
     }
 
@@ -366,9 +365,9 @@ struct System::Impl {
     }
 
     SystemResultStatus Load(System& system, Frontend::EmuWindow& emu_window, const std::string& filepath, Service::AM::FrontendAppletParameters& params) {
-        Settings::tennis_fps_active.store(0, std::memory_order_relaxed);
-        Settings::tennis_fps_nro_base.store(0, std::memory_order_relaxed);
         Settings::wonder_fps_active.store(0, std::memory_order_relaxed);
+        Settings::timed_fps_active.store(0, std::memory_order_relaxed);
+        Settings::frame_step_address.store(0, std::memory_order_relaxed);
         Settings::wonder_dynamic_fps_active.store(false, std::memory_order_relaxed);
         if (params.launch_type == Service::AM::LaunchType::FrontendInitiated) {
             fs_controller.InitTempStorage();
@@ -416,9 +415,12 @@ struct System::Impl {
         // Create the application process
         Loader::ResultStatus load_result{};
         std::vector<u8> control;
-        auto process = Service::AM::CreateApplicationProcess(control, app_loader, load_result, system, file, params.program_id, params.program_index, switched_index);
+        auto process = Service::AM::CreateApplicationProcess(
+            control, app_loader, load_result, system, file, params.program_id, params.program_index,
+            std::nullopt, false, switched_index);
         if (load_result != Loader::ResultStatus::Success) {
             LOG_CRITICAL(Core, "Failed to load ROM (Error {})!", load_result);
+            process.reset();
             ShutdownMainProcess();
             return SystemResultStatus(u32(SystemResultStatus::ErrorLoader) + u32(load_result));
         }
@@ -442,9 +444,12 @@ struct System::Impl {
 
         // Expose program id to dump sites and other global readers.
         Settings::SetCurrentProgramID(params.program_id);
-        // The per-title GPU decisions (Nx2NeedsBufferDownloads) need it before the first fence;
-        // the nvhost-ctrl-gpu query that also sets it may come later or not at all.
-        Tegra::g_nx2_program_id = params.program_id;
+        // EDEN_TIMED_FPS=<n> overrides the setting (test profiles made before the key existed).
+        const char* timed_fps_env = std::getenv("EDEN_TIMED_FPS");
+        const u32 timed_fps = timed_fps_env ? static_cast<u32>(std::strtoul(timed_fps_env, nullptr, 10))
+                                            : Settings::values.timed_fps.GetValue();
+        Settings::timed_fps_active.store(Settings::TimedFpsTarget(params.program_id, timed_fps),
+                                         std::memory_order_relaxed);
 
         // Track launch time for frontend launches
         LaunchTimestampCache::SaveLaunchTimestamp(params.program_id);
@@ -459,6 +464,7 @@ struct System::Impl {
         SystemResultStatus init_result{SetupForApplicationProcess(system, emu_window)};
         if (init_result != SystemResultStatus::Success) {
             LOG_CRITICAL(Core, "Failed to initialize system (Error {})!", int(init_result));
+            process.reset();
             ShutdownMainProcess();
             return init_result;
         }
@@ -548,6 +554,11 @@ struct System::Impl {
         }
         cpu_manager.Shutdown();
         debugger.reset();
+        {
+            std::scoped_lock lk{general_channel_mutex};
+            general_channel_event.reset();
+            general_channel_context.reset();
+        }
         kernel.Shutdown();
         stop_event = {};
         Network::RestartSocketOperations();
@@ -632,7 +643,8 @@ struct System::Impl {
     /// Service manager
     std::shared_ptr<Service::SM::ServiceManager> service_manager;
     /// ContentProviderUnion instance
-    std::unique_ptr<FileSys::ContentProviderUnion> content_provider;
+    std::unique_ptr<FileSys::ContentProviderUnion> content_provider =
+        std::make_unique<FileSys::ContentProviderUnion>();
     /// AppLoader used to load the current executing application
     std::unique_ptr<Loader::AppLoader> app_loader;
     std::stop_source stop_event;
@@ -654,6 +666,9 @@ struct System::Impl {
         if (!general_channel_event) {
             general_channel_context.emplace(system, "GeneralChannel");
             general_channel_event.emplace(*general_channel_context);
+            if (!general_channel.empty()) {
+                general_channel_event->Signal(kernel);
+            }
         }
     }
 };
@@ -900,6 +915,17 @@ u64 System::ResolveCallerProgramId(u64 process_id) const {
     return fallback;
 }
 
+std::unique_ptr<FileSys::NACP> System::GetProcessControlData(u64 process_id) const {
+    const u64 title_id = GetProgramIdForProcessId(process_id);
+    std::vector<u8> bytes;
+    if (impl->arp_manager.GetProcessControlProperty(&bytes, title_id, process_id, true).IsError() ||
+        bytes.size() != sizeof(FileSys::RawNACP)) {
+        return nullptr;
+    }
+    return std::make_unique<FileSys::NACP>(
+        std::make_shared<FileSys::VectorVfsFile>(std::move(bytes)));
+}
+
 Loader::ResultStatus System::GetGameName(std::string& out) const {
     return impl->GetGameName(out);
 }
@@ -1028,6 +1054,10 @@ const System::CurrentBuildProcessID& System::GetApplicationProcessBuildID() cons
     return impl->build_id;
 }
 
+bool System::HasServiceManager() const {
+    return impl->service_manager != nullptr;
+}
+
 Service::SM::ServiceManager& System::ServiceManager() {
     return *impl->service_manager;
 }
@@ -1106,9 +1136,10 @@ void System::PushGeneralChannelData(std::vector<u8>&& data) {
 
 bool System::TryPopGeneralChannel(std::vector<u8>& out_data) {
     std::scoped_lock lk{impl->general_channel_mutex};
-    if (!impl->general_channel_event || impl->general_channel.empty()) {
+    if (impl->general_channel.empty()) {
         return false;
     }
+    impl->EnsureGeneralChannelInitialized(*this);
     out_data = std::move(impl->general_channel.back());
     impl->general_channel.pop_back();
     if (impl->general_channel.empty()) {

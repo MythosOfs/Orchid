@@ -6,7 +6,7 @@
 #include <random>
 #include <catch2/catch_test_macros.hpp>
 
-#include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
+#include "shader_recompiler/frontend/ampere/lower_to_maxwell_upstream.h"
 
 namespace {
 using Shader::Ampere::Instruction;
@@ -294,7 +294,6 @@ TEST_CASE("Ampere high IMAD adds a register pair before selecting the high word"
             const u32 expected = static_cast<u32>((u64{values[0]} * values[1] + addend) >> 32);
             machine.Run(lowered.instructions);
             REQUIRE(machine.Read(10) == expected);
-            if (values[0] == 214748336U) REQUIRE(expected == 214748364U);
             CheckUnchanged(before, machine, 10, 1);
         }
     }
@@ -412,6 +411,98 @@ TEST_CASE("Ampere runtime traps are not silently erased",
         }
     }
     REQUIRE(LowerToMaxwell(std::array{Instruction{{0xf95c, 0, 0, 0}}, Exit}));
+}
+
+TEST_CASE("Ampere register IMAD honors addend negation and the execution predicate",
+          "[video_core][ampere][integer_multiply][orbitals_imad]") {
+    constexpr Instruction captured{{0x02037224, 0x00000003, 0x078e0a05, 0x000fca00}};
+    const auto check = [](Instruction instruction, u32 expected) {
+        const auto lowered = LowerToMaxwell(std::array{instruction, Exit});
+        INFO(lowered.error);
+        REQUIRE(lowered);
+        auto machine = SeedMachine();
+        machine.registers[2] = 0x80000003U;
+        machine.registers[3] = 3;
+        machine.registers[5] = 12;
+        const auto before = machine;
+        machine.Run(lowered.instructions);
+        CHECK(machine.Read(3) == expected);
+        CheckUnchanged(before, machine, 3, 1);
+    };
+    check(captured, 0x7ffffffdU);
+
+    auto positive = captured;
+    positive.words[2] &= ~0x800U;
+    check(positive, 0x80000015U);
+
+    auto zero_addend = captured;
+    zero_addend.words[2] |= 0xffU;
+    check(zero_addend, 0x80000009U);
+    auto positive_zero = zero_addend;
+    positive_zero.words[2] &= ~0x800U;
+    const auto negated_zero = LowerToMaxwell(std::array{zero_addend, Exit});
+    const auto unnegated_zero = LowerToMaxwell(std::array{positive_zero, Exit});
+    REQUIRE(negated_zero);
+    REQUIRE(unnegated_zero);
+    CHECK(negated_zero.instructions.size() == unnegated_zero.instructions.size());
+
+    auto guarded = captured;
+    guarded.words[0] = (guarded.words[0] & ~0xf000U) | 0x1000U;
+    check(guarded, 0x7ffffffdU);
+    guarded.words[0] |= 0x8000U;
+    check(guarded, 3);
+
+    auto extended = captured;
+    extended.words[2] |= 0x400U;
+    CHECK_FALSE(LowerToMaxwell(std::array{extended, Exit}));
+
+    auto invalid_register_field = captured;
+    invalid_register_field.words[1] |= 0x100U;
+    const auto rejected = LowerToMaxwell(std::array{invalid_register_field, Exit});
+    CHECK_FALSE(rejected);
+    CHECK(rejected.error == "native integer register multiply mode");
+}
+
+TEST_CASE("Ampere fallback lowers register IMAD and output ISBERD together",
+          "[video_core][ampere][integer_multiply][orbitals_imad][mesh]") {
+    constexpr Instruction output_read{{0x1e237923, 0x00002400, 0x0000b800, 0x000e2400}};
+    constexpr Instruction imad{{0x02037224, 3, 0x078e0a05, 0x000fca00}};
+    const auto primary = LowerToMaxwell(std::array{imad, output_read, Exit});
+    REQUIRE_FALSE(primary);
+    REQUIRE(primary.error == "native stage buffer read outside geometry stage");
+
+    for (const u32 guard : {1U, 7U, 9U}) {
+        for (const u32 addend : {5U, 255U}) {
+            for (const bool negate : {false, true}) {
+                CAPTURE(guard, addend, negate);
+                auto instruction = imad;
+                instruction.words[0] = (imad.words[0] & ~0xf000U) | (guard << 12);
+                instruction.words[2] = 0x078e0200U | (u32{negate} << 11) | addend;
+                const auto lowered = Shader::Ampere::LowerToMaxwellUpstream(
+                    std::array{instruction, output_read, Exit});
+                INFO(lowered.error);
+                REQUIRE(lowered);
+                const auto read_offset = lowered.source_instruction_offsets.at(1);
+                REQUIRE(lowered.instructions.at(read_offset) == 0xefc0b00002471e23ULL);
+                CHECK(read_offset == (negate && addend != 255 ? 5U : 4U));
+
+                auto machine = SeedMachine();
+                machine.registers[2] = 0x80000003U;
+                machine.registers[3] = 3;
+                machine.registers[5] = 12;
+                const auto before = machine;
+                const u32 product = before.Read(2) * before.Read(3);
+                const u32 c = before.Read(addend);
+                machine.Run(std::span{lowered.instructions}.first(read_offset));
+                CHECK(machine.Read(3) == (guard == 9 ? 3U : product + (negate ? 0U - c : c)));
+                CheckUnchanged(before, machine, 3, 1);
+            }
+        }
+    }
+
+    auto extended = imad;
+    extended.words[2] |= 0x400U;
+    CHECK_FALSE(Shader::Ampere::LowerToMaxwellUpstream(std::array{extended, output_read, Exit}));
 }
 
 TEST_CASE("Ampere integer multiplication rejects unsupported modifiers",

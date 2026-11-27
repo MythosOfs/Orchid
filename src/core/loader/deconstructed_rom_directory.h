@@ -28,11 +28,6 @@ std::vector<std::pair<u64, FileSys::VirtualDir>> FindLooseAOC(
 std::vector<std::pair<u64, FileSys::VirtualDir>> FindLooseSiblingPrograms(
     const FileSys::VirtualDir& exefs_dir, u64 program_id);
 
-/// The main NSO an ExecuteProgram restart into `program_index` boots from a loose Switch 2
-/// Edition dump: the Switch 1 program (index 0) next to a program1 package, or program1
-/// (index 1) from the Switch 1 program. Sets `base_romfs_only` when index 0 falls back to the
-/// base ExeFS because there is no matching Switch 1 update executable. nullptr when no such
-/// program exists.
 FileSys::VirtualFile FindLooseProgramMain(const FileSys::VirtualFile& main,
                                           std::size_t program_index,
                                           bool* base_romfs_only = nullptr);
@@ -94,7 +89,6 @@ private:
     std::string romfs_version;            ///< "1.8.0" from the RomFS's Product.180 tables, if any
     u64 title_id{};
     bool override_update;
-    /// Program index 0 fell back to the base ExeFS, so newer update RomFS tiers must not be used.
     bool base_romfs_only{};
 
     Modules modules;

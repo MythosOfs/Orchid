@@ -17,6 +17,7 @@
 #include "common/hitch_diagnostic.h"
 #include "common/range_sets.inc"
 #include "common/unmapped_read_diagnostic.h"
+#include "shader_recompiler/exception.h"
 #include "video_core/buffer_cache/approximate_gpu_writes.h"
 #include "video_core/buffer_cache/buffer_cache_base.h"
 #include "video_core/buffer_cache/storage_buffer_descriptor.h"
@@ -719,9 +720,34 @@ void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index,
 
     const auto& cbufs = launch_desc.const_buffer_config;
     const GPUVAddr ssbo_addr = cbufs[cbuf_index].Address() + cbuf_offset;
+    const bool capturing = kepler_compute->DlssTraceCapturing();
+    std::optional<diag::Record> chain_record;
+    std::optional<diag::Scope> chain_scope;
+    if (capturing && !matching) {
+        chain_scope.emplace(chain_record.emplace());
+    }
     channel_state->compute_storage_buffers[ssbo_index] =
-        StorageBufferBinding(ssbo_addr, cbuf_index, is_written,
-                             kepler_compute->IsNativeMode(), matching && !trace->duplicate_descriptor);
+        StorageBufferBinding(ssbo_addr, cbuf_index, is_written, kepler_compute->IsNativeMode(),
+                             kepler_compute->IsDlssDispatch(),
+                             chain_scope.has_value() ||
+                                 (matching && !trace->duplicate_descriptor),
+                             chain_scope.has_value());
+    if (capturing) {
+        const auto& record = chain_scope ? *chain_record : *trace;
+        const Binding& bound = channel_state->compute_storage_buffers[ssbo_index];
+        std::optional<u64> next_word;
+        if (gpu_memory->IsFullyMappedRange(ssbo_addr + 8, sizeof(u64))) {
+            next_word = gpu_memory->Read<u64>(ssbo_addr + 8);
+        }
+        const bool is_dlss = kepler_compute->IsDlssDispatch();
+        kepler_compute->NoteDlssTraceSsbo({static_cast<u32>(ssbo_index), cbuf_index, cbuf_offset,
+                                           record.declared_word.value_or(0), next_word,
+                                           bound.physical_size ? bound.physical_size : bound.size,
+                                           bound.buffer_id != NULL_BUFFER_ID,
+                                           kepler_compute->IsNativeMode(), is_dlss,
+                                           bound.size_rule,
+                                           record.logical_size.value_or(bound.size)});
+    }
 }
 
 template <class P>
@@ -1492,8 +1518,8 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
         const u32 first = static_cast<u32>(pool.size());
         const bool prefer_sparse = runtime.PrefersSparseSources();
         for (const VirtualSegment& segment : segments) {
-            const BufferId buffer_id =
-                FindBuffer(segment.device_addr, segment.size, prefer_sparse);
+            const BufferId buffer_id = FindBuffer(segment.device_addr, segment.size, prefer_sparse,
+                                                  binding.native_compute);
             if (!buffer_id) {
                 pool.resize(first);
                 return;
@@ -1502,6 +1528,7 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
                 .buffer_id = buffer_id,
                 .device_addr = segment.device_addr,
                 .size = segment.size,
+                .native_compute = binding.native_compute,
             });
         }
         binding.segment_first = first;
@@ -1570,7 +1597,8 @@ void BufferCache<P>::RefreshMultiRangeSegments(std::span<MultiRangeSegment> pool
             bool all_live = true;
             for (MultiRangeSegment& segment : pool) {
                 if (!segment.buffer_id) {
-                    segment.buffer_id = FindBuffer(segment.device_addr, segment.size, prefer_sparse);
+                    segment.buffer_id = FindBuffer(segment.device_addr, segment.size, prefer_sparse,
+                                                   segment.native_compute);
                     all_live = false;
                 }
             }
@@ -1737,14 +1765,27 @@ void BufferCache<P>::BindHostComputeStorageBuffers() {
         Binding& binding = channel_state->compute_storage_buffers[index];
         const bool is_written =
             ((channel_state->written_compute_storage_buffers >> index) & 1) != 0;
+        const bool capturing = kepler_compute && kepler_compute->DlssTraceCapturing();
         if (BindMultiRangeStorage(binding, is_written, compute_segments)) {
             if (matching)
                 trace->binding_state = diag::BindingState::MultiRange;
+            if (capturing) {
+                u64 host_span = 0;
+                for (u32 segment = 0; segment < binding.segment_count; ++segment) {
+                    host_span += compute_segments[binding.segment_first + segment].size;
+                }
+                const MultiRangeSegment& first = compute_segments[binding.segment_first];
+                const u32 source_offset =
+                    slot_buffers[first.buffer_id].Offset(first.device_addr);
+                kepler_compute->NoteDlssTraceSsboHost(index, true, 2, 0, host_span,
+                                                      binding.segment_count, source_offset);
+            }
             return;
         }
         const u32 size = binding.physical_size ? binding.physical_size : binding.size;
         if (!binding.buffer_id && size != 0) {
-            binding.buffer_id = FindBuffer(binding.device_addr, size, false);
+            binding.buffer_id =
+                FindBuffer(binding.device_addr, size, false, binding.native_compute);
         }
         Buffer& buffer = slot_buffers[binding.buffer_id];
         TouchBuffer(buffer, binding.buffer_id);
@@ -1752,6 +1793,12 @@ void BufferCache<P>::BindHostComputeStorageBuffers() {
 
         const u32 offset = buffer.Offset(binding.device_addr);
         buffer.MarkUsage(offset, size);
+        if (capturing) {
+            const bool bound = binding.buffer_id != NULL_BUFFER_ID && size != 0;
+            kepler_compute->NoteDlssTraceSsboHost(index, bound, bound ? u8{1} : u8{0},
+                                                  bound ? offset : 0, bound ? size : 0,
+                                                  bound ? 1 : 0, bound ? offset : 0);
+        }
 
         if (is_written) {
             // Native compute (physical_size set) only has a guessed extent.
@@ -1847,8 +1894,9 @@ void BufferCache<P>::RefreshMultiRangeSegments(std::vector<MultiRangeSegment>& p
             bool resolved = false;
             for (MultiRangeSegment& segment : pool) {
                 if (!segment.buffer_id) {
-                    segment.buffer_id = FindBuffer(segment.device_addr, segment.size,
-                                                   runtime.PrefersSparseSources());
+                    segment.buffer_id =
+                        FindBuffer(segment.device_addr, segment.size,
+                                   runtime.PrefersSparseSources(), segment.native_compute);
                     resolved = true;
                 }
             }
@@ -2094,7 +2142,8 @@ void BufferCache<P>::UpdateComputeStorageBuffers() {
         // Resolve buffer
         Binding& binding = channel_state->compute_storage_buffers[index];
         const u32 physical_size = binding.physical_size ? binding.physical_size : binding.size;
-        binding.buffer_id = FindBuffer(binding.device_addr, physical_size, false);
+        binding.buffer_id =
+            FindBuffer(binding.device_addr, physical_size, false, binding.native_compute);
         const bool is_written =
             ((channel_state->written_compute_storage_buffers >> index) & 1) != 0;
         ResolveMultiRangeStorage(binding, is_written, compute_segments);
@@ -2337,7 +2386,8 @@ void BufferCache<P>::Nx2NoteListHostWrite(DAddr device_addr, u64 size) {
 }
 
 template <class P>
-BufferId BufferCache<P>::FindBuffer(DAddr device_addr, u32 size, bool sparse_compatible) {
+BufferId BufferCache<P>::FindBuffer(DAddr device_addr, u32 size, bool sparse_compatible,
+                                    bool native_reject) {
     const u64 page = device_addr >> CACHING_PAGEBITS;
     if (device_addr == 0 || page >= page_table.size()) {
         return NULL_BUFFER_ID;
@@ -2361,7 +2411,7 @@ BufferId BufferCache<P>::FindBuffer(DAddr device_addr, u32 size, bool sparse_com
             }
         }
     }
-    return CreateBuffer(device_addr, size, sparse_compatible);
+    return CreateBuffer(device_addr, size, sparse_compatible, native_reject);
 }
 
 template <class P>
@@ -2379,6 +2429,7 @@ typename BufferCache<P>::OverlapResult BufferCache<P>::ResolveOverlaps(DAddr dev
                                                                        u32 wanted_size) {
     static constexpr int STREAM_LEAP_THRESHOLD = 16;
     boost::container::small_vector<BufferId, 16> overlap_ids;
+    boost::container::small_vector<std::pair<u64, BufferId>, 4> stale_pages;
     DAddr begin = device_addr;
     DAddr end = device_addr + wanted_size;
     int stream_score = 0;
@@ -2404,6 +2455,7 @@ typename BufferCache<P>::OverlapResult BufferCache<P>::ResolveOverlaps(DAddr dev
     if (begin == 0) {
         return OverlapResult{
             .ids = std::move(overlap_ids),
+            .stale_pages = std::move(stale_pages),
             .begin = begin,
             .end = end,
             .has_stream_leap = has_stream_leap,
@@ -2411,6 +2463,9 @@ typename BufferCache<P>::OverlapResult BufferCache<P>::ResolveOverlaps(DAddr dev
     }
     for (; device_addr >> CACHING_PAGEBITS < Common::DivCeil(end, CACHING_PAGESIZE);
          device_addr += CACHING_PAGESIZE) {
+        if constexpr (requires { runtime.overlap_pages_scanned; }) {
+            ++runtime.overlap_pages_scanned;
+        }
         const BufferId overlap_id = page_table[device_addr >> CACHING_PAGEBITS];
         if (!overlap_id) {
             continue;
@@ -2421,9 +2476,10 @@ typename BufferCache<P>::OverlapResult BufferCache<P>::ResolveOverlaps(DAddr dev
             static u32 stale_logs = 0;
             if (stale_logs < 16) {
                 ++stale_logs;
-                LOG_ERROR(HW_GPU, "Stale buffer page: device_addr={:#x} buffer_id={}",
-                          device_addr, overlap_id.index);
+                LOG_ERROR(HW_GPU, "Stale buffer page: device_addr={:#x} buffer_id={}", device_addr,
+                          overlap_id.index);
             }
+            stale_pages.emplace_back(device_addr, overlap_id);
             page_table[device_addr >> CACHING_PAGEBITS] = BufferId{};
             continue;
         }
@@ -2431,8 +2487,8 @@ typename BufferCache<P>::OverlapResult BufferCache<P>::ResolveOverlaps(DAddr dev
         if (overlap.IsPicked()) {
             continue;
         }
-        overlap_ids.push_back(overlap_id);
         overlap.Pick();
+        overlap_ids.push_back(overlap_id);
         const DAddr overlap_device_addr = overlap.CpuAddr();
         const bool expands_left = overlap_device_addr < begin;
         if (expands_left) {
@@ -2458,6 +2514,7 @@ typename BufferCache<P>::OverlapResult BufferCache<P>::ResolveOverlaps(DAddr dev
     }
     return OverlapResult{
         .ids = std::move(overlap_ids),
+        .stale_pages = std::move(stale_pages),
         .begin = begin,
         .end = end,
         .has_stream_leap = has_stream_leap,
@@ -2490,14 +2547,29 @@ void BufferCache<P>::JoinOverlap(BufferId new_buffer_id, BufferId overlap_id,
 
 template <class P>
 BufferId BufferCache<P>::CreateBuffer(DAddr device_addr, u32 wanted_size,
-                                      bool sparse_compatible) {
+                                      bool sparse_compatible, bool native_reject) {
+    const DAddr device_addr_end = Common::AlignUp(device_addr + u64{wanted_size}, CACHING_PAGESIZE);
+    device_addr = Common::AlignDown(device_addr, CACHING_PAGESIZE);
+    if (native_reject && device_addr_end - device_addr > std::numeric_limits<u32>::max()) {
+        throw Shader::RuntimeError{"native compute allocation span {:#x} is not u32",
+                                   device_addr_end - device_addr};
+    }
+    wanted_size = static_cast<u32>(device_addr_end - device_addr);
+    const OverlapResult overlap = ResolveOverlaps(device_addr, wanted_size);
+    const u64 merged_span = overlap.end - overlap.begin;
+    if (native_reject && merged_span > std::numeric_limits<u32>::max()) {
+        for (const BufferId overlap_id : overlap.ids) {
+            slot_buffers[overlap_id].Unpick();
+        }
+        for (const auto& [page_addr, stale_id] : overlap.stale_pages) {
+            page_table[page_addr >> CACHING_PAGEBITS] = stale_id;
+        }
+        throw Shader::RuntimeError{"native compute merged buffer span {:#x} is not u32",
+                                   merged_span};
+    }
     // The synchronized-range tables hold Buffer pointers and ids that this may move or reuse.
     nx2_synced_ranges.fill({});
     nx2_synced_vertex_buffers.fill({});
-    DAddr device_addr_end = Common::AlignUp(device_addr + wanted_size, CACHING_PAGESIZE);
-    device_addr = Common::AlignDown(device_addr, CACHING_PAGESIZE);
-    wanted_size = static_cast<u32>(device_addr_end - device_addr);
-    const OverlapResult overlap = ResolveOverlaps(device_addr, wanted_size);
     const u32 size = static_cast<u32>(overlap.end - overlap.begin);
     const BufferId new_buffer_id =
         slot_buffers.insert(runtime, overlap.begin, size, sparse_compatible);
@@ -2995,47 +3067,104 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
 template <class P>
 Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
                                              bool is_written, bool native_compute,
-                                             bool diagnostic_target) const {
+                                             bool dlss_dispatch, bool diagnostic_target,
+                                             bool allow_cached) const {
     namespace diag = ComputeBindingDiagnostic;
     auto* const trace = diagnostic_target ? diag::current : nullptr;
-    const auto descriptor = ReadStorageBufferDescriptor(*gpu_memory, ssbo_addr, native_compute);
+    const auto descriptor = ReadStorageBufferDescriptor(*gpu_memory, ssbo_addr, dlss_dispatch);
     const GPUVAddr gpu_addr = descriptor[0];
-    if (trace)
+    if (trace) {
         trace->pointer = gpu_addr;
+        trace->declared_word = descriptor[1];
+    }
 
     if (gpu_addr == 0) {
         if (trace)
             trace->binding_state = diag::BindingState::NullPointer;
         return NULL_BINDING;
     }
+    // The device ranges are reusable while the page table is stable. A legacy remap can
+    // be inside its rasterizer callback with some pages already changed.
+    const auto generation = gpu_memory->StableMappingGeneration();
+    if ((trace && !allow_cached) || !generation) {
+        return ResolveStorageBufferBinding(descriptor, cbuf_index, is_written, native_compute,
+                                           dlss_dispatch, trace);
+    }
+    const StorageBindingKey key{
+        .address_space = gpu_memory->GetID(),
+        .generation = *generation,
+        .pointer = gpu_addr,
+        .next_word = descriptor[1],
+        .alignment = runtime.GetStorageBufferAlignment(),
+        .is_written = is_written,
+        .native_compute = native_compute,
+        .native_limit = native_compute ? (std::min)(MaxStorageBufferRange(),
+                                                  u64{std::numeric_limits<u32>::max()})
+                                       : u64{0},
+        .dlss_dispatch = dlss_dispatch,
+    };
+    if (const Binding* const cached = storage_bindings.Find(key)) {
+        return *cached;
+    }
+    const Binding binding = ResolveStorageBufferBinding(descriptor, cbuf_index, is_written,
+                                                        native_compute, dlss_dispatch, nullptr);
+    storage_bindings.Insert(key, binding);
+    return binding;
+}
 
-    const auto size = [&]() -> u32 {
-        const u64 layout_size = gpu_memory->GetMemoryLayoutSize(gpu_addr);
-        if (trace)
-            trace->layout_size = layout_size;
-        // Keep the existing NVN/graphics behaviour; bare pointers must be capped before
-        // conversion, since a kind range can be 4 GiB or larger.
-        const u64 memory_layout_size =
-            native_compute ? layout_size : static_cast<u32>(layout_size);
-        // Native compute pointers are bare; the next word is another shader parameter.
-        const u64 next_qword = descriptor[1];
-        const u32 limit = StorageBufferSizeLimit(memory_layout_size, next_qword, native_compute);
+template <class P>
+u64 BufferCache<P>::MaxStorageBufferRange() const {
+    if constexpr (requires { runtime.GetMaxStorageBufferRange(); }) {
+        return static_cast<u64>(runtime.GetMaxStorageBufferRange());
+    }
+    return std::numeric_limits<u32>::max();
+}
+
+template <class P>
+Binding BufferCache<P>::ResolveStorageBufferBinding(
+    const std::array<u64, 2>& descriptor, u32 cbuf_index, bool is_written, bool native_compute,
+    bool dlss_dispatch, ComputeBindingDiagnostic::Record* trace) const {
+    namespace diag = ComputeBindingDiagnostic;
+    const GPUVAddr gpu_addr = descriptor[0];
+
+    const u64 layout_size = gpu_memory->GetMemoryLayoutSize(gpu_addr);
+    if (trace)
+        trace->layout_size = layout_size;
+    // Keep the existing NVN/graphics behaviour; bare pointers must be capped before
+    // conversion, since a kind range can be 4 GiB or larger.
+    const u64 memory_layout_size =
+        native_compute ? layout_size : static_cast<u32>(layout_size);
+    // Only a DLSS dispatch's pointer is bare; other bindings read a declared size word.
+    const auto [limit, size_rule] =
+        StorageBufferSizeWithRule(memory_layout_size, descriptor[1], dlss_dispatch);
+    if (trace)
+        trace->size_rule = size_rule;
+
+    // Alignment only applies to the offset of the buffer
+    const u32 alignment = runtime.GetStorageBufferAlignment();
+    const GPUVAddr aligned_gpu_addr = Common::AlignDown(gpu_addr, alignment);
+    const u64 aligned_offset = gpu_addr - aligned_gpu_addr;
+    const u64 max_range =
+        (std::min)(u64{std::numeric_limits<u32>::max()}, MaxStorageBufferRange());
+    if (native_compute && aligned_offset + u64{limit} > max_range) {
+        throw Shader::RuntimeError{"native compute storage range {:#x} exceeds backend limit {:#x}",
+                                   aligned_offset + u64{limit}, max_range};
+    }
+    const u32 size = [&]() -> u32 {
         if (native_compute && limit != 0) {
             const auto ranges = gpu_memory->GetSubmappedRange(gpu_addr, limit);
             return StorageBufferMappedPrefix(gpu_addr, limit, ranges);
         }
         return limit;
     }();
-
-    // Alignment only applies to the offset of the buffer
-    const u32 alignment = runtime.GetStorageBufferAlignment();
-    const GPUVAddr aligned_gpu_addr = Common::AlignDown(gpu_addr, alignment);
     if (trace) {
         trace->selected_size = size;
         trace->alignment = alignment;
         trace->aligned_gpu = aligned_gpu_addr;
     }
-    const u32 aligned_size = static_cast<u32>(gpu_addr - aligned_gpu_addr) + size;
+    const u32 aligned_size =
+        native_compute ? StorageBufferAlignedSize(aligned_offset, size, max_range)
+                       : static_cast<u32>(aligned_offset) + size;
 
     const std::optional<DAddr> aligned_device_addr = gpu_memory->GpuToCpuAddress(aligned_gpu_addr);
     if (!aligned_device_addr || size == 0) {
@@ -3057,10 +3186,9 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
     // The end address used for size calculation does not need to be aligned
     const DAddr cpu_end = Common::AlignUp(*device_addr + size, Core::DEVICE_PAGESIZE);
 
-    u32 binding_size = static_cast<u32>(cpu_end - *aligned_device_addr);
-    if (is_written || native_compute) {
-        binding_size = aligned_size;
-    }
+    const u32 binding_size = (is_written || native_compute)
+        ? aligned_size
+        : static_cast<u32>(cpu_end - *aligned_device_addr);
     // Keep a safe fallback if multi-range storage cannot be used (including non-sparse writes).
     // Starting from the aligned address also checks that the alignment prefix is contiguous.
     const u32 physical_size = native_compute
@@ -3081,6 +3209,8 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
         .size = binding_size,
         .buffer_id = BufferId{},
         .physical_size = physical_size,
+        .native_compute = native_compute,
+        .size_rule = size_rule,
     };
     return binding;
 }

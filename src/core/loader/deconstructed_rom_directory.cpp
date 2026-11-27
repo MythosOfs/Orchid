@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include "common/logging.h"
@@ -199,8 +200,6 @@ bool EqualsIgnoreCase(std::string_view a, std::string_view b) {
            });
 }
 
-// The base/ folder of the dump holding exefs_dir: on the sidecar chain itself
-// (base/program/1/... dumps) or next to the storage root.
 FileSys::VirtualDir FindLooseBaseDirectory(const FileSys::VirtualDir& exefs_dir) {
     const auto sidecars = FindSidecarDirs(exefs_dir);
     for (const auto& dir : sidecars) {
@@ -239,9 +238,6 @@ FileSys::VirtualFile ProgramIndexMain(const FileSys::VirtualDir& programs, std::
     return PackageMainFile(FindSubdirectory(programs, index));
 }
 
-// program1 can be consolidated directly in a version folder, nested in program/, or represented
-// as numbered program/1. Resolve the same shapes regardless of whether `package` is the version
-// folder or the program wrapper.
 FileSys::VirtualFile EditionMainInPackage(const FileSys::VirtualDir& package) {
     if (const auto direct = PackageMainFile(FindSubdirectory(package, "program1"))) {
         return direct;
@@ -265,8 +261,6 @@ FileSys::VirtualFile Switch1MainInPackage(const FileSys::VirtualDir& package) {
     return PackageMainFile(package);
 }
 
-// Version folder of the newest Switch 1 update in the dump holding exefs_dir: updates/ first,
-// then the upgrade/ alias, newest version first. nullptr when the dump keeps none.
 FileSys::VirtualDir NewestSwitch1Update(const FileSys::VirtualDir& exefs_dir) {
     const auto storage = FindSidecarDirs(exefs_dir).back();
     for (const auto name : {std::string_view{"updates"}, std::string_view{"upgrade"}}) {
@@ -280,10 +274,6 @@ FileSys::VirtualDir NewestSwitch1Update(const FileSys::VirtualDir& exefs_dir) {
     return nullptr;
 }
 
-// Program index 0 of a running consolidated Switch 2 Edition package
-// (<version>/program1 or <version>/program/program1): the Switch 1 program of the same
-// version, whose RomFS is that version's romfs/ over base/romfs. A wrapped package uses a
-// program/0 sibling when the dump has one. nullptr for any other program.
 FileSys::VirtualDir FindEditionProgramZeroRomFS(const FileSys::VirtualDir& exefs_dir) {
     const auto package = exefs_dir != nullptr ? exefs_dir->GetParentDirectory() : nullptr;
     if (package == nullptr || !EqualsIgnoreCase(package->GetName(), "program1")) {
@@ -296,8 +286,6 @@ FileSys::VirtualDir FindEditionProgramZeroRomFS(const FileSys::VirtualDir& exefs
         }
         version = version->GetParentDirectory();
     }
-    // Without a Switch 1 program in its own version folder, program 0 is the dump's newest
-    // Switch 1 update (updates/<v>/exefs next to an upgrade/<v>/program1 edition).
     const auto switch1_update = Switch1MainInPackage(version) == nullptr
                                     ? NewestSwitch1Update(exefs_dir)
                                     : nullptr;
@@ -315,9 +303,6 @@ FileSys::VirtualDir FindEditionProgramZeroRomFS(const FileSys::VirtualDir& exefs
     return FileSys::LayeredVfsDirectory::MakeLayeredDirectory(std::move(tiers));
 }
 
-// A program1 package whose version folder also holds the Switch 1 program (program/0 or the
-// version's own exefs/). Only then is program1/romfs the edition's whole volume; otherwise it
-// stays layered over the update and base data like before.
 bool HasSwitch1ProgramBeside(const FileSys::VirtualDir& exefs_dir) {
     const auto package = exefs_dir != nullptr ? exefs_dir->GetParentDirectory() : nullptr;
     if (package == nullptr || !EqualsIgnoreCase(package->GetName(), "program1")) {
@@ -344,7 +329,7 @@ bool IsWithinDirectory(FileSys::VirtualDir dir, const FileSys::VirtualDir& paren
     return false;
 }
 
-} // namespace
+}
 
 FileSys::VirtualFile FindLooseProgramMain(const FileSys::VirtualFile& main,
                                           std::size_t program_index, bool* base_romfs_only) {
@@ -364,9 +349,6 @@ FileSys::VirtualFile FindLooseProgramMain(const FileSys::VirtualFile& main,
 
     if (program_index == 0) {
         if (!current_edition) {
-            // A program already selected as index 0 stays selected on an explicit same-index
-            // restart. If it is the base program, however, find the edition update's matching
-            // Switch 1 executable or mark that its RomFS must remain base-only.
             const auto base = FindLooseBaseDirectory(exefs);
             if (!IsWithinDirectory(exefs, base)) {
                 return main;
@@ -390,8 +372,6 @@ FileSys::VirtualFile FindLooseProgramMain(const FileSys::VirtualFile& main,
             return main;
         }
 
-        // The Switch 1 program of the same version: a program/0 sibling, the version folder's
-        // own exefs/, or the base program when the dump keeps no updated one.
         auto version = numbered_program ? package_parent->GetParentDirectory()
                                         : package->GetParentDirectory();
         if (numbered_program) {
@@ -429,8 +409,6 @@ FileSys::VirtualFile FindLooseProgramMain(const FileSys::VirtualFile& main,
             }
         }
         const auto storage = FindSidecarDirs(exefs).back();
-        // Match ResolveLooseProgramPath: upgrade/ is checked before updates/, and each storage
-        // tier is searched newest-first. EditionMainInPackage handles direct and wrapped forms.
         for (const auto name : {std::string_view{"upgrade"}, std::string_view{"updates"}}) {
             const auto updates = FindSubdirectory(storage, name);
             for (const auto& [version, version_dir] : OrderedUpdateVersionDirs(updates)) {
@@ -442,7 +420,6 @@ FileSys::VirtualFile FindLooseProgramMain(const FileSys::VirtualFile& main,
         return nullptr;
     }
 
-    // Multi-program titles dumped as numbered program/<n> folders.
     return numbered_program ? ProgramIndexMain(package_parent, std::to_string(program_index))
                             : nullptr;
 }
@@ -450,7 +427,6 @@ FileSys::VirtualFile FindLooseProgramMain(const FileSys::VirtualFile& main,
 namespace {
 
 // RomFS for a loose ExeFS, mounted as a cascading fallback over the dump's tiers:
-//
 //   1. program tier: <package>/romfs, the companion folder of the running exefs/
 //      folder (program/1/romfs for Switch 2 Edition dumps, often structurally empty
 //      because a cross-gen upgrade only adds code)
@@ -464,12 +440,6 @@ namespace {
 // copied anywhere: the layered mount aliases the tier files and the built image keeps
 // lazy views into them.
 //
-// Exception: a consolidated program1 package with its own romfs/ and a Switch 1 program in the
-// same version folder (HasSwitch1ProgramBeside) mounts that romfs alone, as on hardware; the
-// game reaches the Switch 1 data through program index 0 (FindLooseSiblingPrograms). Games
-// probe for this: Super Mario Bros. Wonder mounts program 0 and its upgrade pack only when
-// content:/System/AddressTable is missing, and without them its Switch 2 heap table is
-// absent and boot ends in a null allocation.
 FileSys::VirtualFile FindLooseRomFS(const FileSys::VirtualDir& exefs_dir,
                                    bool base_romfs_only = false) {
     if (exefs_dir == nullptr) {
@@ -554,7 +524,6 @@ FileSys::VirtualFile FindLooseRomFS(const FileSys::VirtualDir& exefs_dir,
             }
         }
 
-        // 3. Base tier.
         base_dir = FindLooseBaseDirectory(exefs_dir);
     }
     if (own_volume) {
@@ -666,6 +635,17 @@ std::string RomFSProductVersion(const FileSys::VirtualDir& romfs_dir) {
     return fmt::format("{}.{}.{}", best[0], best[1], best[2]);
 }
 
+// A folder name that is entirely a decimal number fitting u64; std::stoull would throw on a
+// longer one and abort the boot.
+std::optional<u64> ParseDecimalName(std::string_view name) {
+    u64 value{};
+    const auto parsed = std::from_chars(name.data(), name.data() + name.size(), value);
+    if (name.empty() || parsed.ec != std::errc{} || parsed.ptr != name.data() + name.size()) {
+        return std::nullopt;
+    }
+    return value;
+}
+
 } // namespace
 
 // Extracted add-on content of a loose dump: <game>/dlc/<aoc title id>/<version>/romfs. Switch 2
@@ -693,8 +673,8 @@ std::vector<std::pair<u64, FileSys::VirtualDir>> FindLooseAOC(const FileSys::Vir
         FileSys::VirtualDir romfs_dir;
         u64 best_version = 0;
         for (const auto& version_dir : aoc_dir->GetSubdirectories()) {
-            const auto& version = version_dir->GetName();
-            if (version.empty() || version.find_first_not_of("0123456789") != std::string::npos) {
+            const auto version = ParseDecimalName(version_dir->GetName());
+            if (!version) {
                 continue;
             }
             auto candidate = version_dir->GetSubdirectory("romfs");
@@ -722,22 +702,22 @@ std::vector<std::pair<u64, FileSys::VirtualDir>> FindLooseAOC(const FileSys::Vir
             if (const auto updates = version_dir->GetSubdirectory("updates")) {
                 u64 best_patch = 0;
                 for (const auto& patch_dir : updates->GetSubdirectories()) {
-                    const auto& patch = patch_dir->GetName();
-                    if (patch.empty() || patch.find_first_not_of("0123456789") != std::string::npos) {
+                    const auto patch = ParseDecimalName(patch_dir->GetName());
+                    if (!patch) {
                         continue;
                     }
                     const auto programs = patch_dir->GetSubdirectory("program");
                     const auto zero = programs != nullptr ? programs->GetSubdirectory("0") : nullptr;
                     const auto patched = zero != nullptr ? zero->GetSubdirectory("romfs") : nullptr;
-                    if (patched != nullptr && std::stoull(patch) >= best_patch) {
+                    if (patched != nullptr && *patch >= best_patch) {
                         candidate = patched;
-                        best_patch = std::stoull(patch);
+                        best_patch = *patch;
                     }
                 }
             }
-            if (candidate != nullptr && (romfs_dir == nullptr || std::stoull(version) >= best_version)) {
+            if (candidate != nullptr && (romfs_dir == nullptr || *version >= best_version)) {
                 romfs_dir = candidate;
-                best_version = std::stoull(version);
+                best_version = *version;
             }
         }
         if (romfs_dir == nullptr) {
@@ -877,7 +857,8 @@ const FileSys::VirtualFile& AppLoader_DeconstructedRomDirectory::LooseRomFS() {
 }
 
 FileType AppLoader_DeconstructedRomDirectory::IdentifyType(const FileSys::VirtualFile& dir_file) {
-    if (FileSys::IsDirectoryExeFS(dir_file->GetContainingDirectory())) {
+    const auto directory = dir_file->GetContainingDirectory();
+    if (directory && FileSys::IsDirectoryExeFS(directory)) {
         return FileType::DeconstructedRomDirectory;
     }
 
@@ -924,7 +905,6 @@ AppLoader_DeconstructedRomDirectory::LoadResult AppLoader_DeconstructedRomDirect
             boot_content.push_back({id, FileSys::ContentRecordType::Program, std::move(program)});
         }
     }
-    FileSys::SetBootContent(std::move(boot_content));
 
     if (override_update) {
         const FileSys::PatchManager patch_manager(
@@ -1044,10 +1024,13 @@ AppLoader_DeconstructedRomDirectory::LoadResult AppLoader_DeconstructedRomDirect
 
     if (standalone) {
         // Without this, fsp-srv SetCurrentProcess fails with ResultTargetNotFound.
-        system.GetFileSystemController().RegisterProcess(
-            process.GetProcessId(), metadata.GetTitleID(),
-            std::make_shared<FileSys::RomFSFactory>(*this, system.GetContentProvider(),
-                                                    system.GetFileSystemController()));
+        auto& fs = system.GetFileSystemController();
+        if (fs.RegisterProcess(process.GetProcessId(), metadata.GetTitleID(),
+                std::make_shared<FileSys::RomFSFactory>(*this, system.GetContentProvider(), fs))
+                .IsError() ||
+            fs.SetProcessBootContent(process.GetProcessId(), std::move(boot_content)).IsError()) {
+            return {ResultStatus::ErrorNotInitialized, {}};
+        }
     }
 
     is_loaded = true;
@@ -1074,7 +1057,8 @@ ResultStatus AppLoader_DeconstructedRomDirectory::ReadIcon(std::vector<u8>& out_
 }
 
 ResultStatus AppLoader_DeconstructedRomDirectory::ReadProgramMetadata(FileSys::ProgramMetadata& out) {
-    const auto npdm = dir != nullptr ? dir->GetFile("main.npdm") : nullptr;
+    const auto exefs = dir ? dir : (file ? file->GetContainingDirectory() : nullptr);
+    const auto npdm = exefs ? exefs->GetFile("main.npdm") : nullptr;
     if (npdm == nullptr) {
         return ResultStatus::ErrorMissingNPDM;
     }

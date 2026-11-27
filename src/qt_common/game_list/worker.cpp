@@ -23,6 +23,7 @@
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/file_sys/card_image.h"
+#include "core/file_sys/common_funcs.h"
 #include "core/file_sys/content_archive.h"
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/fs_filesystem.h"
@@ -32,6 +33,7 @@
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/submission_package.h"
 #include "core/loader/loader.h"
+#include "core/loader/nx.h"
 #include "core/loader/loose_directory.h"
 
 #include "qt_common/config/uisettings.h"
@@ -56,37 +58,6 @@ struct PendingRow {
         return std::exchange(items, {});
     }
 };
-
-QString GetGameListCachedObject(const std::string& filename, const std::string& ext,
-                                const std::function<QString()>& generator) {
-    if (!UISettings::values.cache_game_list || filename == "0000000000000000") {
-        return generator();
-    }
-
-    const auto path =
-        Common::FS::PathToUTF8String(Common::FS::GetEdenPath(Common::FS::EdenPath::CacheDir) /
-                                     "game_list" / fmt::format("{}.{}", filename, ext));
-
-    void(Common::FS::CreateParentDirs(path));
-
-    if (!Common::FS::Exists(path)) {
-        const auto str = generator();
-
-        QFile file{QString::fromStdString(path)};
-        if (file.open(QFile::WriteOnly)) {
-            file.write(str.toUtf8());
-        }
-
-        return str;
-    }
-
-    QFile file{QString::fromStdString(path)};
-    if (file.open(QFile::ReadOnly)) {
-        return QString::fromUtf8(file.readAll());
-    }
-
-    return generator();
-}
 
 std::pair<std::vector<u8>, std::string> GetGameListCachedObject(
     const std::string& filename, const std::string& ext,
@@ -185,7 +156,7 @@ QString FormatGameName(const std::string& physical_name) {
     return physical_name_as_qstring;
 }
 
-// Loose ExeFS dumps (<game>/exefs/main, <game>/base/exefs/main, updates in
+// Loose ExeFS dumps (<game>/main, <game>/exefs/main, <game>/base/exefs/main, updates in
 // <game>/updates/<title id>/exefs/main) have no control data, so they are named after their
 // game folder.
 QString LooseExeFSName(const std::string& physical_name) {
@@ -197,7 +168,10 @@ QString LooseExeFSName(const std::string& physical_name) {
         }
     }
     QDir dir = QFileInfo(QString::fromStdString(physical_name)).dir();
-    if (dir.dirName().compare(QStringLiteral("exefs"), Qt::CaseInsensitive) != 0 || !dir.cdUp()) {
+    if (dir.dirName().compare(QStringLiteral("exefs"), Qt::CaseInsensitive) != 0) {
+        return dir.dirName();
+    }
+    if (!dir.cdUp()) {
         return {};
     }
 
@@ -272,16 +246,18 @@ QList<QStandardItem*> MakeGameListEntry(const std::string& path, const std::stri
                                         const std::size_t size, const std::vector<u8>& icon,
                                         Loader::AppLoader& loader, u64 program_id,
                                         const PlayTime::PlayTimeManager& play_time_manager,
-                                        const FileSys::PatchManager& patch) {
+                                        const FileSys::PatchManager& patch,
+                                        GameListPatchCache& patch_cache) {
     auto const file_type = loader.GetFileType();
     auto const file_type_string = QString::fromStdString(Loader::GetFileTypeString(file_type));
 
-    // NUP metadata belongs to the file, not the title-ID-only persistent cache.
+    // NX and NUP metadata belongs to the file, not the title-ID-only persistent cache.
     QString patch_versions =
-        file_type == Loader::FileType::NUP
+        (file_type == Loader::FileType::NUP || file_type == Loader::FileType::NX)
             ? FormatPatchNameVersions(patch, loader, loader.IsRomFSUpdatable())
-            : GetGameListCachedObject(
-                  fmt::format("{:016X}", patch.GetTitleID()), "pv.txt", [&patch, &loader] {
+            : patch_cache.Get(
+                  patch.GetTitleID(), UISettings::values.cache_game_list.GetValue(),
+                  [&patch, &loader] {
                       return FormatPatchNameVersions(patch, loader, loader.IsRomFSUpdatable());
                   });
 
@@ -296,6 +272,37 @@ QList<QStandardItem*> MakeGameListEntry(const std::string& path, const std::stri
     };
 }
 } // Anonymous namespace
+
+QString LooseDumpName(FileSys::VfsFilesystem& vfs, const std::string& physical_name,
+                      u64 program_id) {
+    if (!IsExtractedNCAMain(physical_name)) {
+        return {};
+    }
+    std::string name = LooseExeFSName(physical_name).toStdString();
+    const QString main_dir = QFileInfo(QString::fromStdString(physical_name)).dir().dirName();
+    if (main_dir.compare(QStringLiteral("exefs"), Qt::CaseInsensitive) != 0) {
+        return QString::fromStdString(name);
+    }
+    // A Switch 2 program dumped as an "update" of a Switch 1 base (Red Dead
+    // Redemption) is the game's Switch 2 Edition; say so instead of "(update)".
+    constexpr std::string_view UpdateSuffix = " (update)";
+    const auto game_dir = std::filesystem::path{Common::FS::ToU8String(physical_name)}
+                              .parent_path()
+                              .parent_path()
+                              .parent_path()
+                              .parent_path();
+    FileSys::ProgramMetadata base_meta;
+    const auto base_npdm = vfs.OpenFile(
+        Common::FS::PathToUTF8String(game_dir / "base" / "exefs" / "main.npdm"),
+        FileSys::OpenMode::Read);
+    if ((program_id >> 56) == 0x04 && name.ends_with(UpdateSuffix) && base_npdm != nullptr &&
+        base_meta.Load(base_npdm) == Loader::ResultStatus::Success &&
+        (base_meta.GetTitleID() >> 56) == 0x01) {
+        name.replace(name.size() - UpdateSuffix.size(), UpdateSuffix.size(),
+                     " (Switch 2 Edition)");
+    }
+    return QString::fromStdString(name);
+}
 
 GameListWorker::GameListWorker(FileSys::VirtualFilesystem vfs_,
                                FileSys::ManualContentProvider* provider_,
@@ -405,7 +412,7 @@ void GameListWorker::AddTitlesToGameList(GameListDir* parent_dir, GameListItemTy
         }
 
         auto entry = MakeGameListEntry(file->GetFullPath(), name, file->GetSize(), icon, *loader,
-                                       program_id, play_time_manager, patch);
+                                       program_id, play_time_manager, patch, patch_cache);
         auto pending = std::make_shared<PendingRow>(std::move(entry));
         RecordEvent([=](GameListModel* model) { model->AddEntry(pending->Release(), parent_dir); });
     }
@@ -432,9 +439,7 @@ void GameListWorker::ScanFileSystem(ScanTarget target, const std::vector<std::fi
         }
 
         if (target == ScanTarget::PopulateGameList &&
-            (file_type == Loader::FileType::XCI || file_type == Loader::FileType::XCZ ||
-             file_type == Loader::FileType::NSP || file_type == Loader::FileType::NSZ ||
-             file_type == Loader::FileType::NUP) &&
+            Loader::IsContainerType(file_type) &&
             !Loader::IsBootableGameContainer(file, file_type)) {
             return;
         }
@@ -443,10 +448,15 @@ void GameListWorker::ScanFileSystem(ScanTarget target, const std::vector<std::fi
         const auto res2 = loader->ReadProgramId(program_id);
 
         if (target == ScanTarget::FillManualContentProvider) {
-            if (res2 == Loader::ResultStatus::Success && file_type == Loader::FileType::NCA) {
-                provider->AddEntry(FileSys::TitleType::Application,
-                                   FileSys::GetCRTypeFromNCAType(FileSys::NCA{file}.GetType()),
-                                   program_id, file);
+            if (file_type == Loader::FileType::NCA) {
+                provider->RegisterApplicationNca(*loader, file);
+            } else if (file_type == Loader::FileType::NX || file_type == Loader::FileType::NUP) {
+                if (file_type == Loader::FileType::NX) {
+                    static_cast<Loader::AppLoader_NX&>(*loader).RegisterContent(*provider);
+                }
+                provider->RegisterApplicationFile(*loader, file);
+            } else if (file_type == Loader::FileType::DeconstructedRomDirectory) {
+                provider->RegisterApplicationFile(*loader, file);
             } else if (Settings::values.ext_content_from_game_dirs.GetValue() &&
                        (file_type == Loader::FileType::XCI ||
                         file_type == Loader::FileType::XCZ ||
@@ -464,43 +474,34 @@ void GameListWorker::ScanFileSystem(ScanTarget target, const std::vector<std::fi
                 std::vector<u8> icon;
                 [[maybe_unused]] const auto res1 = app_loader->ReadIcon(icon);
 
-                std::string name = " ";
-                const auto res3 = app_loader->ReadTitle(name);
-                if ((res3 != Loader::ResultStatus::Success || name.empty() || name == " ") &&
-                    IsExtractedNCAMain(physical_name)) {
-                    if (const QString loose = LooseExeFSName(physical_name); !loose.isEmpty()) {
-                        name = loose.toStdString();
-                    }
-                    // A Switch 2 program dumped as an "update" of a Switch 1 base (Red Dead
-                    // Redemption) is the game's Switch 2 Edition; say so instead of "(update)".
-                    constexpr std::string_view UpdateSuffix = " (update)";
-                    const auto game_dir =
-                        std::filesystem::path{physical_name}.parent_path().parent_path().parent_path().parent_path();
-                    FileSys::ProgramMetadata base_meta;
-                    const auto base_npdm = vfs->OpenFile(
-                        Common::FS::PathToUTF8String(game_dir / "base" / "exefs" / "main.npdm"),
-                        FileSys::OpenMode::Read);
-                    if ((id >> 56) == 0x04 && name.ends_with(UpdateSuffix) && base_npdm != nullptr &&
-                        base_meta.Load(base_npdm) == Loader::ResultStatus::Success &&
-                        (base_meta.GetTitleID() >> 56) == 0x01) {
-                        name.replace(name.size() - UpdateSuffix.size(), UpdateSuffix.size(),
-                                     " (Switch 2 Edition)");
-                    }
-                }
-                if (name.empty() || name == " ") {
-                    name = QFileInfo(QString::fromStdString(physical_name))
-                               .completeBaseName()
-                               .toStdString();
-                }
-
                 const FileSys::PatchManager patch{id, system.GetFileSystemController(),
                                                   system.GetContentProvider()};
+
+                std::string loader_title;
+                if (app_loader->ReadTitle(loader_title) != Loader::ResultStatus::Success) {
+                    loader_title.clear();
+                }
+                const std::string name = Loader::DisplayTitle(
+                    loader_title,
+                    [&patch, &app_loader] {
+                        if (app_loader->GetFileType() !=
+                            Loader::FileType::DeconstructedRomDirectory) {
+                            return std::string{};
+                        }
+                        const auto installed = patch.GetControlMetadata().first;
+                        return installed != nullptr ? installed->GetApplicationName()
+                                                    : std::string{};
+                    },
+                    [&] { return LooseDumpName(*vfs, physical_name, id).toStdString(); },
+                    QFileInfo(QString::fromStdString(physical_name))
+                        .completeBaseName()
+                        .toStdString());
 
                 const bool loose_dump = IsExtractedNCAMain(physical_name);
                 const u64 size = loose_dump ? 0 : Common::FS::GetSize(physical_name);
 
                 auto entry = MakeGameListEntry(physical_name, name, size, icon, *app_loader, id,
-                                               play_time_manager, patch);
+                                               play_time_manager, patch, patch_cache);
 
                 if (loose_dump) {
                     entry[GameListModel::COLUMN_SIZE]->setText(tr("Not scanned"));
@@ -539,11 +540,6 @@ void GameListWorker::ScanFileSystem(ScanTarget target, const std::vector<std::fi
         if (stop_requested) {
             break;
         }
-        // Loose executables cannot contribute NCA content to the manual provider.
-        if (target == ScanTarget::FillManualContentProvider &&
-            IsExtractedNCAMain(Common::FS::PathToUTF8String(path))) {
-            continue;
-        }
         process_candidate(path);
     }
 }
@@ -551,13 +547,16 @@ void GameListWorker::ScanFileSystem(ScanTarget target, const std::vector<std::fi
 void GameListWorker::run() {
     const auto started = std::chrono::steady_clock::now();
     watch_list.clear();
-    provider->ClearAllEntries();
+    FileSys::ManualContentProvider previous;
+    provider->SwapEntries(previous);
+    patch_cache.Clear();
 
     const auto DirEntryReady = [&](GameListDir* game_list_dir) {
         auto pending = std::make_shared<std::unique_ptr<GameListDir>>(game_list_dir);
         RecordEvent([=](GameListModel* model) { model->AddDirEntry(pending->release()); });
     };
 
+    std::vector<std::pair<GameListDir*, std::vector<std::filesystem::path>>> scanned_dirs;
     for (UISettings::GameDir& game_dir : game_dirs) {
         if (stop_requested) {
             break;
@@ -585,7 +584,7 @@ void GameListWorker::run() {
         const auto parent_type = static_cast<GameListItemType>(game_list_dir->type());
         DirEntryReady(game_list_dir);
         if (scan) {
-            const auto discovery = GameListDiscovery::Discover(
+            auto discovery = GameListDiscovery::Discover(
                 std::filesystem::path(Common::FS::ToU8String(game_dir.path)), game_dir.deep_scan,
                 [](const auto& path) {
                     const auto name = Common::FS::PathToUTF8String(path);
@@ -600,10 +599,24 @@ void GameListWorker::run() {
                      discovery.files.size(), discovery.directories.size(), discovery.skipped_romfs,
                      discovery.errors, stop_requested.load());
             ScanFileSystem(ScanTarget::FillManualContentProvider, discovery.files, game_list_dir);
-            ScanFileSystem(ScanTarget::PopulateGameList, discovery.files, game_list_dir);
+            scanned_dirs.emplace_back(game_list_dir, std::move(discovery.files));
         } else {
             AddTitlesToGameList(game_list_dir, parent_type);
         }
+    }
+
+    // Name entries only after every folder has added its content, so names do not depend on
+    // the folder order.
+    patch_cache.Clear();
+    for (const auto& [game_list_dir, files] : scanned_dirs) {
+        if (stop_requested) {
+            break;
+        }
+        ScanFileSystem(ScanTarget::PopulateGameList, files, game_list_dir);
+    }
+
+    if (stop_requested) {
+        provider->SwapEntries(previous);
     }
 
     watch_list.removeDuplicates();

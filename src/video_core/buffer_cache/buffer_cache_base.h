@@ -40,8 +40,11 @@
 #include "shader_recompiler/shader_info.h"
 #include "video_core/buffer_cache/buffer_base.h"
 #include "video_core/buffer_cache/sparse_uniform_upload.h"
+#include "video_core/buffer_cache/storage_binding_cache.h"
+#include "video_core/buffer_cache/storage_buffer_size.h"
 #include "video_core/buffer_cache/virtual_range_cache.h"
 #include "video_core/control/channel_state_cache.h"
+#include "video_core/compute_binding_diagnostic.h"
 #include "video_core/nx2.h"
 #include "video_core/delayed_destruction_ring.h"
 #include "video_core/dirty_flags.h"
@@ -105,12 +108,16 @@ struct Binding {
     u32 physical_size{};
     u32 segment_first{};
     u32 segment_count{};
+    // Native compute binds reject unrepresentable host spans instead of wrapping silently.
+    bool native_compute{};
+    StorageBufferSizeRule size_rule{StorageBufferSizeRule::NotDetermined};
 };
 
 struct MultiRangeSegment {
     BufferId buffer_id;
     DAddr device_addr{};
     u32 size{};
+    bool native_compute{};
 };
 
 struct TextureBufferBinding : Binding {
@@ -233,6 +240,9 @@ class BufferCache : public VideoCommon::ChannelSetupCaches<BufferCacheChannelInf
 
     struct OverlapResult {
         boost::container::small_vector<BufferId, 16> ids;
+        // Stale page-table entries cleared during the scan, kept so a rejected allocation can
+        // restore them together with the picks it made.
+        boost::container::small_vector<std::pair<u64, BufferId>, 4> stale_pages;
         DAddr begin;
         DAddr end;
         bool has_stream_leap = false;
@@ -266,6 +276,10 @@ public:
     void EndCachedWrites();
 
     bool OnCPUWrite(DAddr device_addr, u64 size);
+
+    const Buffer& BoundBufferById(BufferId buffer_id) const {
+        return slot_buffers[buffer_id];
+    }
 
     void DownloadMemory(DAddr device_addr, u64 size);
 
@@ -494,6 +508,13 @@ public:
         recent[next++ % recent.size()] = {device_addr, size, removals};
     }
 
+protected:
+    [[nodiscard]] Binding StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
+                                               bool is_written, bool native_compute = false,
+                                               bool dlss_dispatch = false,
+                                               bool diagnostic_target = false,
+                                               bool allow_cached = false) const;
+
 private:
     /// Recycle completed readbacks on the GPU owner thread with mutex held.
     void ReleaseCompletedAsyncBuffers();
@@ -595,7 +616,10 @@ private:
     /// while collecting, asks for new copies.
     void Nx2NoteListWrite(BufferId buffer_id, DAddr device_addr, u64 size);
 
-    [[nodiscard]] BufferId FindBuffer(DAddr device_addr, u32 size, bool sparse_compatible);
+    /// native_reject threads the caller's policy: native compute storage resolution throws on
+    /// unrepresentable host spans; every graphics caller passes false and keeps the silent wrap.
+    [[nodiscard]] BufferId FindBuffer(DAddr device_addr, u32 size, bool sparse_compatible,
+                                      bool native_reject = false);
 
     void SynchronizeBufferWrites(Buffer& buffer);
 
@@ -604,7 +628,7 @@ private:
     void JoinOverlap(BufferId new_buffer_id, BufferId overlap_id, bool accumulate_stream_score);
 
     [[nodiscard]] BufferId CreateBuffer(DAddr device_addr, u32 wanted_size,
-                                        bool sparse_compatible);
+                                        bool sparse_compatible, bool native_reject = false);
 
     void Register(BufferId buffer_id);
 
@@ -640,9 +664,12 @@ private:
 
     void DeleteBuffer(BufferId buffer_id, bool do_not_mark = false);
 
-    [[nodiscard]] Binding StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                               bool is_written, bool native_compute = false,
-                                               bool diagnostic_target = false) const;
+    [[nodiscard]] Binding ResolveStorageBufferBinding(const std::array<u64, 2>& descriptor,
+                                                      u32 cbuf_index, bool is_written,
+                                                      bool native_compute, bool dlss_dispatch,
+                                                      ComputeBindingDiagnostic::Record* trace) const;
+
+    [[nodiscard]] u64 MaxStorageBufferRange() const;
 
     [[nodiscard]] TextureBufferBinding GetTextureBufferBinding(GPUVAddr gpu_addr, u32 size,
                                                                PixelFormat format);
@@ -696,14 +723,6 @@ private:
     MemoryTracker memory_tracker;
     Common::RangeSet<DAddr> uncommitted_gpu_modified_ranges;
 
-    /// Whether GPU-written buffer ranges are copied back to guest memory at the next fence;
-    /// otherwise only when something flushes them (as upstream yuzu below High GPU accuracy).
-    /// Not for Switch 2 titles: title 1 had 250-330 MB/s copied back (a fence per compute
-    /// dispatch, the fencing thread holding the buffer cache while it wrote them), while its CPU
-    /// read GPU-written memory at most 64 times in 200 s (counted with reactive flushing) and
-    /// the native MME's DMA reads never touched those pages. Without them a fence costs ~1 us
-    /// instead of ~5 and draw setup ~7% less. The titles that do read those pages back are listed
-    /// in Nx2NeedsBufferDownloads (nx2.h). EDEN_NX2_BUFFER_DOWNLOADS=0/1 overrides both.
     bool AsyncBufferDownloads() const {
         static const int forced = [] {
             const char* value = std::getenv("EDEN_NX2_BUFFER_DOWNLOADS");
@@ -712,8 +731,7 @@ private:
         if (forced >= 0) {
             return forced == 1;
         }
-        return gpu_memory == nullptr || !gpu_memory->UsesNativeTiling() ||
-               Tegra::Nx2NeedsBufferDownloads();
+        return gpu_memory == nullptr || !gpu_memory->UsesNativeTiling();
     }
 
     /// Whether full async downloads are enabled or any part of this write is Preflushable.
@@ -838,6 +856,7 @@ private:
     };
     Common::LeastRecentlyUsedCache<LRUItemParams> lru_cache;
     VirtualRangeCache virtual_ranges;
+    mutable StorageBindingCache<Binding> storage_bindings;
     std::vector<MultiRangeSegment> graphics_segments;
     std::vector<MultiRangeSegment> compute_segments;
     u64 frame_tick = 0;

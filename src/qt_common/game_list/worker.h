@@ -22,6 +22,7 @@
 #include "core/file_sys/registered_cache.h"
 #include "frontend_common/play_time_manager.h"
 #include "qt_common/config/uisettings.h"
+#include "qt_common/game_list/patch_cache.h"
 
 namespace Core {
 class System;
@@ -41,6 +42,9 @@ class VfsFilesystem;
  * Asynchronous worker object for populating the game list.
  * Communicates with other threads through Qt's signal/slot system.
  */
+QString LooseDumpName(FileSys::VfsFilesystem& vfs, const std::string& physical_name,
+                      u64 program_id);
+
 class GameListWorker : public QObject, public QRunnable {
     Q_OBJECT
 
@@ -92,6 +96,7 @@ private:
     const PlayTime::PlayTimeManager& play_time_manager;
 
     QStringList watch_list;
+    GameListPatchCache patch_cache;
 
     std::mutex lock;
     std::condition_variable cv;

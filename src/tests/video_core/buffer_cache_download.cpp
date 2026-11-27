@@ -6,32 +6,44 @@
 #include <barrier>
 #include <chrono>
 #include <cstring>
+#include <functional>
 #include <future>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <thread>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include "common/scope_exit.h"
 #include "core/core.h"
 #include "core/device_memory.h"
 #include "core/hle/kernel/k_page_table.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/memory.h"
+#include "shader_recompiler/exception.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/buffer_cache/memory_tracker_base.h"
+#include "video_core/compute_binding_diagnostic.h"
+#include "video_core/control/channel_state.h"
+#include "video_core/engines/kepler_compute.h"
+#include "video_core/gpu.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/memory_manager.h"
-#include "video_core/nx2.h"
+#include "video_core/renderer_null/null_rasterizer.h"
 
 namespace {
+using VideoCommon::StorageBufferSizeRule;
+
 struct FixtureRuntime;
 struct FixtureBuffer : VideoCommon::BufferBase {
     std::vector<u8> bytes;
     FixtureBuffer(FixtureRuntime&, VideoCommon::NullBufferParams tag) : BufferBase(tag) {}
-    FixtureBuffer(FixtureRuntime&, DAddr addr, u32 size, bool)
-        : BufferBase(addr, size), bytes(size) {}
+    FixtureBuffer(FixtureRuntime&, DAddr addr, u32 size, bool sparse)
+        : BufferBase(addr, size), bytes(size), sparse(sparse) {}
     explicit FixtureBuffer(size_t size)
         : BufferBase(VideoCommon::NullBufferParams{}), bytes(size) {}
+    bool sparse{};
     // (offset, size) of every MarkUsage call: what the cache told the runtime its GPU work uses.
     std::vector<std::pair<u64, u64>> marked;
     void MarkUsage(u64 offset, u64 size) {
@@ -49,6 +61,49 @@ struct FixtureStage {
         : buffer(std::move(buffer_)), mapped_span(buffer->bytes) {}
 };
 struct FixtureRuntime {
+    u32 GetStorageBufferAlignment() const {
+        return 256;
+    }
+    u64 GetMaxStorageBufferRange() const {
+        ++range_queries;
+        return storage_buffer_range;
+    }
+    u64 storage_buffer_range{std::numeric_limits<u32>::max()};
+    mutable u64 range_queries{};
+    u64 overlap_pages_scanned{};
+    bool PrefersSparseSources() const {
+        return true;
+    }
+    bool BindMultiRangeStorageBuffer(u64 key, bool is_written) {
+        multi_range_binds.emplace_back(key, is_written);
+        return !multi_range_fail;
+    }
+    bool multi_range_fail{};
+    std::vector<std::pair<u64, bool>> multi_range_binds;
+    void ResetMultiRange() {
+        multi_range_sources.clear();
+    }
+    void PushMultiRangeSource(const FixtureBuffer& buffer, u32 offset, u32 size) {
+        multi_range_sources.emplace_back(buffer.CpuAddr(), offset, size);
+    }
+    void InvalidateMultiRange(u64 key) {
+        invalidated_multi_range.push_back(key);
+    }
+    std::vector<std::tuple<u64, u32, u32>> multi_range_sources;
+    std::vector<u64> invalidated_multi_range;
+    void BindStorageBuffer(const FixtureBuffer& buffer, u32 offset, u32 size, bool is_written) {
+        storage_binds.emplace_back(buffer.CpuAddr(), offset, size, is_written);
+    }
+    std::vector<std::tuple<u64, u32, u32, bool>> storage_binds;
+    u32 GetUniformBufferAlignment() const {
+        return 256;
+    }
+    void BindUniformBuffer(const FixtureBuffer&, u32, u32) {}
+    std::span<u8> BindMappedUniformBuffer(u32, u32, u32) {
+        return {};
+    }
+    void BindTextureBuffer(const FixtureBuffer&, u32, u32,
+                           VideoCore::Surface::PixelFormat) {}
     bool out_of_bounds{};
     std::vector<std::pair<u64, u64>> copied;
     struct DeferredStage {
@@ -158,11 +213,1074 @@ struct FixtureParams {
 // and channel execution are not involved in ObtainCPUBuffer/GetFlushArea/CommitAsyncFlushes.
 struct NativeFixtureCache : VideoCommon::BufferCache<FixtureParams> {
     using VideoCommon::BufferCache<FixtureParams>::BufferCache;
+    using VideoCommon::BufferCache<FixtureParams>::StorageBufferBinding;
     void SetAddressSpace(Tegra::MemoryManager& memory) {
         gpu_memory = &memory;
     }
+    void SetKeplerCompute(Tegra::Engines::KeplerCompute* kepler) {
+        kepler_compute = kepler;
+    }
+    void EnableChannelState() {
+        channel.emplace(0);
+        channel_info.emplace(*channel);
+        channel_state = &*channel_info;
+    }
+    VideoCommon::BufferCacheChannelInfo& Channel() {
+        return *channel_info;
+    }
+    FixtureBuffer* Obtain(u64 device_addr, u32 size) {
+        return ObtainCPUBuffer(device_addr, size,
+                               VideoCommon::ObtainBufferSynchronize::NoSynchronize,
+                               VideoCommon::ObtainBufferOperation::DoNothing)
+            .first;
+    }
+    std::optional<Tegra::Control::ChannelState> channel;
+    std::optional<VideoCommon::BufferCacheChannelInfo> channel_info;
+};
+
+struct BindingRasterizer : Null::RasterizerNull {
+    using Null::RasterizerNull::RasterizerNull;
+    std::function<void()> on_mapping_change;
+    std::function<void()> on_dispatch;
+
+    void DispatchCompute() override {
+        if (on_dispatch) {
+            on_dispatch();
+        }
+    }
+    void ModifyGPUMemory(size_t, GPUVAddr, u64) override {
+        if (on_mapping_change) {
+            on_mapping_change();
+        }
+    }
 };
 } // namespace
+
+TEST_CASE("BufferCache: storage bindings follow device remaps and guest descriptor writes",
+          "[video_core][buffer_cache][storage_binding]") {
+    const bool old_multi_core = Settings::values.use_multi_core.GetValue();
+    SCOPE_EXIT { Settings::values.use_multi_core.SetValue(old_multi_core); };
+    Settings::values.use_multi_core.SetValue(false);
+    Core::System system;
+    system.Initialize();
+    Kernel::KProcess process(system.Kernel());
+    SCOPE_EXIT { system.Kernel().UnregisterKernelObject(&process); };
+    auto& cpu = process.GetMemory();
+    auto& table = process.GetPageTable().GetImpl();
+    table.Resize(32, 12);
+    cpu.SetCurrentPageTable(process);
+    constexpr u64 phys = 0x80000, guest = 0x200000, device = 0x100000;
+    constexpr u64 extent = 0x60000;
+    system.DeviceMemory().buffer.ClearBackingRegion(phys, extent, 0);
+    cpu.MapMemoryRegion(table, Common::ProcessAddress{guest}, extent,
+                        Common::PhysicalAddress{Core::DramMemoryMap::Base + phys},
+                        Common::MemoryPermission::ReadWrite, false);
+    Tegra::MaxwellDeviceMemoryManager manager(system.DeviceMemory());
+    manager.Map(device, guest, extent, manager.RegisterProcess(&cpu));
+    Tegra::GPU gpu(system, false, false);
+    BindingRasterizer rasterizer(gpu);
+    Tegra::MemoryManager address_space(system, manager);
+    address_space.BindRasterizer(&rasterizer);
+    FixtureRuntime runtime;
+    auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+    cache->SetAddressSpace(address_space);
+
+    const bool big_pages = GENERATE(false, true);
+    CAPTURE(big_pages);
+    const u32 page = big_pages ? 0x10000 : 0x1000;
+    constexpr GPUVAddr descriptor = 0x300000, target = 0x400000;
+    constexpr DAddr new_device = device + 0x30000;
+    address_space.Map(descriptor, device + 0x50000, page, Tegra::PTEKind::PITCH, big_pages);
+    address_space.Map(target, device, 2 * page, Tegra::PTEKind::PITCH, big_pages);
+    address_space.Write<u64>(descriptor, target);
+    address_space.Write<u64>(descriptor + 8, 128);
+    const auto dlss = [&] { return cache->StorageBufferBinding(descriptor, 0, true, true, true); };
+    const auto native = [&] { return cache->StorageBufferBinding(descriptor, 0, true, true, false); };
+    const auto graphics = [&] { return cache->StorageBufferBinding(descriptor, 0, true); };
+    CHECK(graphics().size == 128);
+    address_space.Write<u64>(descriptor + 8, 512);
+    CHECK(graphics().size == 512);
+    CHECK(native().size == 512);
+    CHECK(native().physical_size == 512);
+    const auto initial = dlss();
+    REQUIRE(initial.device_addr == device);
+    REQUIRE(initial.size == 2 * page);
+    REQUIRE(initial.physical_size == 2 * page);
+
+    // The callback runs after the first page points at its new backing, before Map returns.
+    // The same bare pointer now spans two adjacent GPU pages at disjoint device addresses.
+    const auto initial_generation = address_space.StableMappingGeneration();
+    REQUIRE(initial_generation.has_value());
+    std::optional<VideoCommon::Binding> during_remap;
+    rasterizer.on_mapping_change = [&] {
+        CHECK_FALSE(address_space.StableMappingGeneration().has_value());
+        during_remap = dlss();
+    };
+    address_space.Map(target, new_device, page, Tegra::PTEKind::PITCH, big_pages);
+    const auto next_generation = address_space.StableMappingGeneration();
+    REQUIRE(next_generation.has_value());
+    CHECK(*next_generation != *initial_generation);
+    REQUIRE(during_remap.has_value());
+    CHECK(during_remap->device_addr == new_device);
+    CHECK(during_remap->size == 2 * page);
+    CHECK(during_remap->physical_size == page);
+    const auto after = dlss();
+    CHECK(after.device_addr == new_device);
+    CHECK(after.size == 2 * page);
+    CHECK(after.physical_size == page);
+    address_space.Write<u64>(descriptor + 8, 2 * page);
+    CHECK(native().size == 2 * page);
+    CHECK(native().physical_size == page);
+
+    VideoCommon::ComputeBindingDiagnostic::Record diag_rec;
+    {
+        VideoCommon::ComputeBindingDiagnostic::Scope diag_scope{diag_rec};
+        CHECK(cache->StorageBufferBinding(descriptor, 0, true, true, false, true).size ==
+              2 * page);
+    }
+    CHECK(diag_rec.layout_size == 2 * page);
+    CHECK(diag_rec.selected_size == 2 * page);
+
+    const auto native_ro = [&] {
+        return cache->StorageBufferBinding(descriptor, 0, false, true, false);
+    };
+    address_space.Write<u64>(descriptor + 8, 512);
+    CHECK(native_ro().size == 512);
+    CHECK(cache->StorageBufferBinding(descriptor, 0, false).size == 0x1000U);
+    address_space.Write<u64>(descriptor + 8, 2 * page);
+
+    // Unmap writes entries before kinds: the callback sees an unmapped page with the old extent.
+    std::optional<VideoCommon::Binding> unmapped_dlss, unmapped_native;
+    rasterizer.on_mapping_change = [&] {
+        CHECK_FALSE(address_space.StableMappingGeneration().has_value());
+        unmapped_dlss = dlss();
+        unmapped_native = native();
+    };
+    address_space.Unmap(target + page, page);
+    REQUIRE(unmapped_dlss.has_value());
+    CHECK(unmapped_dlss->size == page);
+    CHECK(unmapped_dlss->physical_size == page);
+    REQUIRE(unmapped_native.has_value());
+    CHECK(unmapped_native->size == page);
+    CHECK(unmapped_native->physical_size == page);
+    rasterizer.on_mapping_change = nullptr;
+    CHECK(dlss().size == page);
+    CHECK(dlss().physical_size == page);
+    CHECK(native().size == page);
+    CHECK(native().physical_size == page);
+
+    constexpr GPUVAddr big_descriptor = 0x700000, big_target = 0x800000;
+    constexpr u64 big_extent = 256 * 1024 * 1024, big_limit = 128 * 1024 * 1024;
+    address_space.Map(big_descriptor, device + 0x58000, page, Tegra::PTEKind::PITCH, big_pages);
+    address_space.Map(big_target, device + 0x80000, big_extent, Tegra::PTEKind::PITCH, big_pages);
+    address_space.Write<u64>(big_descriptor, big_target);
+    address_space.Write<u64>(big_descriptor + 8, big_extent);
+    runtime.storage_buffer_range = big_limit;
+    CHECK_THROWS_AS(cache->StorageBufferBinding(big_descriptor, 0, true, true, false),
+                    Shader::RuntimeError);
+    address_space.Write<u64>(big_descriptor + 8, big_limit);
+    const auto big_binding = cache->StorageBufferBinding(big_descriptor, 0, true, true, false);
+    CHECK(big_binding.size == big_limit);
+    CHECK(big_binding.physical_size == big_limit);
+    CHECK(cache->StorageBufferBinding(big_descriptor, 0, true).size == big_limit);
+    address_space.Write<u64>(big_descriptor + 8, big_extent);
+    const auto gfx_big = cache->StorageBufferBinding(big_descriptor, 0, true);
+    CHECK(gfx_big.size == big_extent);
+    CHECK(gfx_big.physical_size == 0);
+    CHECK(cache->StorageBufferBinding(big_descriptor, 0, false).size == big_extent);
+    address_space.Write<u64>(big_descriptor + 8, big_limit);
+
+    constexpr GPUVAddr glasm_descriptor = 0xa00000, glasm_target = 0xb00000;
+    constexpr u64 glasm_extent = 2ULL * 1024 * 1024 * 1024;
+    constexpr u64 glasm_limit = std::numeric_limits<s32>::max();
+    address_space.Map(glasm_descriptor, device + 0x59000, page, Tegra::PTEKind::PITCH, big_pages);
+    address_space.Map(glasm_target, device + 0x200000, glasm_extent, Tegra::PTEKind::PITCH,
+                      big_pages);
+    address_space.Write<u64>(glasm_descriptor, glasm_target);
+    address_space.Write<u64>(glasm_descriptor + 8, glasm_extent);
+    runtime.storage_buffer_range = glasm_limit;
+    CHECK_THROWS_AS(cache->StorageBufferBinding(glasm_descriptor, 0, true, true, false),
+                    Shader::RuntimeError);
+    address_space.Write<u64>(glasm_descriptor + 8, glasm_limit);
+    CHECK(cache->StorageBufferBinding(glasm_descriptor, 0, true, true, false).size == glasm_limit);
+
+    constexpr u64 mode_extent = 192 * 1024 * 1024;
+    address_space.Write<u64>(big_descriptor + 8, mode_extent);
+    runtime.storage_buffer_range = std::numeric_limits<u32>::max();
+    CHECK(cache->StorageBufferBinding(big_descriptor, 0, true, true, false).size == mode_extent);
+    runtime.storage_buffer_range = big_limit;
+    CHECK_THROWS_AS(cache->StorageBufferBinding(big_descriptor, 0, true, true, false),
+                    Shader::RuntimeError);
+    runtime.storage_buffer_range = std::numeric_limits<u32>::max();
+    CHECK(cache->StorageBufferBinding(big_descriptor, 0, true, true, false).size == mode_extent);
+
+    constexpr u64 small_extent = 96 * 1024 * 1024;
+    address_space.Write<u64>(big_descriptor + 8, small_extent);
+    runtime.storage_buffer_range = big_limit;
+    CHECK(cache->StorageBufferBinding(big_descriptor, 0, true, true, false).size == small_extent);
+    runtime.storage_buffer_range = std::numeric_limits<u32>::max();
+    CHECK(cache->StorageBufferBinding(big_descriptor, 0, true, true, false).size == small_extent);
+    runtime.storage_buffer_range = big_limit;
+}
+
+TEST_CASE("KeplerCompute: DLSS dispatch chain ticks on the native launch path",
+          "[video_core][buffer_cache][storage_binding]") {
+    const bool old_multi_core = Settings::values.use_multi_core.GetValue();
+    SCOPE_EXIT { Settings::values.use_multi_core.SetValue(old_multi_core); };
+    Settings::values.use_multi_core.SetValue(false);
+    Core::System system;
+    system.Initialize();
+    Kernel::KProcess process(system.Kernel());
+    SCOPE_EXIT { system.Kernel().UnregisterKernelObject(&process); };
+    auto& cpu = process.GetMemory();
+    auto& table = process.GetPageTable().GetImpl();
+    table.Resize(32, 12);
+    cpu.SetCurrentPageTable(process);
+    constexpr u64 phys = 0x80000, guest = 0x200000, device = 0x100000;
+    constexpr u64 extent = 0x60000;
+    system.DeviceMemory().buffer.ClearBackingRegion(phys, extent, 0);
+    cpu.MapMemoryRegion(table, Common::ProcessAddress{guest}, extent,
+                        Common::PhysicalAddress{Core::DramMemoryMap::Base + phys},
+                        Common::MemoryPermission::ReadWrite, false);
+    Tegra::MaxwellDeviceMemoryManager manager(system.DeviceMemory());
+    manager.Map(device, guest, extent, manager.RegisterProcess(&cpu));
+    Tegra::GPU gpu(system, false, false);
+    BindingRasterizer rasterizer(gpu);
+    Tegra::MemoryManager address_space(system, manager);
+    address_space.BindRasterizer(&rasterizer);
+
+    Tegra::MacroEngine macro{false};
+    Tegra::Engines::KeplerCompute kepler(address_space);
+    kepler.BindRasterizer(&rasterizer);
+    kepler.SetNativeMacroMode(&macro, {});
+    CHECK_FALSE(kepler.IsDlssDispatch());
+
+    constexpr GPUVAddr qmd_address = 0x500000;
+    address_space.Map(qmd_address, device + 0x40000, 0x1000, Tegra::PTEKind::PITCH, false);
+    Tegra::NativeQmdScheduler::Descriptor qmd{};
+    qmd[12] = 1;
+    qmd[13] = 1;
+    qmd[14] = 1;
+    qmd[18] = (1U << 16) | 0x30;
+    qmd[19] = (1U << 16) | 1;
+    kepler.CallMethod(system, 0xad, u32(qmd_address >> 8), true);
+    const auto launch = [&] {
+        address_space.WriteBlockUnsafe(qmd_address, qmd.data(), sizeof(qmd));
+        kepler.CallMethod(system, 0xb0, 3, true);
+    };
+
+    SECTION("the first dispatch after the output pass ends the chain") {
+        rasterizer.on_dispatch = [&] { kepler.NoteComputeProgram(0x4cbf6eff32525aecULL); };
+        launch();
+        CHECK(kepler.IsDlssDispatch());
+        rasterizer.on_dispatch = [&] { kepler.NoteComputeProgram(0x14b4222bbe23abeeULL); };
+        launch();
+        CHECK(kepler.IsDlssDispatch());
+        rasterizer.on_dispatch = nullptr;
+        launch();
+        CHECK_FALSE(kepler.IsDlssDispatch());
+    }
+
+    SECTION("launches whose shader is rejected still count toward the bound") {
+        rasterizer.on_dispatch = [&] { kepler.NoteComputeProgram(0x4cbf6eff32525aecULL); };
+        launch();
+        REQUIRE(kepler.IsDlssDispatch());
+        rasterizer.on_dispatch = [] { throw Shader::RuntimeError{"rejected"}; };
+        for (u32 i = 0; i < 64; ++i) {
+            launch();
+        }
+        CHECK(kepler.IsDlssDispatch());
+        launch();
+        CHECK_FALSE(kepler.IsDlssDispatch());
+    }
+
+    SECTION("an oversized native binding rejects the launch before any enqueue") {
+        FixtureRuntime runtime;
+        runtime.storage_buffer_range = 128 * 1024 * 1024;
+        auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+        cache->SetAddressSpace(address_space);
+        constexpr GPUVAddr big_descriptor = 0x700000, big_target = 0x800000;
+        address_space.Map(big_descriptor, device + 0x58000, 0x1000, Tegra::PTEKind::PITCH, false);
+        address_space.Map(big_target, device + 0x80000, 256 * 1024 * 1024, Tegra::PTEKind::PITCH,
+                          false);
+        address_space.Write<u64>(big_descriptor, big_target);
+        address_space.Write<u64>(big_descriptor + 8, 256 * 1024 * 1024);
+        bool rejected = false, enqueued = false;
+        rasterizer.on_dispatch = [&] {
+            try {
+                const auto binding =
+                    cache->StorageBufferBinding(big_descriptor, 0, true, true, false);
+                enqueued = binding.buffer_id != VideoCommon::NULL_BUFFER_ID;
+            } catch (const Shader::RuntimeError&) {
+                rejected = true;
+            }
+        };
+        launch();
+        CHECK(rejected);
+        CHECK_FALSE(enqueued);
+    }
+
+    SECTION("unrepresentable native buffer allocations reject before mutating the cache") {
+        FixtureRuntime runtime;
+        auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+        cache->SetKeplerCompute(&kepler);
+        cache->EnableChannelState();
+        constexpr u64 base = 0x80000000;
+        auto& channel = cache->Channel();
+        channel.enabled_compute_storage_buffers = 1;
+        channel.compute_storage_buffers[0] = VideoCommon::Binding{
+            .device_addr = base + 0x1000,
+            .size = std::numeric_limits<u32>::max(),
+            .native_compute = true,
+        };
+        CHECK_THROWS_AS(cache->UpdateComputeBuffers(), Shader::RuntimeError);
+        FixtureBuffer* const small = cache->Obtain(base, 0x1000);
+        REQUIRE(small);
+        const u64 small_addr = small->CpuAddr();
+        CHECK(cache->Obtain(base + 0x80000000, 0x80000000));
+        CHECK(cache->Obtain(base + 0x100000000, 0x80000000));
+        channel.compute_storage_buffers[0] = VideoCommon::Binding{
+            .device_addr = base + 0xc0000000,
+            .size = 0x80000000,
+            .native_compute = true,
+        };
+        CHECK_THROWS_AS(cache->UpdateComputeBuffers(), Shader::RuntimeError);
+        CHECK(cache->Obtain(base + 0x100, 0x100)->CpuAddr() == small_addr);
+        CHECK(cache->Obtain(base + 0x80000100, 0x100));
+        CHECK(cache->Obtain(base + 0x2000, 0x1000));
+        const size_t copies_before = runtime.copied.size();
+        CHECK(cache->Obtain(base + 0x8000, 0x10000));
+        CHECK(runtime.copied.size() > copies_before);
+    }
+
+    SECTION("the native reject policy reaches host resolution through the compute binding") {
+        FixtureRuntime runtime;
+        auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+        cache->SetKeplerCompute(&kepler);
+        cache->EnableChannelState();
+        constexpr u64 base = 0x80000000;
+        CHECK(cache->Obtain(base + 0x80000000, 0x80000000));
+        CHECK(cache->Obtain(base + 0x100000000, 0x80000000));
+        auto& channel = cache->Channel();
+        channel.enabled_compute_storage_buffers = 1;
+        channel.compute_storage_buffers[0] = VideoCommon::Binding{
+            .device_addr = base + 0xc0000000,
+            .size = 0x80000000,
+            .native_compute = true,
+        };
+        CHECK_THROWS_AS(cache->UpdateComputeBuffers(), Shader::RuntimeError);
+        CHECK(cache->Obtain(base + 0x80000000, 0x1000));
+        channel.enabled_compute_storage_buffers = 1;
+        channel.compute_storage_buffers[0] = VideoCommon::Binding{
+            .device_addr = base + 0xc0000000,
+            .size = 0x80000000,
+        };
+        CHECK_NOTHROW(cache->UpdateComputeBuffers());
+        channel.compute_storage_buffers[0] = VideoCommon::Binding{
+            .device_addr = base + 0x40000,
+            .size = 0x1000,
+        };
+        CHECK_NOTHROW(cache->UpdateComputeBuffers());
+        CHECK_FALSE(cache->Obtain(base + 0x40000, 0x100)->sparse);
+    }
+
+    SECTION("unrepresentable native buffer allocations stay silent for graphics callers") {
+        FixtureRuntime runtime;
+        auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+        cache->SetKeplerCompute(&kepler);
+        cache->EnableChannelState();
+        constexpr u64 base = 0x80000000;
+        CHECK(cache->Obtain(base + 0x1000, std::numeric_limits<u32>::max()));
+    }
+
+    SECTION("the DLSS trace records each bound SSBO with its resolved range and raw word") {
+        FixtureRuntime runtime;
+        auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+        cache->SetKeplerCompute(&kepler);
+        cache->SetAddressSpace(address_space);
+        cache->EnableChannelState();
+        kepler.DlssTrace().SetTestEnabled(true);
+        constexpr GPUVAddr desc = 0x700000, target = 0x800000;
+        address_space.Map(desc, device + 0x58000, 0x1000, Tegra::PTEKind::PITCH, false);
+        address_space.Map(target, device + 0x80000, 0x8000, Tegra::PTEKind::PITCH, false);
+        address_space.Write<u64>(desc, target);
+        address_space.Write<u64>(desc + 8, 0x1234);
+        qmd[20] = 1;
+        qmd[32] = u32(desc);
+        qmd[33] = (u32(desc >> 32) & 0xff) | (((0x1000 >> 4) & 0x1fff) << 19);
+        const auto bind = [&] { cache->BindComputeStorageBuffer(0, 0, 0, true); };
+        rasterizer.on_dispatch = [&] { kepler.NoteComputeProgram(0x4cbf6eff32525aecULL); };
+        launch();
+        rasterizer.on_dispatch = [&] {
+            bind();
+            kepler.NoteComputeProgram(0x14b4222bbe23abeeULL);
+        };
+        launch();
+        rasterizer.on_dispatch = [&] {
+            namespace diag = VideoCommon::ComputeBindingDiagnostic;
+            diag::Record rec;
+            rec.phase = diag::Phase::Dispatch;
+            diag::Scope scope{rec};
+            kepler.launch_description.const_buffer_enable_mask.Assign(0);
+            cache->BindComputeStorageBuffer(0, 0, 0x50, true);
+            kepler.launch_description.const_buffer_enable_mask.Assign(1);
+            cache->BindComputeStorageBuffer(0, 0, 0x50, true);
+        };
+        launch();
+
+        const auto& sequences = kepler.DlssTrace().Sequences();
+        REQUIRE(sequences.size() == 1);
+        const auto& entries = sequences.front().entries;
+        REQUIRE(entries.size() == 3);
+        REQUIRE(entries[1].ssbo_count == 1);
+        const auto& record = entries[1].ssbos[0];
+        CHECK(record.ssbo_index == 0);
+        CHECK(record.declared_word == 0);
+        REQUIRE(record.next_word.has_value());
+        CHECK(*record.next_word == 0x1234);
+        CHECK(record.chosen_size == 0x8000);
+        CHECK(record.size_rule == StorageBufferSizeRule::BarePointer);
+        CHECK(record.bound);
+        CHECK(record.native_compute);
+        CHECK(record.dlss_dispatch);
+        CHECK(entries[2].Ordinary());
+        CHECK(entries[2].outcome == Tegra::Engines::DlssDispatchTrace::Outcome::Keyless);
+        REQUIRE(entries[2].ssbo_count == 1);
+        CHECK(entries[2].ssbos[0].declared_word == 0);
+        CHECK_FALSE(entries[2].ssbos[0].bound);
+        CHECK_FALSE(entries[2].ssbos[0].dlss_dispatch);
+    }
+
+    SECTION("the trace reports a following word only when its guest pages are mapped") {
+        FixtureRuntime runtime;
+        auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+        cache->SetKeplerCompute(&kepler);
+        cache->SetAddressSpace(address_space);
+        cache->EnableChannelState();
+        kepler.DlssTrace().SetTestEnabled(true);
+        constexpr GPUVAddr desc = 0x700000, desc2 = 0x900000, target = 0x800000;
+        address_space.Map(desc, device + 0x58000, 0x1000, Tegra::PTEKind::PITCH, false);
+        address_space.Map(desc + 0x1000, device + 0x59000, 0x1000, Tegra::PTEKind::PITCH, false);
+        address_space.Map(desc2, device + 0x5a000, 0x1000, Tegra::PTEKind::PITCH, false);
+        address_space.Map(target, device + 0x41000, 0x8000, Tegra::PTEKind::PITCH, false);
+        address_space.Write<u64>(desc + 0x50, target);
+        address_space.Write<u64>(desc + 0x58, 0x1357);
+        address_space.Write<u64>(desc + 0xfc0, target);
+        address_space.Write<u64>(desc + 0xfc8, 0x2468);
+        address_space.Write<u64>(desc + 0xff4, target);
+        address_space.Write<u64>(desc + 0xffc, 0xabcd000000001234ULL);
+        address_space.Write<u64>(desc2 + 0xff4, target);
+        qmd[20] = 1;
+        qmd[32] = u32(desc);
+        qmd[33] = (u32(desc >> 32) & 0xff) | (((0x1000 >> 4) & 0x1fff) << 19);
+        rasterizer.on_dispatch = [&] { kepler.NoteComputeProgram(0x4cbf6eff32525aecULL); };
+        launch();
+        rasterizer.on_dispatch = [&] {
+            cache->BindComputeStorageBuffer(0, 0, 0xff4, true);
+            kepler.NoteComputeProgram(0x14b4222bbe23abeeULL);
+        };
+        launch();
+        rasterizer.on_dispatch = [&] {
+            namespace diag = VideoCommon::ComputeBindingDiagnostic;
+            cache->BindComputeStorageBuffer(0, 0, 0xfc0, true);
+            cache->BindComputeStorageBuffer(0, 0, 0xfc0, true);
+            diag::Record rec;
+            rec.phase = diag::Phase::Dispatch;
+            {
+                diag::Scope scope{rec};
+                kepler.launch_description.const_buffer_enable_mask.Assign(0);
+                cache->BindComputeStorageBuffer(2, 0, 0x50, true);
+                kepler.launch_description.const_buffer_enable_mask.Assign(1);
+                cache->BindComputeStorageBuffer(2, 0, 0x50, true);
+            }
+            auto* const saved = diag::current;
+            diag::current = nullptr;
+            cache->BindComputeStorageBuffer(3, 0, 0x50, true);
+            diag::current = saved;
+            kepler.launch_description.const_buffer_config[0].address_low = u32(desc2);
+            kepler.launch_description.const_buffer_config[0].address_high.Assign(u32(desc2 >> 32));
+            cache->BindComputeStorageBuffer(1, 0, 0xff4, true);
+        };
+        launch();
+
+        const auto& sequences = kepler.DlssTrace().Sequences();
+        REQUIRE(sequences.size() == 1);
+        const auto& entries = sequences.front().entries;
+        REQUIRE(entries.size() == 3);
+        REQUIRE(entries[1].ssbo_count == 1);
+        const auto& crossing = entries[1].ssbos[0];
+        CHECK(crossing.ssbo_index == 0);
+        CHECK(crossing.cbuf_offset == 0xff4);
+        CHECK(crossing.declared_word == 0);
+        CHECK(crossing.dlss_dispatch);
+        REQUIRE(crossing.next_word.has_value());
+        CHECK(*crossing.next_word == 0xabcd000000001234ULL);
+        REQUIRE(entries[2].ssbo_count == 5);
+        CHECK(entries[2].ssbos[0].declared_word == 0x2468);
+        CHECK(entries[2].ssbos[0].next_word == 0x2468);
+        CHECK(entries[2].ssbos[1].declared_word == 0x2468);
+        CHECK(entries[2].ssbos[2].declared_word == 0);
+        CHECK(entries[2].ssbos[2].cbuf_offset == 0x50);
+        CHECK(entries[2].ssbos[3].declared_word == 0x1357);
+        const auto& unmapped = entries[2].ssbos[4];
+        CHECK(unmapped.ssbo_index == 1);
+        CHECK_FALSE(unmapped.next_word.has_value());
+        CHECK(runtime.range_queries == 10);
+        Tegra::Engines::KeplerCompute untraced_kepler(address_space);
+        untraced_kepler.launch_description.const_buffer_enable_mask.Assign(1);
+        cache->SetKeplerCompute(&untraced_kepler);
+        cache->BindComputeStorageBuffer(3, 0, 0x50, true);
+    }
+
+    SECTION("the trace keeps a cold and a warm sequence and marks each launch's outcome") {
+        FixtureRuntime runtime;
+        auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+        cache->SetKeplerCompute(&kepler);
+        cache->SetAddressSpace(address_space);
+        cache->EnableChannelState();
+        kepler.DlssTrace().SetTestEnabled(true);
+        using Trace = Tegra::Engines::DlssDispatchTrace;
+        constexpr u64 prepass = Tegra::Engines::DlssDispatchChain::fortunes_weave_prepass_key;
+        constexpr u64 output = Tegra::Engines::DlssDispatchChain::fortunes_weave_output_key;
+
+        rasterizer.on_dispatch = [&] { kepler.NoteComputeProgram(prepass, false); };
+        launch();
+        rasterizer.on_dispatch = [&] { kepler.NoteComputeProgram(output, false); };
+        launch();
+        rasterizer.on_dispatch = [] {};
+        launch();
+        REQUIRE(kepler.DlssTrace().Sequences().size() == 1);
+        const auto& cold = kepler.DlssTrace().Sequences().front();
+        REQUIRE(cold.entries.size() == 3);
+        CHECK(cold.entries[0].cache_warm == false);
+        CHECK(cold.entries[0].outcome == Trace::Outcome::Succeeded);
+        CHECK(cold.entries[2].outcome == Trace::Outcome::Keyless);
+        CHECK_FALSE(kepler.DlssTrace().Emitted());
+        CHECK_FALSE(kepler.DlssTraceCapturing());
+
+        rasterizer.on_dispatch = [&] { kepler.NoteComputeProgram(prepass, true); };
+        launch();
+        CHECK(kepler.DlssTraceCapturing());
+        rasterizer.on_dispatch = [&] { kepler.NoteComputeProgram(output, true); };
+        launch();
+        rasterizer.on_dispatch = [] { throw Shader::RuntimeError{"rejected"}; };
+        launch();
+
+        const auto& sequences = kepler.DlssTrace().Sequences();
+        REQUIRE(sequences.size() == 2);
+        CHECK(kepler.DlssTrace().Emitted());
+        const auto& warm = sequences.back();
+        REQUIRE(warm.entries.size() == 3);
+        CHECK(warm.entries[0].cache_warm == true);
+        CHECK(warm.entries[2].outcome == Trace::Outcome::Rejected);
+
+        rasterizer.on_dispatch = [&] { kepler.NoteComputeProgram(prepass, false); };
+        launch();
+        rasterizer.on_dispatch = [&] { kepler.NoteComputeProgram(output, false); };
+        launch();
+        CHECK(kepler.DlssTrace().Sequences().size() == 2);
+        CHECK(kepler.DlssTrace().Entries().empty());
+    }
+
+    SECTION("the trace records the actual host span of a multi-range binding") {
+        FixtureRuntime runtime;
+        auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+        cache->SetKeplerCompute(&kepler);
+        cache->SetAddressSpace(address_space);
+        cache->EnableChannelState();
+        kepler.DlssTrace().SetTestEnabled(true);
+        constexpr GPUVAddr desc = 0x700000, t1 = 0x810000;
+        CHECK(cache->Obtain(device + 0x40000, 0x2000));
+        address_space.Map(desc, device + 0x58000, 0x1000, Tegra::PTEKind::PITCH, false);
+        address_space.Map(t1, device + 0x41000, 0x1000, Tegra::PTEKind::PITCH, false);
+        address_space.Map(t1 + 0x1000, device + 0x50000, 0x1000, Tegra::PTEKind::PITCH, false);
+        address_space.Write<u64>(desc, t1);
+        address_space.Write<u64>(desc + 8, 0x2000);
+        qmd[20] = 1;
+        qmd[32] = u32(desc);
+        qmd[33] = (u32(desc >> 32) & 0xff) | (((0x1000 >> 4) & 0x1fff) << 19);
+        rasterizer.on_dispatch = [&] {
+            kepler.NoteComputeProgram(
+                Tegra::Engines::DlssDispatchChain::fortunes_weave_prepass_key, false);
+        };
+        launch();
+        rasterizer.on_dispatch = [&] {
+            kepler.NoteComputeProgram(
+                Tegra::Engines::DlssDispatchChain::fortunes_weave_output_key, false);
+        };
+        launch();
+        rasterizer.on_dispatch = [&] {
+            cache->BindComputeStorageBuffer(0, 0, 0, true);
+            cache->UpdateComputeBuffers();
+            cache->BindHostComputeBuffers();
+        };
+        launch();
+
+        const auto& sequences = kepler.DlssTrace().Sequences();
+        REQUIRE(sequences.size() == 1);
+        const auto& entries = sequences.front().entries;
+        REQUIRE(entries.size() == 3);
+        REQUIRE(entries[2].ssbo_count == 1);
+        const auto& record = entries[2].ssbos[0];
+        CHECK(record.ssbo_index == 0);
+        CHECK(record.size_rule == StorageBufferSizeRule::Declared);
+        CHECK(record.logical_range == 0x2000);
+        CHECK(record.chosen_size == 0x1000);
+        CHECK(record.bound);
+        CHECK(record.host_path == 2);
+        CHECK(record.host_segments == 2);
+        CHECK(record.host_span == 0x2000);
+        CHECK(record.host_offset == 0);
+        CHECK(record.source_offset == 0x1000);
+        REQUIRE(runtime.multi_range_binds.size() == 1);
+        REQUIRE(runtime.multi_range_sources.size() == 2);
+        CHECK(std::get<1>(runtime.multi_range_sources[0]) == 0x1000);
+        CHECK(std::get<1>(runtime.multi_range_sources[1]) == 0);
+    }
+
+    SECTION("the trace reports the single span after an attempted multi-range bind falls back") {
+        FixtureRuntime runtime;
+        auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+        cache->SetKeplerCompute(&kepler);
+        cache->SetAddressSpace(address_space);
+        cache->EnableChannelState();
+        kepler.DlssTrace().SetTestEnabled(true);
+        runtime.multi_range_fail = true;
+        constexpr GPUVAddr desc = 0x700000, t1 = 0x810000;
+        address_space.Map(desc, device + 0x58000, 0x1000, Tegra::PTEKind::PITCH, false);
+        address_space.Map(t1, device + 0x40000, 0x1000, Tegra::PTEKind::PITCH, false);
+        address_space.Map(t1 + 0x1000, device + 0x50000, 0x1000, Tegra::PTEKind::PITCH, false);
+        address_space.Write<u64>(desc, t1);
+        address_space.Write<u64>(desc + 8, 0x2000);
+        qmd[20] = 1;
+        qmd[32] = u32(desc);
+        qmd[33] = (u32(desc >> 32) & 0xff) | (((0x1000 >> 4) & 0x1fff) << 19);
+        rasterizer.on_dispatch = [&] {
+            kepler.NoteComputeProgram(
+                Tegra::Engines::DlssDispatchChain::fortunes_weave_prepass_key, false);
+        };
+        launch();
+        rasterizer.on_dispatch = [&] {
+            kepler.NoteComputeProgram(
+                Tegra::Engines::DlssDispatchChain::fortunes_weave_output_key, false);
+        };
+        launch();
+        rasterizer.on_dispatch = [&] {
+            cache->BindComputeStorageBuffer(0, 0, 0, true);
+            cache->UpdateComputeBuffers();
+            auto& channel = cache->Channel();
+            channel.compute_storage_buffers[0].physical_size = 0;
+            channel.compute_storage_buffers[0].buffer_id = VideoCommon::BufferId{};
+            cache->BindHostComputeBuffers();
+        };
+        launch();
+
+        const auto& sequences = kepler.DlssTrace().Sequences();
+        REQUIRE(sequences.size() == 1);
+        const auto& entries = sequences.front().entries;
+        REQUIRE(entries.size() == 3);
+        REQUIRE(entries[2].ssbo_count == 1);
+        const auto& record = entries[2].ssbos[0];
+        CHECK(record.bound);
+        CHECK(record.host_path == 1);
+        CHECK(record.host_segments == 1);
+        CHECK(record.host_span == 0x2000);
+        REQUIRE(runtime.multi_range_binds.size() == 1);
+        REQUIRE(runtime.storage_binds.size() == 1);
+        const auto& slot = cache->Channel().compute_storage_buffers[0];
+        const auto& bound_buffer = cache->BoundBufferById(slot.buffer_id);
+        CHECK_FALSE(bound_buffer.sparse);
+        REQUIRE_FALSE(bound_buffer.marked.empty());
+        CHECK(bound_buffer.marked.back() ==
+              std::pair<u64, u64>{bound_buffer.Offset(slot.device_addr),
+                                  slot.physical_size ? slot.physical_size : slot.size});
+    }
+
+    SECTION("the trace reports a null path for an enabled but unbound storage slot") {
+        FixtureRuntime runtime;
+        auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+        cache->SetKeplerCompute(&kepler);
+        cache->SetAddressSpace(address_space);
+        cache->EnableChannelState();
+        kepler.DlssTrace().SetTestEnabled(true);
+        constexpr GPUVAddr desc = 0x700000, t1 = 0x810000;
+        address_space.Map(desc, device + 0x58000, 0x1000, Tegra::PTEKind::PITCH, false);
+        address_space.Map(t1, device + 0x40000, 0x1000, Tegra::PTEKind::PITCH, false);
+        address_space.Write<u64>(desc, t1);
+        address_space.Write<u64>(desc + 8, 0x1000);
+        qmd[20] = 1;
+        qmd[32] = u32(desc);
+        qmd[33] = (u32(desc >> 32) & 0xff) | (((0x1000 >> 4) & 0x1fff) << 19);
+        REQUIRE(cache->Obtain(device + 0x40000, 0x1000));
+        rasterizer.on_dispatch = [&] {
+            kepler.NoteComputeProgram(
+                Tegra::Engines::DlssDispatchChain::fortunes_weave_prepass_key, false);
+        };
+        launch();
+        rasterizer.on_dispatch = [&] {
+            kepler.NoteComputeProgram(
+                Tegra::Engines::DlssDispatchChain::fortunes_weave_output_key, false);
+        };
+        launch();
+        rasterizer.on_dispatch = [&] {
+            cache->BindComputeStorageBuffer(0, 0, 0, true);
+            auto& channel = cache->Channel();
+            channel.enabled_compute_storage_buffers = 1;
+            channel.compute_storage_buffers[0] = VideoCommon::Binding{
+                .device_addr = device + 0x40000,
+                .size = 0,
+                .buffer_id = VideoCommon::BufferId{1},
+            };
+            cache->BindHostComputeBuffers();
+        };
+        launch();
+
+        const auto& sequences = kepler.DlssTrace().Sequences();
+        REQUIRE(sequences.size() == 1);
+        const auto& entries = sequences.front().entries;
+        REQUIRE(entries.size() == 3);
+        REQUIRE(entries[2].ssbo_count == 1);
+        const auto& record = entries[2].ssbos[0];
+        CHECK_FALSE(record.bound);
+        CHECK(record.host_path == 0);
+        CHECK(record.host_offset == 0);
+        CHECK(record.host_span == 0);
+        CHECK(record.host_segments == 0);
+        REQUIRE(runtime.storage_binds.size() == 1);
+        CHECK(std::get<2>(runtime.storage_binds[0]) == 0);
+    }
+
+    SECTION("the host bind keeps a slot resolved to the null buffer") {
+        FixtureRuntime runtime;
+        auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+        cache->SetKeplerCompute(&kepler);
+        cache->SetAddressSpace(address_space);
+        cache->EnableChannelState();
+        kepler.DlssTrace().SetTestEnabled(true);
+        constexpr GPUVAddr desc = 0x700000, t1 = 0x810000;
+        address_space.Map(desc, device + 0x58000, 0x1000, Tegra::PTEKind::PITCH, false);
+        address_space.Map(t1, device + 0x40000, 0x1000, Tegra::PTEKind::PITCH, false);
+        address_space.Write<u64>(desc, t1);
+        address_space.Write<u64>(desc + 8, 0x1000);
+        qmd[20] = 1;
+        qmd[32] = u32(desc);
+        qmd[33] = (u32(desc >> 32) & 0xff) | (((0x1000 >> 4) & 0x1fff) << 19);
+        rasterizer.on_dispatch = [&] {
+            kepler.NoteComputeProgram(
+                Tegra::Engines::DlssDispatchChain::fortunes_weave_prepass_key, false);
+        };
+        launch();
+        rasterizer.on_dispatch = [&] {
+            kepler.NoteComputeProgram(
+                Tegra::Engines::DlssDispatchChain::fortunes_weave_output_key, false);
+        };
+        launch();
+        rasterizer.on_dispatch = [&] {
+            cache->BindComputeStorageBuffer(0, 0, 0, false);
+            cache->Channel().compute_storage_buffers[0].buffer_id =
+                VideoCommon::NULL_BUFFER_ID;
+            cache->BindHostComputeBuffers();
+        };
+        launch();
+
+        const auto& sequences = kepler.DlssTrace().Sequences();
+        REQUIRE(sequences.size() == 1);
+        const auto& entries = sequences.front().entries;
+        REQUIRE(entries.size() == 3);
+        REQUIRE(entries[2].ssbo_count == 1);
+        const auto& record = entries[2].ssbos[0];
+        CHECK_FALSE(record.bound);
+        CHECK(record.host_path == 0);
+        CHECK(record.host_span == 0);
+        REQUIRE(runtime.storage_binds.size() == 1);
+        CHECK(std::get<0>(runtime.storage_binds[0]) == 0);
+    }
+
+    SECTION("the host bind re-resolves written and unwritten slots distinctly") {
+        FixtureRuntime runtime;
+        auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+        cache->SetKeplerCompute(&kepler);
+        cache->SetAddressSpace(address_space);
+        cache->EnableChannelState();
+        kepler.DlssTrace().SetTestEnabled(true);
+        constexpr GPUVAddr desc = 0x700000, t1 = 0x810000;
+        address_space.Map(desc, device + 0x58000, 0x1000, Tegra::PTEKind::PITCH, false);
+        address_space.Map(t1, device + 0x40000, 0x1000, Tegra::PTEKind::PITCH, false);
+        address_space.Write<u64>(desc, t1);
+        address_space.Write<u64>(desc + 8, 0x1000);
+        qmd[20] = 1;
+        qmd[32] = u32(desc);
+        qmd[33] = (u32(desc >> 32) & 0xff) | (((0x1000 >> 4) & 0x1fff) << 19);
+        rasterizer.on_dispatch = [&] {
+            kepler.NoteComputeProgram(
+                Tegra::Engines::DlssDispatchChain::fortunes_weave_prepass_key, false);
+        };
+        launch();
+        rasterizer.on_dispatch = [&] {
+            kepler.NoteComputeProgram(
+                Tegra::Engines::DlssDispatchChain::fortunes_weave_output_key, false);
+        };
+        launch();
+        rasterizer.on_dispatch = [&] {
+            cache->BindComputeStorageBuffer(0, 0, 0, false);
+            cache->BindComputeStorageBuffer(1, 0, 0, true);
+            cache->UpdateComputeBuffers();
+            auto& channel = cache->Channel();
+            channel.compute_storage_buffers[0].device_addr = device + 0x90000;
+            channel.compute_storage_buffers[0].buffer_id = VideoCommon::BufferId{};
+            channel.compute_storage_buffers[1].physical_size = 0;
+            channel.compute_storage_buffers[1].size = 5;
+            channel.compute_storage_buffers[1].buffer_id = VideoCommon::BufferId{};
+            cache->BindHostComputeBuffers();
+        };
+        launch();
+
+        const auto& sequences = kepler.DlssTrace().Sequences();
+        REQUIRE(sequences.size() == 1);
+        const auto& entries = sequences.front().entries;
+        REQUIRE(entries.size() == 3);
+        REQUIRE(entries[2].ssbo_count == 2);
+        const auto& record = entries[2].ssbos[0];
+        CHECK(record.bound);
+        CHECK(record.host_path == 1);
+        CHECK(record.host_span != 0);
+        REQUIRE(runtime.storage_binds.size() == 2);
+        CHECK_FALSE(std::get<3>(runtime.storage_binds[0]));
+        CHECK(std::get<3>(runtime.storage_binds[1]));
+        CHECK(std::get<2>(runtime.storage_binds[1]) == 5);
+        const auto& channel = cache->Channel();
+        const auto& slot0 = channel.compute_storage_buffers[0];
+        const auto& buf0 = cache->BoundBufferById(slot0.buffer_id);
+        CHECK_FALSE(buf0.sparse);
+        REQUIRE_FALSE(buf0.marked.empty());
+        CHECK(buf0.marked.back() ==
+              std::pair<u64, u64>{buf0.Offset(slot0.device_addr),
+                                  slot0.physical_size ? slot0.physical_size : slot0.size});
+        const auto& slot1 = channel.compute_storage_buffers[1];
+        const auto& buf1 = cache->BoundBufferById(slot1.buffer_id);
+        REQUIRE_FALSE(buf1.marked.empty());
+        CHECK(buf1.marked.back() ==
+              std::pair<u64, u64>{buf1.Offset(slot1.device_addr),
+                                  slot1.physical_size ? slot1.physical_size : slot1.size});
+    }
+
+    SECTION("a host compute bind without a compute engine does no trace work") {
+        FixtureRuntime runtime;
+        auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+        cache->SetAddressSpace(address_space);
+        cache->EnableChannelState();
+        auto& channel = cache->Channel();
+        channel.enabled_compute_storage_buffers = 1;
+        channel.compute_storage_buffers[0] = VideoCommon::NULL_BINDING;
+        CHECK_NOTHROW(cache->BindHostComputeBuffers());
+    }
+
+    SECTION("a cached native binding still reports the capped size rule") {
+        FixtureRuntime runtime;
+        auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+        cache->SetKeplerCompute(&kepler);
+        cache->SetAddressSpace(address_space);
+        cache->EnableChannelState();
+        kepler.DlssTrace().SetTestEnabled(true);
+        constexpr GPUVAddr desc = 0x700000, t1 = 0x810000;
+        address_space.Map(desc, device + 0x58000, 0x1000, Tegra::PTEKind::PITCH, false);
+        address_space.Map(t1, device + 0x40000, 0x40, Tegra::PTEKind::Z16, false);
+        address_space.Map(t1 + 0x40, device + 0x40040, 0x200, Tegra::PTEKind::PITCH, false);
+        address_space.Write<u64>(desc, t1 + 0x40);
+        address_space.Write<u64>(desc + 8, 520);
+        qmd[20] = 1;
+        qmd[32] = u32(desc);
+        qmd[33] = (u32(desc >> 32) & 0xff) | (((0x1000 >> 4) & 0x1fff) << 19);
+        const auto bind = [&] { cache->BindComputeStorageBuffer(0, 0, 0, true); };
+        rasterizer.on_dispatch = [&] { kepler.NoteComputeProgram(0x4cbf6eff32525aecULL); };
+        launch();
+        rasterizer.on_dispatch = [&] { kepler.NoteComputeProgram(0x14b4222bbe23abeeULL); };
+        launch();
+        rasterizer.on_dispatch = [&] {
+            bind();
+            bind();
+        };
+        launch();
+
+        const auto& sequences = kepler.DlssTrace().Sequences();
+        REQUIRE(sequences.size() == 1);
+        const auto& entries = sequences.front().entries;
+        REQUIRE(entries.size() == 3);
+        REQUIRE(entries[2].ssbo_count == 2);
+        const auto& cold = entries[2].ssbos[0];
+        CHECK(cold.bound);
+        CHECK(cold.size_rule == StorageBufferSizeRule::FallbackCap);
+        CHECK(cold.declared_word == 520);
+        CHECK(cold.logical_range == 0x240);
+        CHECK(cold.chosen_size == 0x240);
+        const auto& warm = entries[2].ssbos[1];
+        CHECK(warm.bound);
+        CHECK(warm.size_rule == StorageBufferSizeRule::FallbackCap);
+        CHECK(warm.declared_word == 520);
+        CHECK(warm.logical_range == 0x240);
+        CHECK(warm.chosen_size == 0x240);
+    }
+
+    SECTION("the trace keeps the declared rule after the mapped prefix shrinks") {
+        FixtureRuntime runtime;
+        auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+        cache->SetKeplerCompute(&kepler);
+        cache->SetAddressSpace(address_space);
+        cache->EnableChannelState();
+        kepler.DlssTrace().SetTestEnabled(true);
+        constexpr GPUVAddr desc = 0x700000, t1 = 0x810000;
+        address_space.Map(desc, device + 0x58000, 0x1000, Tegra::PTEKind::PITCH, false);
+        address_space.Map(t1, device + 0x40000, 0x2000, Tegra::PTEKind::PITCH, false);
+        address_space.Write<u64>(desc, t1);
+        address_space.Write<u64>(desc + 8, 0x2000);
+        qmd[20] = 1;
+        qmd[32] = u32(desc);
+        qmd[33] = (u32(desc >> 32) & 0xff) | (((0x1000 >> 4) & 0x1fff) << 19);
+        const auto bind = [&] { cache->BindComputeStorageBuffer(0, 0, 0, true); };
+        rasterizer.on_dispatch = [&] { kepler.NoteComputeProgram(0x4cbf6eff32525aecULL); };
+        launch();
+        rasterizer.on_dispatch = [&] { kepler.NoteComputeProgram(0x14b4222bbe23abeeULL); };
+        launch();
+        rasterizer.on_dispatch = [&] {
+            bind();
+            bind();
+            rasterizer.on_mapping_change = [&] { bind(); };
+            address_space.Map(t1, device + 0x70000, 0x1000, Tegra::PTEKind::PITCH, false);
+            rasterizer.on_mapping_change = nullptr;
+        };
+        launch();
+
+        const auto& sequences = kepler.DlssTrace().Sequences();
+        REQUIRE(sequences.size() == 1);
+        const auto& entries = sequences.front().entries;
+        REQUIRE(entries.size() == 3);
+        REQUIRE(entries[2].ssbo_count == 3);
+        const auto& contiguous = entries[2].ssbos[0];
+        CHECK(contiguous.bound);
+        CHECK(contiguous.size_rule == StorageBufferSizeRule::Declared);
+        CHECK(contiguous.logical_range == 0x2000);
+        CHECK(contiguous.chosen_size == 0x2000);
+        const auto& cached = entries[2].ssbos[1];
+        CHECK(cached.bound);
+        CHECK(cached.size_rule == StorageBufferSizeRule::Declared);
+        CHECK(cached.declared_word == 0x2000);
+        CHECK(cached.logical_range == 0x2000);
+        CHECK(cached.chosen_size == 0x2000);
+        const auto& shrunk = entries[2].ssbos[2];
+        CHECK(shrunk.bound);
+        CHECK(shrunk.size_rule == StorageBufferSizeRule::Declared);
+        CHECK(shrunk.declared_word == 0x2000);
+        CHECK(shrunk.logical_range == 0x2000);
+        CHECK(shrunk.chosen_size == 0x1000);
+    }
+
+    SECTION("a null SSBO inside a DLSS chain reports the none rule") {
+        FixtureRuntime runtime;
+        auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+        cache->SetKeplerCompute(&kepler);
+        cache->SetAddressSpace(address_space);
+        cache->EnableChannelState();
+        kepler.DlssTrace().SetTestEnabled(true);
+        constexpr GPUVAddr desc = 0x700000;
+        address_space.Map(desc, device + 0x58000, 0x1000, Tegra::PTEKind::PITCH, false);
+        address_space.Write<u64>(desc, 0);
+        address_space.Write<u64>(desc + 8, 0x1000);
+        qmd[20] = 1;
+        qmd[32] = u32(desc);
+        qmd[33] = (u32(desc >> 32) & 0xff) | (((0x1000 >> 4) & 0x1fff) << 19);
+        rasterizer.on_dispatch = [&] {
+            kepler.NoteComputeProgram(
+                Tegra::Engines::DlssDispatchChain::fortunes_weave_prepass_key, false);
+        };
+        launch();
+        rasterizer.on_dispatch = [&] {
+            kepler.NoteComputeProgram(
+                Tegra::Engines::DlssDispatchChain::fortunes_weave_output_key, false);
+        };
+        launch();
+        rasterizer.on_dispatch = [&] {
+            cache->BindComputeStorageBuffer(0, 0, 0, true);
+        };
+        launch();
+
+        const auto& sequences = kepler.DlssTrace().Sequences();
+        REQUIRE(sequences.size() == 1);
+        const auto& entries = sequences.front().entries;
+        REQUIRE(entries.size() == 3);
+        REQUIRE(entries[2].ssbo_count == 1);
+        const auto& record = entries[2].ssbos[0];
+        CHECK_FALSE(record.bound);
+        CHECK(record.size_rule == StorageBufferSizeRule::NotDetermined);
+        CHECK(record.logical_range == 0);
+    }
+
+    SECTION("a declared word beyond the mapped extent reports the capped rule") {
+        FixtureRuntime runtime;
+        auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+        cache->SetKeplerCompute(&kepler);
+        cache->SetAddressSpace(address_space);
+        cache->EnableChannelState();
+        kepler.DlssTrace().SetTestEnabled(true);
+        constexpr GPUVAddr desc = 0x700000, t1 = 0x810000;
+        address_space.Map(desc, device + 0x58000, 0x1000, Tegra::PTEKind::PITCH, false);
+        address_space.Map(t1, device + 0x40000, 0x1000, Tegra::PTEKind::PITCH, false);
+        address_space.Write<u64>(desc, t1);
+        address_space.Write<u64>(desc + 8, 0x2000);
+        qmd[20] = 1;
+        qmd[32] = u32(desc);
+        qmd[33] = (u32(desc >> 32) & 0xff) | (((0x1000 >> 4) & 0x1fff) << 19);
+        rasterizer.on_dispatch = [&] { kepler.NoteComputeProgram(0x4cbf6eff32525aecULL); };
+        launch();
+        rasterizer.on_dispatch = [&] { kepler.NoteComputeProgram(0x14b4222bbe23abeeULL); };
+        launch();
+        rasterizer.on_dispatch = [&] {
+            cache->BindComputeStorageBuffer(0, 0, 0, true);
+        };
+        launch();
+
+        const auto& sequences = kepler.DlssTrace().Sequences();
+        REQUIRE(sequences.size() == 1);
+        const auto& entries = sequences.front().entries;
+        REQUIRE(entries.size() == 3);
+        REQUIRE(entries[2].ssbo_count == 1);
+        const auto& record = entries[2].ssbos[0];
+        CHECK(record.bound);
+        CHECK(record.size_rule == StorageBufferSizeRule::FallbackCap);
+        CHECK(record.declared_word == 0x2000);
+        CHECK(record.logical_range == 0x1000);
+    }
+
+    SECTION("one overlap scan per cache miss regardless of the reject policy") {
+        FixtureRuntime runtime;
+        auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+        cache->EnableChannelState();
+        constexpr u64 base = 0x200000;
+        for (u32 i = 0; i < 8; ++i) {
+            cache->Obtain(base + i * 0x10000, 0x4000);
+        }
+        const u64 before = runtime.overlap_pages_scanned;
+        CHECK(cache->Obtain(base, 0x80000));
+        CHECK(runtime.overlap_pages_scanned - before == 8);
+        auto& channel = cache->Channel();
+        channel.enabled_compute_storage_buffers = 1;
+        channel.compute_storage_buffers[0] = VideoCommon::Binding{};
+        CHECK_NOTHROW(cache->UpdateComputeBuffers());
+    }
+
+    SECTION("launches without a shader program still count toward the bound") {
+        rasterizer.on_dispatch = [&] { kepler.NoteComputeProgram(0x4cbf6eff32525aecULL); };
+        launch();
+        REQUIRE(kepler.IsDlssDispatch());
+        rasterizer.on_dispatch = nullptr;
+        for (u32 i = 0; i < 64; ++i) {
+            launch();
+        }
+        CHECK(kepler.IsDlssDispatch());
+        launch();
+        CHECK_FALSE(kepler.IsDlssDispatch());
+    }
+}
+
 TEST_CASE("BufferCache: readback spanning separate buffers", "[video_core][buffer_cache]") {
     const bool old_multi_core = Settings::values.use_multi_core.GetValue();
     SCOPE_EXIT {
@@ -636,14 +1754,11 @@ TEST_CASE("BufferCache: pending download budget waits for delivery and supports 
     CHECK_FALSE(runtime.out_of_bounds);
 }
 
-TEST_CASE("BufferCache: native fence downloads copy only CPU-visible pages of a large write",
+TEST_CASE("BufferCache: fence downloads follow tiling and CPU visibility",
           "[video_core][buffer_cache][selective_download]") {
+    const bool native_tiling = GENERATE(false, true);
     const bool old_multi_core = Settings::values.use_multi_core.GetValue();
-    const u64 old_title = Tegra::g_nx2_program_id.exchange(0x04003F40232DE000ULL);
-    SCOPE_EXIT {
-        Settings::values.use_multi_core.SetValue(old_multi_core);
-        Tegra::g_nx2_program_id.store(old_title);
-    };
+    SCOPE_EXIT { Settings::values.use_multi_core.SetValue(old_multi_core); };
     Settings::values.use_multi_core.SetValue(false);
     Core::System system;
     system.Initialize();
@@ -662,7 +1777,6 @@ TEST_CASE("BufferCache: native fence downloads copy only CPU-visible pages of a 
     Tegra::MaxwellDeviceMemoryManager manager(system.DeviceMemory());
     manager.Map(dev, guest, extent, manager.RegisterProcess(&cpu));
     Tegra::MemoryManager address_space(system, manager);
-    address_space.EnableNativeTiling();
     FixtureRuntime runtime;
     auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
     cache->SetAddressSpace(address_space);
@@ -678,6 +1792,19 @@ TEST_CASE("BufferCache: native fence downloads copy only CPU-visible pages of a 
         CHECK(std::ranges::all_of(bytes, [expected](u8 value) { return value == expected; }));
     };
 
+    if (!native_tiling) {
+        write(0x64);
+        cache->CommitAsyncFlushes();
+        REQUIRE(runtime.allocation_ids.size() == 1);
+        CHECK(runtime.deferred_stages.front().buffer->bytes.size() == extent);
+        cache->PopAsyncFlushes();
+        check_page(dev, 0x64);
+        check_page(dev + extent - page, 0x64);
+        CHECK_FALSE(runtime.out_of_bounds);
+        return;
+    }
+
+    address_space.EnableNativeTiling();
     write(0x31);
     // The first ordered CPU read downloads one dirty page and marks it Preflushable.
     const DAddr read_page = dev + 3 * page;
@@ -726,16 +1853,6 @@ TEST_CASE("BufferCache: native fence downloads copy only CPU-visible pages of a 
         check_page(read_page, 0x53);
         check_page(dev + 5 * page, 0x53);
         check_page(dev + 7 * page, 0);
-    }
-    SECTION("titles requiring full asynchronous downloads still copy the whole write") {
-        Tegra::g_nx2_program_id.store(0x0400A3A01EE4C000ULL); // Pokopia's full-download policy.
-        write(0x64);
-        cache->CommitAsyncFlushes();
-        REQUIRE(runtime.allocation_ids.size() == 1);
-        CHECK(runtime.deferred_stages.front().buffer->bytes.size() == extent);
-        cache->PopAsyncFlushes();
-        check_page(dev, 0x64);
-        check_page(dev + extent - page, 0x64);
     }
     CHECK_FALSE(runtime.out_of_bounds);
 }

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <array>
-#include <bit>
 #include <cstddef>
 #include <limits>
 #include <tuple>
@@ -11,15 +10,17 @@
 #include "video_core/buffer_cache/buffer_cache_base.h"
 #include "video_core/buffer_cache/storage_buffer_size.h"
 
-TEST_CASE("Native compute pointers use their mapped extent, not the next parameter",
+TEST_CASE("Bare DLSS pointers size from the mapping; descriptors use their declared size",
           "[video_core][compute_storage]") {
     constexpr u32 mib = 1024 * 1024;
     using VideoCommon::StorageBufferSizeLimit;
-    // The following value can be a texture handle, as in Fortune's Weave.
+    // A bare pointer's next word is another parameter, not a size, even a small plausible one.
     CHECK(StorageBufferSizeLimit(4 * mib, 0x10a, true) == 4 * mib);
     CHECK(StorageBufferSizeLimit(16 * mib, 0x10a, true) == 8 * mib);
-    // NVN and graphics descriptors still use their explicit valid size.
-    CHECK(StorageBufferSizeLimit(4 * mib, 0x10a, false) == 0x10aU);
+    // Descriptor bindings (graphics and non-DLSS native dispatches) declare their size in it.
+    CHECK(StorageBufferSizeLimit(16 * mib, 0x10a, false) == 0x10aU);
+    CHECK(StorageBufferSizeLimit(16 * mib, 12 * mib, false) == 12 * mib);
+    CHECK(StorageBufferSizeLimit(4 * mib, 12 * mib, false) == 4 * mib);
     CHECK(StorageBufferSizeLimit(4 * mib, 0, false) == 4 * mib);
     CHECK(StorageBufferSizeLimit(4 * mib, 0x10000010aULL, false) == 4 * mib);
     // Cap before narrowing: a kind range of 4 GiB must not wrap to zero.
@@ -47,6 +48,20 @@ TEST_CASE("Native storage mapped prefix joins adjacent virtual segments and stop
     CHECK(StorageBufferMappedPrefix(base + 0x80, 0x10c0, unaligned) == 0x10c0U);
 }
 
+TEST_CASE("Aligned storage ranges stay representable and inside the backend limit",
+          "[video_core][compute_storage]") {
+    using VideoCommon::StorageBufferAlignedSize;
+    constexpr u64 mib128 = 128ULL * 1024 * 1024;
+    constexpr u64 u32_max = std::numeric_limits<u32>::max();
+    CHECK(StorageBufferAlignedSize(0, 256ULL * 1024 * 1024, mib128) == mib128);
+    CHECK(StorageBufferAlignedSize(8, 0xfffffff8ULL, mib128) == mib128);
+    CHECK(StorageBufferAlignedSize(8, 0xfffffff8ULL, u32_max) == u32_max);
+    CHECK(StorageBufferAlignedSize(0xf8, 0xfffffff8ULL, u32_max) == u32_max);
+    CHECK(StorageBufferAlignedSize(0, 512, mib128) == 512U);
+    CHECK(StorageBufferAlignedSize(8, 512, mib128) == 520U);
+    CHECK(StorageBufferAlignedSize(0, 0, mib128) == 0U);
+}
+
 TEST_CASE("Compute storage bindings cover every shader descriptor and mask bit",
           "[video_core][compute_storage]") {
     using State = VideoCommon::BufferCacheChannelInfo;
@@ -54,21 +69,4 @@ TEST_CASE("Compute storage bindings cover every shader descriptor and mask bit",
     STATIC_REQUIRE(count == Shader::Info::MAX_SSBOS);
     STATIC_REQUIRE(count <= std::numeric_limits<decltype(State::enabled_compute_storage_buffers)>::digits);
     STATIC_REQUIRE(count <= std::numeric_limits<decltype(State::written_compute_storage_buffers)>::digits);
-    std::array<VideoCommon::Binding, count> bindings{};
-    u32 enabled{};
-    u32 written{};
-    for (u32 index = 0; index < count; ++index) {
-        bindings[index].size = index + 1;
-        enabled |= 1U << index;
-        written |= (index % 2) << index;
-    }
-    size_t visited{};
-    while (enabled != 0) {
-        const u32 index = std::countr_zero(enabled);
-        REQUIRE(bindings[index].size == index + 1);
-        REQUIRE(((written >> index) & 1) == index % 2);
-        enabled &= enabled - 1;
-        ++visited;
-    }
-    REQUIRE(visited == count);
 }

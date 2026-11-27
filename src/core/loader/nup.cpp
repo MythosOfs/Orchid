@@ -98,6 +98,51 @@ std::unique_ptr<FileSys::NACP> BuildNacp(const NupContainer::PackageInfo& base,
     return nacp;
 }
 
+struct ExeFSPrograms {
+    FileSys::ProgramMetadata base;
+    FileSys::ProgramMetadata update;
+};
+
+bool LoadPrograms(const FileSys::VirtualDir& base_exefs, const FileSys::VirtualDir& update_exefs,
+                  ExeFSPrograms& out) {
+    const auto base_npdm = base_exefs->GetFile("main.npdm");
+    const auto update_npdm = update_exefs->GetFile("main.npdm");
+    return base_npdm != nullptr && update_npdm != nullptr &&
+           out.base.Load(base_npdm) == ResultStatus::Success &&
+           out.update.Load(update_npdm) == ResultStatus::Success;
+}
+
+bool IsLegacyUpdateOfNativeBase(const FileSys::VirtualDir& base_exefs,
+                                const FileSys::VirtualDir& update_exefs) {
+    ExeFSPrograms programs;
+    if (!LoadPrograms(base_exefs, update_exefs, programs)) {
+        return false;
+    }
+    const u64 base_id = programs.base.GetTitleID();
+    const u64 update_id = programs.update.GetTitleID();
+    if (!programs.base.IsSwitch2() || programs.update.IsSwitch2()) {
+        return false;
+    }
+    return FileSys::WithPlatformOf(FileSys::GetBaseTitleID(base_id), update_id) ==
+           FileSys::GetBaseTitleID(update_id);
+}
+
+std::optional<u64> NativeEditionOfLegacyBase(const FileSys::VirtualDir& base_exefs,
+                                             const FileSys::VirtualDir& update_exefs) {
+    ExeFSPrograms programs;
+    if (!LoadPrograms(base_exefs, update_exefs, programs)) {
+        return std::nullopt;
+    }
+    const u64 base_id = programs.base.GetTitleID();
+    const u64 update_id = programs.update.GetTitleID();
+    if (programs.base.IsSwitch2() || !programs.update.IsSwitch2() ||
+        FileSys::WithPlatformOf(update_id, base_id) !=
+            FileSys::GetBaseTitleIDWithProgramIndex(base_id, 1)) {
+        return std::nullopt;
+    }
+    return update_id;
+}
+
 std::string DecodeVersion(u32 version) {
     if (version == 0) {
         return {};
@@ -118,7 +163,12 @@ NupBootProgram SelectNupBootProgram(FileSys::NupContainer& nup,
     std::optional<std::size_t> exefs_index;
     if (base_index && nup.GetExeFSDir(*base_index) != nullptr) {
         boot.program_index = base_index;
-        exefs_index = boot.update_index && nup.GetExeFSDir(*boot.update_index) != nullptr
+        const auto base_exefs = nup.GetExeFSDir(*base_index);
+        const auto update_exefs = boot.update_index ? nup.GetExeFSDir(*boot.update_index) : nullptr;
+        if (update_exefs) {
+            boot.native_program_id = NativeEditionOfLegacyBase(base_exefs, update_exefs);
+        }
+        exefs_index = update_exefs && !IsLegacyUpdateOfNativeBase(base_exefs, update_exefs)
                           ? boot.update_index
                           : base_index;
     } else if (boot.update_index && nup.GetExeFSDir(*boot.update_index) != nullptr) {
@@ -134,9 +184,10 @@ NupBootProgram SelectNupBootProgram(FileSys::NupContainer& nup,
     boot.exefs = nup.GetExeFSDir(*exefs_index);
     boot.edition_program = nup.IsEditionProgram(*exefs_index);
     boot.edition_romfs = nup.GetEditionRomFSDir(*exefs_index);
+    if (boot.edition_program && !boot.native_program_id) {
+        boot.native_program_id = nup.GetPackages()[*exefs_index].title_id;
+    }
 
-    // ExecuteProgram into index 0 of a Switch 2 Edition runs its Switch 1 program: the legacy
-    // ExeFS packed next to program1, else the base program with the base data it was built for.
     if (switched_index == std::size_t{0} && boot.edition_program) {
         boot.edition_romfs = nullptr;
         if (auto legacy = nup.GetLegacyExeFSDir(*exefs_index)) {
@@ -166,19 +217,39 @@ AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_, std::optional<std::size
     }
 
     const auto& program = nup->GetPackages()[*boot.program_index];
-    base_title_id = program.title_id;
-    // A consolidated Switch 2 Edition keeps the Switch 1 package as the base and stores the
-    // running program in the update. Use that package's ID for normal boots; the index-0 path
-    // below replaces it with the legacy ExeFS's program ID.
-    if (boot.edition_program && boot.update_index) {
-        base_title_id = nup->GetPackages()[*boot.update_index].title_id;
-    }
+    base_title_id = boot.native_program_id.value_or(program.title_id);
     has_program = true;
 
-    const auto exefs = boot.exefs;
+    auto exefs = boot.exefs;
     if (exefs->GetFile("main") == nullptr || exefs->GetFile("main.npdm") == nullptr) {
         LOG_ERROR(Loader, "NUP package has no usable ExeFS");
         return;
+    }
+
+    // Older packers kept program1 as an auxiliary member of the standalone update.
+    // Keep that update's RomFS as a fallback for an edition that only adds code.
+    FileSys::VirtualFile edition_control;
+    const auto base_index = nup->FindBasePackage();
+    if (switched_index != std::size_t{0} && !boot.edition_program &&
+        (!base_index || !nup->GetExeFSDir(*base_index)) && (base_title_id >> 56) == 0x01) {
+        if (const auto edition = nup->GetPackageSubdirectory(*boot.program_index, "program1")) {
+            const auto edition_exefs = edition->GetSubdirectory("exefs");
+            const auto npdm = edition_exefs ? edition_exefs->GetFile("main.npdm") : nullptr;
+            FileSys::ProgramMetadata metadata;
+            if (npdm && edition_exefs->GetFile("main") &&
+                metadata.Load(npdm) == ResultStatus::Success && metadata.IsSwitch2() &&
+                metadata.GetTitleID() ==
+                    FileSys::GetBaseTitleIDWithProgramIndex(
+                        FileSys::WithPlatformOf(base_title_id, 0x0400000000000000ULL), 1)) {
+                base_title_id = metadata.GetTitleID();
+                exefs = edition_exefs;
+                legacy_edition_overlay = edition->GetSubdirectory("romfs");
+                const auto control = edition->GetDirectoryRelative("control/Acd_1");
+                edition_control = control ? control->GetFile("control.nacp") : nullptr;
+                LOG_INFO(Loader, "NUP standalone update: using embedded Switch 2 program {:016X}",
+                         base_title_id);
+            }
+        }
     }
     secondary_loader = std::make_unique<AppLoader_DeconstructedRomDirectory>(exefs, true);
     edition_romfs = std::move(boot.edition_romfs);
@@ -188,7 +259,6 @@ AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_, std::optional<std::size
                          "program 0 serves the merged base and update data");
     }
     if (boot.switch1_program) {
-        // The Switch 1 program runs under its own program ID (its saves and add-ons).
         FileSys::ProgramMetadata metadata;
         base_title_id = metadata.Load(exefs->GetFile("main.npdm")) == ResultStatus::Success
                             ? metadata.GetTitleID()
@@ -206,8 +276,14 @@ AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_, std::optional<std::size
         display_version = program.display_version.empty() ? DecodeVersion(program.version)
                                                           : program.display_version;
     }
-    nacp_file = BuildNacp(program, display_version);
-    if (!program.nacp.empty()) {
+    const auto& control_package =
+        update_index && nup->GetPackages()[*update_index].title_id == program.title_id &&
+                !nup->GetPackages()[*update_index].nacp.empty()
+            ? nup->GetPackages()[*update_index]
+            : program;
+    nacp_file = edition_control ? std::make_unique<FileSys::NACP>(edition_control)
+                                : BuildNacp(control_package, display_version);
+    if (edition_control || !program.nacp.empty()) {
         title_override = program.title_name;
     }
     if (nacp_file != nullptr && !program.icon.empty()) {
@@ -248,8 +324,6 @@ AppLoader::LoadResult AppLoader_NUP::Load(Kernel::KProcess& process, Core::Syste
         return result;
     }
 
-    // The secondary ExeFS loader resets loose content. Publish the NUP entries only
-    // after it succeeds, before the guest can enumerate or open add-on content.
     // Switch 2 edition programs can retain their Switch 1 application's DLC IDs.
     const u64 addon_application_id = nacp_file && nacp_file->GetDLCBaseTitleId() != 0
                                          ? FileSys::GetBaseTitleID(nacp_file->GetDLCBaseTitleId())
@@ -269,12 +343,14 @@ AppLoader::LoadResult AppLoader_NUP::Load(Kernel::KProcess& process, Core::Syste
                                     FileSys::ContentRecordType::Program, std::move(legacy)});
         }
     }
-    FileSys::SetBootContent(std::move(boot_content));
 
-    system.GetFileSystemController().RegisterProcess(
-        process.GetProcessId(), base_title_id,
-        std::make_shared<FileSys::RomFSFactory>(*this, system.GetContentProvider(),
-                                                system.GetFileSystemController()));
+    auto& fs = system.GetFileSystemController();
+    if (fs.RegisterProcess(process.GetProcessId(), base_title_id,
+            std::make_shared<FileSys::RomFSFactory>(*this, system.GetContentProvider(), fs))
+            .IsError() ||
+        fs.SetProcessBootContent(process.GetProcessId(), std::move(boot_content)).IsError()) {
+        return {ResultStatus::ErrorNotInitialized, {}};
+    }
 
     is_loaded = true;
     return result;
@@ -364,9 +440,9 @@ FileSys::VirtualDir AppLoader_NUP::MergedLegacyRomFS() {
 }
 
 ResultStatus AppLoader_NUP::ReadRomFS(FileSys::VirtualFile& out_file) {
-    // A Switch 2 Edition program sees only its own RomFS, as on hardware: games probe it to
-    // decide whether to mount program 0 and the upgrade pack (Super Mario Bros. Wonder).
-    const auto merged = edition_romfs != nullptr ? edition_romfs : MergedLegacyRomFS();
+    const auto merged = edition_romfs ? edition_romfs
+                                      : NupContainer::MergeShadowDirs(MergedLegacyRomFS(),
+                                                                      legacy_edition_overlay);
     if (merged == nullptr) {
         return ResultStatus::ErrorNoRomFS;
     }
@@ -396,6 +472,11 @@ ResultStatus AppLoader_NUP::ReadProgramIds(std::vector<u64>& out_program_ids) {
     }
     out_program_ids.push_back(base_title_id);
     return ResultStatus::Success;
+}
+
+ResultStatus AppLoader_NUP::ReadProgramMetadata(FileSys::ProgramMetadata& out) {
+    return secondary_loader ? secondary_loader->ReadProgramMetadata(out)
+                            : ResultStatus::ErrorNotInitialized;
 }
 
 ResultStatus AppLoader_NUP::ReadIcon(std::vector<u8>& buffer) {

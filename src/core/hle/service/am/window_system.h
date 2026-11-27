@@ -12,6 +12,7 @@
 #include <optional>
 
 #include "common/common_types.h"
+#include "core/hle/result.h"
 #include "core/hle/service/am/am_types.h"
 
 namespace Core {
@@ -35,19 +36,24 @@ public:
     ~WindowSystem();
 
 public:
-    void SetEventObserver(EventObserver* event_observer);
+    void SetEventObserver(EventObserver* event_observer, bool attach_frontend);
     void Update();
     void RequestUpdate();
 
 public:
-    void TrackApplet(std::shared_ptr<Applet> applet, bool is_application);
+    void TrackApplet(std::shared_ptr<Applet> applet, bool is_application, bool defer_start = false);
+    bool HasNativeHomeMenu();
+    bool ReserveApplicationSlot();
+    void ReleaseApplicationSlotReservation();
+    bool CancelPendingApplication(Applet& applet);
+    Result StartApplication(Applet& applet);
     std::shared_ptr<Applet> GetByAppletResourceUserId(u64 aruid);
     std::shared_ptr<Applet> GetMainApplet();
     std::shared_ptr<Applet> GetOverlayDisplayApplet();
 
 public:
     void RequestHomeMenuToGetForeground();
-    void RequestApplicationToGetForeground();
+    bool RequestApplicationToGetForeground(const Applet* expected = nullptr);
     void RequestLockHomeMenuIntoForeground();
     void RequestUnlockHomeMenuIntoForeground();
     void RequestAppletVisibilityState(Applet& applet, bool visible);
@@ -79,6 +85,7 @@ private:
 
     // Event observer.
     EventObserver* m_event_observer{};
+    bool m_attached_to_frontend{};
 
     // Lock.
     std::mutex m_lock{};
@@ -90,6 +97,8 @@ private:
     // Foreground roots.
     Applet* m_home_menu{};
     Applet* m_application{};
+    std::shared_ptr<Applet> m_exited_frontend_application;
+    bool m_application_slot_reserved{};
     Applet* m_overlay_display{};
 
     // Applet map by aruid.

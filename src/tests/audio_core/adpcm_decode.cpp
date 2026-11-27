@@ -109,7 +109,6 @@ TEST_CASE("ADPCM wave buffers decode to the reference decoder's samples", "[audi
     auto& table = process.GetPageTable().GetImpl();
     table.Resize(20, 12);
     constexpr std::size_t BackingOffset = 0x10000;
-    // DeviceMemory uses deferred backing; commit before the test writes through the host pointer.
     system.DeviceMemory().buffer.ClearBackingRegion(BackingOffset, 0x1000, 0);
     auto* page = system.DeviceMemory().buffer.BackingBasePointer() + BackingOffset;
     std::memset(page, 0, 0x1000);

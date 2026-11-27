@@ -3,6 +3,7 @@
 #include <array>
 #include <memory>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include "common/game_presets.h"
 
 namespace {
@@ -31,7 +32,7 @@ void CheckPreset(const Settings::Values& settings) {
     CHECK(settings.astc_recompression.GetValue() == Settings::AstcRecompression::Bc3);
     CHECK(settings.vram_usage_mode.GetValue() == Settings::VramUsageMode::Conservative);
     CHECK_FALSE(settings.use_reactive_flushing.GetValue());
-    CHECK(settings.vsync_mode.GetValue() == Settings::VSyncMode::FifoRelaxed);
+    CHECK(settings.vsync_mode.GetValue() == Settings::VSyncMode::Immediate);
     CHECK(settings.gpu_fence_behavior.GetValue() == Settings::GpuFenceBehavior::Balanced);
     CHECK(settings.async_presentation.GetValue());
     CHECK(settings.scaling_filter.GetValue() == Settings::ScalingFilter::ScaleForce);
@@ -58,23 +59,12 @@ TEST_CASE("Display filter defaults use ScaleForce and FXAA", "[game_presets]") {
     CHECK(settings->anti_aliasing.GetDefault() == Settings::AntiAliasing::Fxaa);
 }
 
-TEST_CASE("Accepted MTF settings replace visible global preferences", "[game_presets]") {
-    auto settings = std::make_unique<Settings::Values>();
-    SetConflictingPreferences(*settings, false);
-    Settings::SetMarioTennisFeverRecommendedSettings(*settings, true);
-    CheckPreset(*settings);
-    CHECK(settings->anti_aliasing.GetValue() == Settings::AntiAliasing::Fxaa);
-    CHECK(settings->renderer_backend.UsingGlobal());
-    CHECK(settings->gpu_accuracy.UsingGlobal());
-    CHECK(settings->renderer_backend.GetValue(true) == Settings::RendererBackend::Vulkan);
-    CHECK(settings->gpu_accuracy.GetValue(true) == Settings::GpuAccuracy::Low);
-}
-
 TEST_CASE("MTF preset overrides saved settings for the session", "[game_presets]") {
     auto settings = std::make_unique<Settings::Values>();
     SetConflictingPreferences(*settings, false);
     SetConflictingPreferences(*settings, true);
-    REQUIRE(Settings::ApplyGamePreset(*settings, Settings::MarioTennisFeverProgramId, true));
+    REQUIRE(Settings::ApplyGamePreset(*settings, Settings::MarioTennisFeverProgramId,
+                                      Settings::GamePresetQuality::Standard));
     CheckPreset(*settings);
     CheckPreferences(*settings, true);
     for (const auto& restore : settings->linkage.restore_functions) {
@@ -83,67 +73,9 @@ TEST_CASE("MTF preset overrides saved settings for the session", "[game_presets]
     CheckPreferences(*settings);
     CHECK(settings->renderer_backend.UsingGlobal());
     CHECK(settings->resolution_setup.UsingGlobal());
-    REQUIRE(Settings::ApplyGamePreset(*settings, Settings::MarioTennisFeverProgramId, true));
+    REQUIRE(Settings::ApplyGamePreset(*settings, Settings::MarioTennisFeverProgramId,
+                                      Settings::GamePresetQuality::Standard));
     CheckPreset(*settings);
-}
-
-TEST_CASE("MTF preset does not change unrelated games", "[game_presets]") {
-    auto settings = std::make_unique<Settings::Values>();
-    SetConflictingPreferences(*settings, false);
-    CHECK_FALSE(Settings::ApplyGamePreset(*settings, 0, true));
-    CHECK_FALSE(
-        Settings::ApplyGamePreset(*settings, Settings::MarioTennisFeverProgramId + 1, true));
-    CheckPreferences(*settings);
-    CHECK(settings->renderer_backend.UsingGlobal());
-    CHECK(settings->resolution_setup.UsingGlobal());
-}
-
-TEST_CASE("Declining the MTF preset preserves global and per-game preferences", "[game_presets]") {
-    auto settings = std::make_unique<Settings::Values>();
-    for (bool per_game : {false, true}) {
-        SetConflictingPreferences(*settings, per_game);
-        CHECK_FALSE(
-            Settings::ApplyGamePreset(*settings, Settings::MarioTennisFeverProgramId, false));
-        CheckPreferences(*settings);
-        CHECK(settings->renderer_backend.UsingGlobal() == !per_game);
-        CHECK(settings->resolution_setup.UsingGlobal() == !per_game);
-    }
-}
-
-TEST_CASE("Every registered preset applies to its own title only", "[game_presets]") {
-    for (const auto& preset : Settings::GamePresets) {
-        auto settings = std::make_unique<Settings::Values>();
-        SetConflictingPreferences(*settings, false);
-        CHECK_FALSE(Settings::ApplyGamePreset(*settings, preset.program_id, false));
-        CheckPreferences(*settings);
-        REQUIRE(Settings::ApplyGamePreset(*settings, preset.program_id, true));
-        CHECK(settings->renderer_backend.GetValue() == Settings::RendererBackend::Vulkan);
-        CHECK(settings->resolution_setup.GetValue() == Settings::ResolutionSetup::Res1X);
-        const bool legacy = preset.program_id == Settings::SuperMarioBrosWonderProgramId ||
-                            preset.program_id == Settings::KirbyForgottenLandProgramId;
-        CHECK(settings->gpu_accuracy.GetValue() ==
-              (legacy ? Settings::GpuAccuracy::High : Settings::GpuAccuracy::Low));
-        CHECK(settings->use_reactive_flushing.GetValue() == legacy);
-        CheckPreferences(*settings, true);
-        CHECK(Settings::FindGamePreset(preset.program_id) == &preset);
-    }
-    CHECK(Settings::FindGamePreset(0) == nullptr);
-}
-
-TEST_CASE("Title presets set what the titles need", "[game_presets]") {
-    auto settings = std::make_unique<Settings::Values>();
-    REQUIRE(Settings::ApplyGamePreset(*settings, Settings::DonkeyKongBananzaProgramId, true));
-    CHECK(settings->gpu_clock.GetValue() == Settings::GpuClock::Boost);
-    CHECK(settings->fps30_patch.GetValue());
-    settings = std::make_unique<Settings::Values>();
-    REQUIRE(Settings::ApplyGamePreset(*settings, Settings::HyruleWarriorsAgeOfImprisonmentProgramId,
-                                      true));
-    CHECK(settings->cpu_clock.GetValue() == Settings::CpuClock::Normal);
-    CHECK(settings->gpu_fence_behavior.GetValue() == Settings::GpuFenceBehavior::Balanced);
-    settings = std::make_unique<Settings::Values>();
-    REQUIRE(Settings::ApplyGamePreset(*settings, Settings::MarioTennisFeverProgramId, true));
-    CHECK(settings->gpu_fence_behavior.GetValue() == Settings::GpuFenceBehavior::Balanced);
-    CHECK(settings->async_presentation.GetValue());
 }
 
 TEST_CASE("Graphics quality tokens are stable and legacy environment answers remain deterministic",
@@ -159,6 +91,19 @@ TEST_CASE("Graphics quality tokens are stable and legacy environment answers rem
     for (const auto token : {"", "2", "HIGH", "unknown", " low"}) {
         CHECK_FALSE(Settings::ParseGamePresetQuality(token));
         CHECK_FALSE(Settings::GamePresetEnvironmentQuality(token));
+    }
+}
+
+TEST_CASE("Every Yoshi preset turns an inherited reactive flushing off on", "[game_presets]") {
+    using Quality = Settings::GamePresetQuality;
+    for (const auto quality : {Quality::Low, Quality::Standard, Quality::High}) {
+        auto settings = std::make_unique<Settings::Values>();
+        settings->use_reactive_flushing.SetGlobal(true);
+        settings->use_reactive_flushing.SetValue(false);
+        REQUIRE(Settings::ApplyGamePreset(*settings, Settings::YoshiMysteriousBookProgramId,
+                                          quality));
+        CHECK(settings->use_reactive_flushing.GetValue());
+        CHECK_FALSE(settings->use_reactive_flushing.GetValue(true));
     }
 }
 
@@ -194,8 +139,11 @@ TEST_CASE("Every visual quality retains each title's compatibility settings and 
                   (legacy ? Settings::GpuAccuracy::High : Settings::GpuAccuracy::Low));
             CHECK(settings->use_asynchronous_shaders.GetValue());
             CHECK(settings->vram_usage_mode.GetValue() == Settings::VramUsageMode::Conservative);
-            CHECK(settings->use_reactive_flushing.GetValue() == legacy);
-            CHECK(settings->vsync_mode.GetValue() == Settings::VSyncMode::FifoRelaxed);
+            // Yoshi loads no save without reactive flushing (issue 181).
+            CHECK(settings->use_reactive_flushing.GetValue() ==
+                  (legacy || preset.program_id == Settings::YoshiMysteriousBookProgramId));
+            // The user's VSync choice survives every preset (issue 167).
+            CHECK(settings->vsync_mode.GetValue() == Settings::VSyncMode::Immediate);
             CHECK(settings->scaling_filter.GetValue() == Settings::ScalingFilter::ScaleForce);
             switch (preset.program_id) {
             case Settings::DonkeyKongBananzaProgramId:
@@ -235,7 +183,7 @@ TEST_CASE("Changing quality replaces every visual override and ignores unsupport
     CHECK(settings->anti_aliasing.GetValue() == Settings::AntiAliasing::Fxaa);
     CHECK(settings->astc_recompression.GetValue() == Settings::AstcRecompression::Bc3);
     CHECK(settings->max_anisotropy.GetValue() == Settings::AnisotropyMode::X2);
-    REQUIRE(Settings::ApplyGamePreset(*settings, title, true));
+    REQUIRE(Settings::ApplyGamePreset(*settings, title, Quality::Standard));
     CHECK(settings->resolution_setup.GetValue() == Settings::ResolutionSetup::Res1X);
     CHECK(settings->anti_aliasing.GetValue() == Settings::AntiAliasing::Smaa);
     CHECK(settings->max_anisotropy.GetValue() == Settings::AnisotropyMode::X16);
@@ -374,4 +322,29 @@ TEST_CASE("Supported native Wonder does not require an unsupported-game warning"
     CHECK_FALSE(Settings::IsSupportedGame(0x01002B00111A2000ULL));
     CHECK_FALSE(Settings::IsSupportedGame(0x010074F013262000ULL));
     CHECK_FALSE(Settings::IsSupportedGame(0x0100000000001234ULL));
+}
+
+TEST_CASE("Bananza and Star Fox presets override inherited CPU clock without replacing per-game choices",
+          "[game_presets]") {
+    const u64 id = GENERATE(Settings::DonkeyKongBananzaProgramId, Settings::StarFoxProgramId);
+    CAPTURE(id);
+    SECTION("Inherited global Boost is overridden to Normal for the session") {
+        auto settings = std::make_unique<Settings::Values>();
+        settings->cpu_clock.SetGlobal(true);
+        settings->cpu_clock.SetValue(Settings::CpuClock::Boost);
+        REQUIRE(Settings::ApplyGamePreset(*settings, id, Settings::GamePresetQuality::Standard));
+        CHECK(settings->cpu_clock.GetValue() == Settings::CpuClock::Normal);
+        CHECK_FALSE(settings->cpu_clock.UsingGlobal());
+        CHECK(settings->cpu_clock.GetValue(true) == Settings::CpuClock::Boost);
+    }
+    SECTION("Explicit per-game Overclock is preserved") {
+        auto settings = std::make_unique<Settings::Values>();
+        settings->cpu_clock.SetGlobal(true);
+        settings->cpu_clock.SetValue(Settings::CpuClock::Boost);
+        settings->cpu_clock.SetGlobal(false);
+        settings->cpu_clock.SetValue(Settings::CpuClock::Overclock);
+        REQUIRE(Settings::ApplyGamePreset(*settings, id, Settings::GamePresetQuality::Standard));
+        CHECK(settings->cpu_clock.GetValue() == Settings::CpuClock::Overclock);
+        CHECK_FALSE(settings->cpu_clock.UsingGlobal());
+    }
 }

@@ -48,7 +48,11 @@ public:
 
 class FakeRenderer final : public VideoCore::RendererBase {
 public:
-    explicit FakeRenderer(Core::Frontend::EmuWindow& window) : RendererBase(window, nullptr) {}
+    explicit FakeRenderer(Core::Frontend::EmuWindow& window,
+                          std::string vendor_ = "AMD Radeon RX 7600 (RADV NAVI33)",
+                          bool nvidia_turing_or_newer_ = false)
+        : RendererBase(window, nullptr), vendor{std::move(vendor_)},
+          nvidia_turing_or_newer{nvidia_turing_or_newer_} {}
     void Composite(std::span<const Tegra::FramebufferConfig>) override {}
     std::vector<u8> GetAppletCaptureBuffer() override {
         return {};
@@ -57,8 +61,15 @@ public:
         return nullptr;
     }
     std::string GetDeviceVendor() const override {
-        return "AMD Radeon RX 7600 (RADV NAVI33)";
+        return vendor;
     }
+    bool IsNvidiaTuringOrNewer() const override {
+        return nvidia_turing_or_newer;
+    }
+
+private:
+    std::string vendor;
+    bool nvidia_turing_or_newer;
 };
 
 bool PreemptiveReadsFor(u64 program_id) {
@@ -146,6 +157,44 @@ TEST_CASE("Orbitals uses coherent native defaults while preserving custom settin
     }
 }
 
+TEST_CASE("Yoshi keeps reactive flushing unless the game's own setting turns it off",
+          "[game_settings]") {
+    auto& reactive = Settings::values.use_reactive_flushing;
+    SettingSnapshot saved_reactive{reactive};
+    const bool old_preemptive = Settings::values.preemptive_cpu_reads;
+    SCOPE_EXIT {
+        Settings::values.preemptive_cpu_reads = old_preemptive;
+    };
+    reactive.SetGlobal(true);
+    reactive.SetValue(false);
+    FakeWindow window;
+    FakeRenderer renderer{window};
+    constexpr u64 yoshi = 0x0400245021D2C000ULL;
+
+    SECTION("An inherited global off is overridden at boot and after the properties dialog") {
+        Core::GameSettings::LoadEarlyOverrides(yoshi);
+        CHECK(reactive.GetValue());
+        CHECK_FALSE(reactive.UsingGlobal());
+        CHECK_FALSE(reactive.GetValue(true));
+        reactive.SetGlobal(true);
+        Core::GameSettings::LoadOverrides(yoshi, renderer);
+        CHECK(reactive.GetValue());
+        CHECK_FALSE(reactive.GetValue(true));
+    }
+    SECTION("An explicit per-game choice remains authoritative") {
+        reactive.SetGlobal(false);
+        reactive.SetValue(false);
+        Core::GameSettings::LoadEarlyOverrides(yoshi);
+        Core::GameSettings::LoadOverrides(yoshi, renderer);
+        CHECK_FALSE(reactive.GetValue());
+    }
+    SECTION("A different title retains its inherited setting") {
+        Core::GameSettings::LoadEarlyOverrides(yoshi + 0x1000);
+        CHECK_FALSE(reactive.GetValue());
+        CHECK(reactive.UsingGlobal());
+    }
+}
+
 TEST_CASE("Wonder and Kirby Switch 2 Editions get the split-friendly GPU defaults", "[game_settings]") {
     auto& accuracy = Settings::values.gpu_accuracy;
     auto& fences = Settings::values.gpu_fence_behavior;
@@ -193,5 +242,73 @@ TEST_CASE("Wonder and Kirby Switch 2 Editions get the split-friendly GPU default
         CHECK(accuracy.GetValue() == Settings::GpuAccuracy::High);
         CHECK(fences.GetValue() == Settings::GpuFenceBehavior::Default);
         CHECK(reactive.GetValue());
+    }
+}
+
+TEST_CASE("GameSettings: Kirby fog workaround preserves fog on Turing and newer", "[game_settings]") {
+    SettingSnapshot saved_accuracy{Settings::values.gpu_accuracy};
+    SettingSnapshot saved_fences{Settings::values.gpu_fence_behavior};
+    SettingSnapshot saved_reactive{Settings::values.use_reactive_flushing};
+    SettingSnapshot saved_backend{Settings::values.renderer_backend};
+    const auto old_runtime_accuracy = Settings::values.current_gpu_accuracy;
+    const bool old_preemptive = Settings::values.preemptive_cpu_reads;
+    SCOPE_EXIT {
+        Settings::values.kirby_fog_workaround = false;
+        Settings::values.current_gpu_accuracy = old_runtime_accuracy;
+        Settings::values.preemptive_cpu_reads = old_preemptive;
+    };
+    constexpr u64 kirby = 0x04004D300C5AE001ULL;
+    const auto workaround = [](u64 program_id, std::string vendor, Settings::RendererBackend backend,
+                               bool nvidia_turing_or_newer = false) {
+        Settings::values.renderer_backend.SetValue(backend);
+        FakeWindow window;
+        FakeRenderer renderer{window, std::move(vendor), nvidia_turing_or_newer};
+        Core::GameSettings::LoadOverrides(program_id, renderer);
+        return Settings::values.kirby_fog_workaround;
+    };
+    // Driver names as RendererVulkan::GetDeviceVendor reports them (vk::GetDriverName).
+    const std::string nvidia = "Nvidia";
+    CHECK(workaround(kirby, nvidia, Settings::RendererBackend::Vulkan));
+    CHECK_FALSE(workaround(kirby, nvidia, Settings::RendererBackend::Vulkan, true));
+    CHECK_FALSE(workaround(kirby, "RADV", Settings::RendererBackend::Vulkan));
+    CHECK_FALSE(workaround(kirby, nvidia, Settings::RendererBackend::OpenGL_GLSL));
+    // Another title after Kirby clears it again.
+    CHECK(workaround(kirby, nvidia, Settings::RendererBackend::Vulkan));
+    CHECK_FALSE(workaround(0x0400FF500E34A001ULL, nvidia, Settings::RendererBackend::Vulkan));
+}
+
+TEST_CASE("GameSettings: Donkey Kong Bananza and Star Fox keep the normal CPU clock when inherited",
+          "[game_settings]") {
+    auto& cpu_clock = Settings::values.cpu_clock;
+    SettingSnapshot saved_clock{cpu_clock};
+    SettingSnapshot saved_accuracy{Settings::values.gpu_accuracy};
+    SettingSnapshot saved_reactive{Settings::values.use_reactive_flushing};
+    SettingSnapshot saved_gpu_clock{Settings::values.gpu_clock};
+    const bool old_preemptive = Settings::values.preemptive_cpu_reads;
+    SCOPE_EXIT {
+        Settings::values.preemptive_cpu_reads = old_preemptive;
+    };
+    cpu_clock.SetGlobal(true);
+    cpu_clock.SetValue(Settings::CpuClock::Boost);
+    FakeWindow window;
+    FakeRenderer renderer{window};
+    const std::uint64_t title_id = GENERATE(0x040074A01BF12000ULL, 0x0400E88025B1A000ULL);
+
+    SECTION("Global Boost is overridden to Normal for the session") {
+        Core::GameSettings::LoadOverrides(title_id, renderer);
+        CHECK(cpu_clock.GetValue() == Settings::CpuClock::Normal);
+        CHECK_FALSE(cpu_clock.UsingGlobal());
+        CHECK(cpu_clock.GetValue(true) == Settings::CpuClock::Boost);
+    }
+    SECTION("An explicit per-game CPU clock stays authoritative") {
+        cpu_clock.SetGlobal(false);
+        cpu_clock.SetValue(Settings::CpuClock::Overclock);
+        Core::GameSettings::LoadOverrides(title_id, renderer);
+        CHECK(cpu_clock.GetValue() == Settings::CpuClock::Overclock);
+    }
+    SECTION("Another title keeps the inherited Boost CPU clock") {
+        Core::GameSettings::LoadOverrides(title_id + 1, renderer);
+        CHECK(cpu_clock.GetValue() == Settings::CpuClock::Boost);
+        CHECK(cpu_clock.UsingGlobal());
     }
 }

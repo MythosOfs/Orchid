@@ -21,6 +21,7 @@ static GPUVendor GetGPU(const std::string& gpu_vendor_string) {
     static constexpr Entry GpuVendor[] = {
         // NVIDIA
         {"NVIDIA",   GPUVendor::Nvidia},
+        {"Nvidia",   GPUVendor::Nvidia}, // Vulkan GetDriverName for the proprietary driver
         {"Nouveau",  GPUVendor::Nvidia},
         {"NVK",      GPUVendor::Nvidia},
         {"Tegra",    GPUVendor::Nvidia},
@@ -156,6 +157,10 @@ void LoadEarlyOverrides(std::uint64_t program_id) {
             // row 118) were fixed before row 138; it has been on in the Switch 2 dev config since.
             OverrideIfGlobal(Settings::values.async_presentation, true);
             break;
+        case TitleID::YoshiMysteriousBook:
+            // Loading a save stalls with 2162-0001 without reactive flushing (issue 181).
+            OverrideIfGlobal(Settings::values.use_reactive_flushing, true);
+            break;
         default:
             break;
     }
@@ -167,6 +172,14 @@ void LoadOverrides(std::uint64_t program_id, const VideoCore::RendererBase& rend
     // then calls only this function (the split stopped and the title lost its early defaults).
     LoadEarlyOverrides(program_id);
     Settings::values.preemptive_cpu_reads = false;
+
+    // Keep the workaround for the GTX 1070 from issue 164. On Turing with the proprietary
+    // driver the band does not reproduce, and skipping the fog removes the DLC effect (#174).
+    // Shader workers read this while the configuration dialog can call this mid-game.
+    Settings::values.kirby_fog_workaround =
+        static_cast<TitleID>(program_id) == TitleID::KirbyForgottenLandNintendoSwitch2Edition &&
+        env.vendor == GPUVendor::Nvidia && !renderer.IsNvidiaTuringOrNewer() &&
+        Settings::values.renderer_backend.GetValue() == Settings::RendererBackend::Vulkan;
 
     switch (static_cast<TitleID>(program_id)) {
         case TitleID::NinjaGaidenRagebound:
@@ -209,6 +222,16 @@ void LoadOverrides(std::uint64_t program_id, const VideoCore::RendererBase& rend
             // 2-3 (~25 fps). Its game step follows the interval it requests (held to 2 vblanks
             // while it asked for 1 it ran at half speed), so the clock only changes which it picks.
             OverrideIfGlobal(Settings::values.gpu_clock, Settings::GpuClock::Boost);
+            // Boost scales CoreTiming::GetClockTicks() by 1.7x against unscaled wall/GPU time,
+            // making Bananza measure CPU frames over budget and drop to swap interval 2 (30 fps)
+            // even with >10 ms of vblank headroom.
+            OverrideIfGlobal(Settings::values.cpu_clock, Settings::CpuClock::Normal);
+            break;
+        case TitleID::StarFox:
+            // Star Fox paces frames against the guest system tick counter: Boost scales
+            // CoreTiming::GetClockTicks() by 1.7x while kernel sleeps stay unscaled, holding
+            // 60 Hz scenes to ~36-40 fps (~25-28 ms) instead of ~58 fps (~17.2 ms).
+            OverrideIfGlobal(Settings::values.cpu_clock, Settings::CpuClock::Normal);
             break;
         case TitleID::XenobladeChroniclesDENintendoSwitch2Edition:
             // The game reads a 32x1 GPU-written texture back every frame (two of them, alternating);

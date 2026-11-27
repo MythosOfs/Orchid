@@ -103,6 +103,7 @@ enum class AppletId : u32 {
 
 enum class AppletProgramId : u64 {
     QLaunch = 0x0100000000001000ull,
+    QLaunchNx2 = 0x0400000000001000ull,
     Auth = 0x0100000000001001ull,
     Cabinet = 0x0100000000001002ull,
     Controller = 0x0100000000001003ull,
@@ -206,14 +207,10 @@ enum class ProgramSpecifyKind : u32 {
     RestartProgram = 2,
 };
 
-// Program index the running program has within its application (0x...4001 -> 1).
 constexpr u64 ProgramIndexOf(u64 program_id) {
     return program_id - FileSys::GetBaseTitleID(program_id);
 }
 
-// Program index an ExecuteProgram request boots. RestartProgram relaunches the running program;
-// its value is not an index, and reading it as one would switch a Switch 2 Edition back to its
-// Switch 1 program.
 constexpr u64 ExecuteProgramIndex(ProgramSpecifyKind kind, u64 value, u64 running_program_id) {
     return kind == ProgramSpecifyKind::RestartProgram ? ProgramIndexOf(running_program_id)
                                                       : value;

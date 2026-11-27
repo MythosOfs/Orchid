@@ -13,6 +13,7 @@
 
 #include "common/common_funcs.h"
 #include "common/common_types.h"
+#include "video_core/gpu_mapping_run.h"
 #include "video_core/texture_cache/image_info.h"
 #include "video_core/texture_cache/image_view_info.h"
 #include "video_core/texture_cache/types.h"
@@ -149,6 +150,7 @@ struct ImageBase {
     std::vector<AliasedImage> aliased_images;
     std::vector<ImageId> overlapping_images;
     ImageMapId map_view_id{};
+    std::vector<Tegra::GpuMappingRun> sparse_backing;
 };
 
 struct ImageMapView {

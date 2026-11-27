@@ -75,6 +75,8 @@ public:
     static_assert(sizeof(VaRegion) == 0x18);
 
 private:
+    friend struct NvhostAsGpuTestAccess;
+
     struct IoctlAllocAsEx {
         u32_le flags{}; // usually passes 1
         s32_le as_fd{}; // ignored; passes 0
@@ -238,6 +240,7 @@ private:
     std::optional<Nx2GpuMappingPreparation> Nx2PrepareMap(u64 gpu_address, u64 cpu_address, u64 size,
                                                         bool acquire_backing);
     void Nx2Unmap(u64 gpu_address, u64 size);
+    std::mutex nx2_mutex;
     NvCore::SessionId nx2_session{};
     struct Nx2DeviceRange {
         DAddr address;

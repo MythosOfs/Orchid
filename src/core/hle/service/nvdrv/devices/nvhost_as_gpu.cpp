@@ -7,6 +7,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <utility>
 
@@ -146,7 +147,7 @@ void nvhost_as_gpu::OnOpen(NvCore::SessionId session_id, DeviceFD fd) {
 
 std::optional<Nx2GpuMappingPreparation> nvhost_as_gpu::Nx2PrepareMap(u64 gpu_address, u64 cpu_address,
                                                                   u64 size, bool acquire_backing) {
-    std::scoped_lock lock(mutex);
+    std::scoped_lock lock(nx2_mutex);
     auto* session = container.GetSession(nx2_session);
     if (!gmmu || session == nullptr || gpu_address >= vm.va_range_end ||
         size > vm.va_range_end - gpu_address) {
@@ -215,7 +216,7 @@ std::optional<Nx2GpuMappingPreparation> nvhost_as_gpu::Nx2PrepareMap(u64 gpu_add
     };
     nx2_device_ranges.emplace(std::pair{cpu_address, size}, range);
     Nx2GpuMappingPreparation prepared{[this, rollback] {
-        std::scoped_lock rollback_lock{mutex};
+        std::scoped_lock rollback_lock{nx2_mutex};
         rollback();
     }};
     delegated = true;
@@ -229,7 +230,7 @@ void nvhost_as_gpu::Nx2Map(u64 gpu_address, u64 cpu_address, u64 size) {
                   gpu_address, size);
         return;
     }
-    std::scoped_lock lock(mutex);
+    std::scoped_lock lock(nx2_mutex);
     const auto backing = std::find_if(nx2_device_ranges.begin(), nx2_device_ranges.end(),
                                       [&](const auto& entry) {
         const auto [start, length] = entry.first;
@@ -266,7 +267,7 @@ void nvhost_as_gpu::Nx2Map(u64 gpu_address, u64 cpu_address, u64 size) {
 }
 
 void nvhost_as_gpu::Nx2Unmap(u64 gpu_address, u64 size) {
-    std::scoped_lock lock(mutex);
+    std::scoped_lock lock(nx2_mutex);
     if (!gmmu) {
         return;
     }
@@ -277,7 +278,7 @@ void nvhost_as_gpu::Nx2Unmap(u64 gpu_address, u64 size) {
 }
 
 void nvhost_as_gpu::Nx2Release(u64 cpu_address, u64 size) {
-    std::scoped_lock lock(mutex);
+    std::scoped_lock lock(nx2_mutex);
     auto* session = container.GetSession(nx2_session);
     auto& smmu = system.Host1x().MemoryManager();
     std::erase_if(nx2_device_ranges, [&](const auto& entry) {
@@ -308,7 +309,7 @@ void nvhost_as_gpu::Nx2Release(u64 cpu_address, u64 size) {
 }
 
 void nvhost_as_gpu::Nx2Sparse(u64 gpu_address, u64 size, bool create) {
-    std::scoped_lock lock(mutex);
+    std::scoped_lock lock(nx2_mutex);
     if (!gmmu) {
         return;
     }
@@ -345,7 +346,7 @@ void nvhost_as_gpu::Nx2Sparse(u64 gpu_address, u64 size, bool create) {
 }
 
 void nvhost_as_gpu::Nx2BackSparse(u64 gpu_address, u64 cpu_address, u64 size) {
-    std::scoped_lock lock(mutex);
+    std::scoped_lock lock(nx2_mutex);
     auto it = nx2_sparse_ranges.upper_bound(gpu_address);
     auto* session = container.GetSession(nx2_session);
     if (it == nx2_sparse_ranges.begin() || session == nullptr) {
@@ -369,7 +370,7 @@ void nvhost_as_gpu::Nx2BackSparse(u64 gpu_address, u64 cpu_address, u64 size) {
 }
 
 void nvhost_as_gpu::Nx2Reserve(u64 gpu_address, u64 size) {
-    std::scoped_lock lock(mutex);
+    std::scoped_lock lock(nx2_mutex);
     if (!gmmu) {
         return;
     }
@@ -592,6 +593,7 @@ NvResult nvhost_as_gpu::FreeSpace(IoctlFreeSpace& params) {
 NvResult nvhost_as_gpu::Remap(std::span<IoctlRemapEntry> entries) {
     LOG_DEBUG(Service_NVDRV, "called, num_entries={:#x}", entries.size());
 
+    std::scoped_lock lock(mutex);
     if (!vm.initialised) {
         return NvResult::BadValue;
     }
@@ -616,7 +618,9 @@ NvResult nvhost_as_gpu::Remap(std::span<IoctlRemapEntry> entries) {
 
         const bool use_big_pages = alloc->second.big_pages;
         if (!entry.handle) {
-            gmmu->MapSparse(virtual_address, size, use_big_pages);
+            if (!gmmu->MapSparse(virtual_address, size, use_big_pages)) {
+                return NvResult::BadValue;
+            }
         } else {
             auto handle{nvmap.GetHandle(entry.handle)};
             if (!handle) {
@@ -627,8 +631,11 @@ NvResult nvhost_as_gpu::Remap(std::span<IoctlRemapEntry> entries) {
             DAddr device_address{static_cast<DAddr>(
                 base + (static_cast<u64>(entry.handle_offset_big_pages) << vm.big_page_size_bits))};
 
-            gmmu->Map(virtual_address, device_address, size,
-                      static_cast<Tegra::PTEKind>(entry.kind), use_big_pages);
+            if (device_address < base || !gmmu->Map(virtual_address, device_address, size,
+                                                    static_cast<Tegra::PTEKind>(entry.kind), use_big_pages)) {
+                nvmap.UnpinHandle(entry.handle);
+                return NvResult::BadValue;
+            }
         }
     }
 
@@ -652,14 +659,17 @@ NvResult nvhost_as_gpu::MapBufferEx(IoctlMapBufferEx& params) {
     if ((params.flags & MappingFlags::Remap) != MappingFlags::None) {
         if (auto const it = mapping_map.find(params.offset); it != mapping_map.end()) {
             auto const mapping = it->second;
-            if (mapping.size < params.mapping_size) {
+            if (params.buffer_offset < 0 || u64(params.buffer_offset) > mapping.size ||
+                params.mapping_size > mapping.size - params.buffer_offset) {
                 LOG_WARNING(Service_NVDRV, "Cannot remap a partially mapped GPU address space region: {:#x}", params.offset);
                 return NvResult::BadValue;
             }
             u64 gpu_address = u64(params.offset + params.buffer_offset);
             VAddr device_address{mapping.ptr + params.buffer_offset};
-            gmmu->Map(gpu_address, device_address, params.mapping_size, Tegra::PTEKind(params.kind), mapping.big_page);
-            return NvResult::Success;
+            return gmmu->Map(gpu_address, device_address, params.mapping_size,
+                             Tegra::PTEKind(params.kind), mapping.big_page)
+                       ? NvResult::Success
+                       : NvResult::BadValue;
         } else {
             LOG_WARNING(Service_NVDRV, "Cannot remap an unmapped GPU address space region: {:#x}", params.offset);
             return NvResult::BadValue;
@@ -671,7 +681,12 @@ NvResult nvhost_as_gpu::MapBufferEx(IoctlMapBufferEx& params) {
         return NvResult::BadValue;
     }
 
-    DAddr device_address = DAddr(nvmap.PinHandle(params.handle, false) + params.buffer_offset);
+    const DAddr base = nvmap.PinHandle(params.handle, false);
+    auto unpin = SCOPE_GUARD { nvmap.UnpinHandle(params.handle); };
+    const DAddr device_address = base + params.buffer_offset;
+    if (params.buffer_offset < 0 || device_address < base) {
+        return NvResult::BadValue;
+    }
     u64 size{params.mapping_size ? params.mapping_size : handle->orig_size};
 
     bool big_page{[&]() {
@@ -689,13 +704,16 @@ NvResult nvhost_as_gpu::MapBufferEx(IoctlMapBufferEx& params) {
         auto alloc{allocation_map.upper_bound(params.offset)};
 
         if (alloc-- == allocation_map.begin() ||
-            (params.offset - alloc->first) + size > alloc->second.size) {
+            (params.offset - alloc->first) > alloc->second.size ||
+            size > alloc->second.size - (params.offset - alloc->first)) {
             ASSERT_MSG(false, "Cannot perform a fixed mapping into an unallocated region!");
             return NvResult::BadValue;
         }
 
         const bool use_big_pages = alloc->second.big_pages && big_page;
-        gmmu->Map(params.offset, device_address, size, static_cast<Tegra::PTEKind>(params.kind), use_big_pages);
+        if (!gmmu->Map(params.offset, device_address, size, Tegra::PTEKind(params.kind), use_big_pages)) {
+            return NvResult::BadValue;
+        }
 
         alloc->second.mappings.push_back(params.offset);
         mapping_map.insert_or_assign(params.offset, Mapping(params.handle, device_address, params.offset, size, true, use_big_pages, alloc->second.sparse));
@@ -704,16 +722,26 @@ NvResult nvhost_as_gpu::MapBufferEx(IoctlMapBufferEx& params) {
         u32 page_size{big_page ? vm.big_page_size : VM::YUZU_PAGESIZE};
         u32 page_size_bits{big_page ? vm.big_page_size_bits : VM::PAGE_SIZE_BITS};
 
-        params.offset = u64(allocator.Allocate(u32(Common::AlignUp(size, page_size) >> page_size_bits))) << page_size_bits;
-        if (!params.offset) {
-            ASSERT_MSG(false, "Failed to allocate free space in the GPU AS!");
+        if (size == 0 || size > (u64{std::numeric_limits<u32>::max()} << page_size_bits)) {
+            return NvResult::BadValue;
+        }
+        const u32 pages = static_cast<u32>(Common::AlignUp(size, page_size) >> page_size_bits);
+        const u32 start = allocator.Allocate(pages);
+        if (!start) {
             return NvResult::InsufficientMemory;
         }
-        gmmu->Map(params.offset, device_address, Common::AlignUp(size, page_size), Tegra::PTEKind(params.kind), big_page);
+        const u64 address = u64{start} << page_size_bits;
+        if (!gmmu->Map(address, device_address, u64{pages} << page_size_bits,
+                       Tegra::PTEKind(params.kind), big_page)) {
+            allocator.CancelAllocation(start, pages);
+            return NvResult::BadValue;
+        }
+        params.offset = address;
         mapping_map.insert_or_assign(params.offset, Mapping(params.handle, device_address, params.offset, size, false, big_page, false));
     }
 
     map_buffer_offsets.insert(params.offset);
+    unpin.Cancel();
 
     return NvResult::Success;
 }

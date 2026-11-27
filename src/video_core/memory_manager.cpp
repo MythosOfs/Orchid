@@ -203,11 +203,11 @@ void MemoryManager::PublishKind(GPUVAddr gpu_addr, size_t size, PTEKind kind) {
     kind_generation.fetch_add(1, std::memory_order_release);
 }
 
-GPUVAddr MemoryManager::PageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr dev_addr, size_t size, PTEKind kind, MemoryManager::EntryType entry_type) {
+bool MemoryManager::PageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr dev_addr, size_t size, PTEKind kind, MemoryManager::EntryType entry_type) {
     if (size != 0 && (!IsWithinGPUAddressRange(gpu_addr) || size > address_space_size - gpu_addr)) {
         LOG_ERROR(HW_GPU, "GPU mapping {:#x}+{:#x} is outside the {:#x}-byte address space",
                   gpu_addr, size, address_space_size);
-        return gpu_addr;
+        return false;
     }
     const auto update = TrackMappingUpdate();
     std::unique_lock notify_lock(notify_guard);
@@ -222,7 +222,7 @@ GPUVAddr MemoryManager::PageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr de
     for (const auto& [modified_start, modified_size] : modified_runs) {
         rasterizer->ModifyGPUMemory(unique_identifier, modified_start, modified_size);
     }
-    return gpu_addr;
+    return true;
 }
 
 void MemoryManager::BigPageTableEntries(GPUVAddr gpu_addr, [[maybe_unused]] DAddr dev_addr, size_t size, MemoryManager::EntryType entry_type,
@@ -280,11 +280,11 @@ void MemoryManager::BigPageTableEntries(GPUVAddr gpu_addr, [[maybe_unused]] DAdd
     flush_modified();
 }
 
-GPUVAddr MemoryManager::BigPageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr dev_addr, size_t size, PTEKind kind, MemoryManager::EntryType entry_type) {
+bool MemoryManager::BigPageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr dev_addr, size_t size, PTEKind kind, MemoryManager::EntryType entry_type) {
     if (size != 0 && (!IsWithinGPUAddressRange(gpu_addr) || size > address_space_size - gpu_addr)) {
         LOG_ERROR(HW_GPU, "GPU mapping {:#x}+{:#x} is outside the {:#x}-byte address space",
                   gpu_addr, size, address_space_size);
-        return gpu_addr;
+        return false;
     }
     const auto update = TrackMappingUpdate();
     std::unique_lock notify_lock(notify_guard);
@@ -297,32 +297,35 @@ GPUVAddr MemoryManager::BigPageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr
     for (const auto& [modified_start, modified_size] : modified_runs) {
         rasterizer->ModifyGPUMemory(unique_identifier, modified_start, modified_size);
     }
-    return gpu_addr;
+    return true;
 }
 
 void MemoryManager::BindRasterizer(VideoCore::RasterizerInterface* rasterizer_) {
     rasterizer = rasterizer_;
 }
 
-GPUVAddr MemoryManager::Map(GPUVAddr gpu_addr, DAddr dev_addr, std::size_t size, PTEKind kind, bool is_big_pages) {
+bool MemoryManager::Map(GPUVAddr gpu_addr, DAddr dev_addr, std::size_t size, PTEKind kind, bool is_big_pages) {
     constexpr DAddr device_limit = DAddr{1} << MaxwellDeviceMemoryManager::AS_BITS;
     const u64 granularity = is_big_pages ? big_page_size : page_size;
     const DAddr floor_dev = dev_addr & ~DAddr{0xFFF};
-    const u64 published = size / granularity + (size % granularity != 0 ? 1 : 0);
-    if (size != 0 &&
-        (floor_dev >= device_limit || published > (device_limit - floor_dev) / granularity)) {
+    if (size == 0) {
+        return true;
+    }
+    const u64 last_page = (size - 1) / granularity;
+    const u64 available_bytes = device_limit - std::min(floor_dev, device_limit);
+    if (last_page >= available_bytes / granularity) {
         LOG_ERROR(HW_GPU,
                   "GPU mapping {:#x}+{:#x} references device backing {:#x} outside the {:#x}-byte "
                   "device space",
                   gpu_addr, size, dev_addr, device_limit);
-        return gpu_addr;
+        return false;
     }
     if (is_big_pages)
         return BigPageTableOp(gpu_addr, dev_addr, size, kind, EntryType::Mapped);
     return PageTableOp(gpu_addr, dev_addr, size, kind, EntryType::Mapped);
 }
 
-GPUVAddr MemoryManager::MapSparse(GPUVAddr gpu_addr, std::size_t size, bool is_big_pages) {
+bool MemoryManager::MapSparse(GPUVAddr gpu_addr, std::size_t size, bool is_big_pages) {
     if (is_big_pages)
         return BigPageTableOp(gpu_addr, 0, size, PTEKind::INVALID, EntryType::Reserved);
     return PageTableOp(gpu_addr, 0, size, PTEKind::INVALID, EntryType::Reserved);
@@ -967,6 +970,18 @@ MemoryManager::GetSubmappedDeviceRange(GPUVAddr gpu_addr, std::size_t size) cons
         return {};
     }
     return result;
+}
+
+MemoryManager::MappingView MemoryManager::LockMapping(GPUVAddr address, size_t size) const {
+    MappingView view{std::shared_lock{pte_guard}, {}};
+    boost::container::small_vector<std::pair<GPUVAddr, size_t>, 32> segments;
+    GetSubmappedRangeImpl<true>(address, size, segments);
+    for (const auto& [gpu, length] : segments) {
+        if (const auto device = GpuToCpuAddress(gpu)) {
+            view.runs.push_back({gpu, *device, length});
+        }
+    }
+    return view;
 }
 
 boost::container::small_vector<MemoryManager::SubmappedCopyPiece, 32>

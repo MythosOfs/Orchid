@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <atomic>
+#include <future>
 #include <memory>
 #include <span>
 #include <thread>
@@ -315,16 +316,57 @@ TEST_CASE("WriteBackImage writes through the memory manager of the image's own a
     CHECK(contains(second_device, 0xAB));
     CHECK_FALSE(contains(first_device, 0xAB));
 
-    second.reset();
-    CHECK_FALSE(VideoCommon::TextureCacheTestAccess::WriteBack(cache, image_id, data_of(0xEF)));
-    CHECK_FALSE(contains(second_device, 0xEF));
-    CHECK_FALSE(contains(first_device, 0xEF));
+    SECTION("a direct remap can publish PTEs while the cache callback waits") {
+        struct ParkedModify : Null::RasterizerNull {
+            using RasterizerNull::RasterizerNull;
+            void ModifyGPUMemory(size_t, GPUVAddr, u64) override {
+                entered.set_value();
+                release.get_future().wait();
+            }
+            std::promise<void> entered;
+            std::promise<void> release;
+        } parked{gpu};
+        second->BindRasterizer(&parked);
+        auto entered = parked.entered.get_future();
+        std::jthread writer([&] {
+            second->Map(gpu_addr + 0x1000, first_device, 0x1000, Tegra::PTEKind::PITCH, false);
+        });
+        SCOPE_EXIT { parked.release.set_value(); };
+        REQUIRE(entered.wait_for(std::chrono::seconds{2}) == std::future_status::ready);
+        const auto sentinel = data_of(0x7E);
+        device.WriteBlockUnsafe(first_device, sentinel.data(), sentinel.size());
+        CHECK_FALSE(VideoCommon::TextureCacheTestAccess::WriteBack(cache, image_id, data_of(0xDC)));
+        std::vector<u8> actual(sentinel.size());
+        device.ReadBlockUnsafe(first_device, actual.data(), actual.size());
+        CHECK(actual == sentinel);
+    }
 
-    first->Unmap(gpu_addr, 0x10000);
-    first->Map(gpu_addr, second_device, 0x10000, Tegra::PTEKind::PITCH, false);
-    CHECK(VideoCommon::TextureCacheTestAccess::WriteBack(cache, image_id, data_of(0xCD)));
-    CHECK(contains(second_device, 0xCD));
-    CHECK_FALSE(contains(first_device, 0xCD));
+    SECTION("sparse writeback checks the registered position of each device run") {
+        second->Unmap(gpu_addr, 0x10000);
+        second->Map(gpu_addr + 0x1000, second_device, 0x1000, Tegra::PTEKind::PITCH, false);
+        cache.BindToChannel(2);
+        const auto sparse = VideoCommon::TextureCacheTestAccess::RegisterSparse(
+            cache, MakeImageInfo(), gpu_addr, second_device);
+        REQUIRE(VideoCommon::TextureCacheTestAccess::WriteBack(cache, sparse, data_of(0x7A)));
+        CHECK(contains(second_device, 0x7A));
+        second->Unmap(gpu_addr + 0x1000, 0x1000);
+        second->Map(gpu_addr, second_device, 0x1000, Tegra::PTEKind::PITCH, false);
+        CHECK_FALSE(VideoCommon::TextureCacheTestAccess::WriteBack(cache, sparse, data_of(0xEF)));
+        CHECK_FALSE(contains(second_device, 0xEF));
+    }
+
+    SECTION("another address space can write back the same complete backing") {
+        second.reset();
+        CHECK_FALSE(VideoCommon::TextureCacheTestAccess::WriteBack(cache, image_id, data_of(0xEF)));
+        CHECK_FALSE(contains(second_device, 0xEF));
+        CHECK_FALSE(contains(first_device, 0xEF));
+
+        first->Unmap(gpu_addr, 0x10000);
+        first->Map(gpu_addr, second_device, 0x10000, Tegra::PTEKind::PITCH, false);
+        CHECK(VideoCommon::TextureCacheTestAccess::WriteBack(cache, image_id, data_of(0xCD)));
+        CHECK(contains(second_device, 0xCD));
+        CHECK_FALSE(contains(first_device, 0xCD));
+    }
 }
 
 TEST_CASE("IsFullClear needs the render area to reach the whole image",

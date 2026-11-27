@@ -361,6 +361,14 @@ ALLOC_MEMBER(void)::AllocateFixed(VaType virt, VaType size) {
     this->Map(virt, true, size);
 }
 
+ALLOC_MEMBER(void)::CancelAllocation(VaType virt, VaType size) {
+    std::scoped_lock lock(this->block_mutex);
+    this->UnmapLocked(virt, size);
+    if (virt + size == current_linear_alloc_end) {
+        current_linear_alloc_end = virt;
+    }
+}
+
 ALLOC_MEMBER(void)::Free(VaType virt, VaType size) {
     this->Unmap(virt, size);
 }

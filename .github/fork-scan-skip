@@ -7670,7 +7670,7 @@ c24b81e20 luizIK/Kizuna: Duplicate packaging of Lichii #1458/#1459: the #1459 ha
 ffc85c1a4 pavelgajdo/Hokkaido: Smaller alternative to the DMA image coherency chain; the full chain c84935f1e + 36bfb77158 + 47d2368099 + 5565d0b10 was ported instead (WriteDmaCopy marks each destination image with unheld-range awareness, not a blanket WriteGpuMemory).
 5497913a8 cridus/Lichii-for-duskbloods-cridus: Simpler remark-after-store variant; the ledger prefers 1b76672aa as the representative.
 1c143b26a conongnang/Lichii: Stale alternative of the GpuToCpuAddress translation cache (Takoroka 4a0ca4ab7); also carries an env switch EDEN_NX2_NO_TRANSLATION_CACHE.
-f06929ddb elkarbeenus/LakuenPlay: Same subject as 1c143b26a: stale alternative of the translation cache ported from Takoroka 4a0ca4ab7.
+f06929ddb elkarbeenus/LakuenPlay: Same subject as 1c143b26a: stale alternative of the deferred Takoroka translation cache 4a0ca4ab7.
 e714dae0f Hydro74000/Edlws: Alternate of deferred page untracking; the ledger names 2dad3dbec as the representative.
 b68bcbf31 rikomusicx-lgtm/Ocarina2: Alternate of deferred page untracking; the ledger names 2dad3dbec as the representative.
 fa5fa150b rikomusicx-lgtm/Ocarina2: Duplicate of the HeapMapper shared_ptr lifetime part of edee10424.

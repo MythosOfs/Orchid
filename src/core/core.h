@@ -264,6 +264,8 @@ public:
     /// Gets an immutable reference to the GPU interface.
     [[nodiscard]] const Tegra::GPU& GPU() const;
 
+    void InitializeHost1x();
+
     /// Gets a mutable reference to the Host1x interface
     [[nodiscard]] Tegra::Host1x::Host1x& Host1x();
 

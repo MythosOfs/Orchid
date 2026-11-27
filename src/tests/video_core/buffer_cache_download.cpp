@@ -192,10 +192,14 @@ struct FixtureRuntime {
     bool CanReorderUpload(T&&...) {
         return false;
     }
-    void ClearBuffer(FixtureBuffer& b, u64 off, u64 size, u32) {
+    void ClearBuffer(FixtureBuffer& b, u64 off, u64 size, u32 value) {
         REQUIRE((off % 4) == 0);
         REQUIRE((size % 4) == 0);
-        std::fill_n(b.bytes.begin() + off, size, 0);
+        REQUIRE(off <= b.bytes.size());
+        REQUIRE(size <= b.bytes.size() - off);
+        for (u64 i = 0; i < size; i += sizeof(value)) {
+            std::memcpy(b.bytes.data() + off + i, &value, sizeof(value));
+        }
     }
     void PreCopyBarrier() {}
     void PostCopyBarrier() {}
@@ -209,7 +213,10 @@ struct FixtureRuntime {
     }
     template <class C>
     void CopyBuffer(FixtureBuffer& dst, std::shared_ptr<FixtureBuffer>& src, const C& copies,
-                    bool, bool reorder_upload = false) {
+                    bool barrier, bool reorder_upload = false) {
+        if (src->upload_only) {
+            REQUIRE(barrier);
+        }
         REQUIRE_FALSE(dst.upload_only);
         for (const auto& c : copies) {
             QueueCopy(dst, *src, c, {}, src, reorder_upload);
@@ -1964,6 +1971,44 @@ TEST_CASE("BufferCache: DMAClear writes every mapped device run and skips the ho
     CHECK(cache->DMAClear(first_gpu, span / sizeof(u32), 0));
     CHECK(std::ranges::all_of(first->bytes, [](u8 v) { return v == 0; }));
     CHECK(std::ranges::all_of(second->bytes, [](u8 v) { return v == 0; }));
+
+    runtime.noncoherent_uploads = true;
+    SECTION("unaligned fills preserve neighbours around an aligned middle") {
+        for (const u32 start : {1U, 2U, 3U}) {
+            std::fill(first->bytes.begin(), first->bytes.end(), 0xCC);
+            REQUIRE(cache->DMAClear(first_gpu + start, 3, 0x76543210));
+            constexpr std::array<u8, 4> bytes{0x10, 0x32, 0x54, 0x76};
+            const auto offset = first->Offset(first_dev + start);
+            CHECK(first->bytes[offset - 1] == 0xCC);
+            for (u32 i = 0; i < 12; ++i) {
+                CHECK(first->bytes[offset + i] == bytes[i % 4]);
+            }
+            CHECK(first->bytes[offset + 12] == 0xCC);
+        }
+    }
+    SECTION("disjoint device runs split a patterned word after its first byte") {
+        address_space.Map(first_gpu + first_size, second_dev, second_size);
+        for (const u32 words : {1U, 3U}) {
+            std::fill(first->bytes.begin(), first->bytes.end(), 0xAA);
+            std::fill(second->bytes.begin(), second->bytes.end(), 0xBB);
+            runtime.defer_copy_exec = words == 1;
+            if (runtime.defer_copy_exec) {
+                auto earlier = std::make_shared<FixtureBuffer>(3);
+                std::fill(earlier->bytes.begin(), earlier->bytes.end(), u8{0x5C});
+                const VideoCommon::BufferCopy write{0, second->Offset(second_dev), 3};
+                runtime.CopyBuffer(*second, earlier, std::span{&write, 1}, true);
+            }
+            REQUIRE(cache->DMAClear(first_gpu + first_size - 1, words, 0x76543210));
+            runtime.RunPendingCopies();
+            CHECK(first->bytes[first->Offset(first_dev + first_size - 2)] == 0xAA);
+            CHECK(first->bytes[first->Offset(first_dev + first_size - 1)] == 0x10);
+            constexpr std::array<u8, 4> expected{0x32, 0x54, 0x76, 0x10};
+            for (u32 i = 0; i < 4 * words - 1; ++i) {
+                CHECK(second->bytes[second->Offset(second_dev + i)] == expected[i % 4]);
+            }
+            CHECK(second->bytes[second->Offset(second_dev + 4 * words - 1)] == 0xBB);
+        }
+    }
 
     FixtureBuffer* third = cache->Obtain(first_dev, first_size);
     std::fill(third->bytes.begin(), third->bytes.end(), 0xCC);

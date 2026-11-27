@@ -7,6 +7,7 @@
 #pragma once
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -550,6 +551,33 @@ bool BufferCache<P>::DMACopy(
 }
 
 template <class P>
+void BufferCache<P>::FillBuffer(Buffer& buffer, u32 offset, u32 size, u32 value, u32 phase) {
+    const auto upload = [&](u32 length) {
+        auto staging = runtime.UploadStagingBuffer(length);
+        for (u32 i = 0; i < length; ++i) {
+            staging.mapped_span[i] = static_cast<u8>(value >> (8 * ((phase + i) % 4)));
+        }
+        runtime.FlushStagingBuffer(staging);
+        const BufferCopy copy{.src_offset = staging.offset, .dst_offset = offset, .size = length};
+        runtime.CopyBuffer(buffer, staging.buffer, std::span{&copy, 1}, true, false);
+        offset += length;
+        phase += length;
+        size -= length;
+    };
+    if (const u32 prefix = std::min(size, (0U - offset) % 4); prefix != 0) {
+        upload(prefix);
+    }
+    if (const u32 middle = size & ~3U; middle != 0) {
+        runtime.ClearBuffer(buffer, offset, middle, std::rotr(value, 8 * (phase % 4)));
+        offset += middle;
+        size -= middle;
+    }
+    if (size != 0) {
+        upload(size);
+    }
+}
+
+template <class P>
 bool BufferCache<P>::DMAClear(GPUVAddr dst_address, u64 amount, u32 value) {
     if (amount > std::numeric_limits<u32>::max() / sizeof(u32)) {
         return false;
@@ -569,7 +597,8 @@ bool BufferCache<P>::DMAClear(GPUVAddr dst_address, u64 amount, u32 value) {
         const BufferId buffer = FindBuffer(cpu_dst_address, static_cast<u32>(run_size), false);
         Buffer& dest_buffer = slot_buffers[buffer];
         const u32 offset = dest_buffer.Offset(cpu_dst_address);
-        runtime.ClearBuffer(dest_buffer, offset, run_size, value);
+        FillBuffer(dest_buffer, offset, static_cast<u32>(run_size), value,
+                   static_cast<u32>((cpu_dst_address - dst_address) % 4));
         dest_buffer.MarkUsage(offset, run_size);
         cleared = true;
     }

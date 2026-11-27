@@ -524,6 +524,8 @@ protected:
                                                bool allow_cached = false) const;
 
 private:
+    void FillBuffer(Buffer& buffer, u32 offset, u32 size, u32 value, u32 phase);
+
     /// Recycle completed readbacks on the GPU owner thread with mutex held.
     void ReleaseCompletedAsyncBuffers();
 

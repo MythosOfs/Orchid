@@ -2136,42 +2136,35 @@ void TextureCache<P>::DownloadImageIntoBuffer(typename TextureCache<P>::Image* i
 }
 
 template <class P>
-std::shared_ptr<Tegra::MemoryManager> TextureCache<P>::WriteBackMemory(const ImageBase& image) {
-    boost::container::small_vector<std::shared_ptr<Tegra::MemoryManager>, 4> others;
-    {
-        std::scoped_lock lock{config_mutex};
-        for (const auto& [id, ref] : address_spaces) {
-            std::shared_ptr<Tegra::MemoryManager> memory = ref.owner.lock();
-            if (!memory) {
-                continue;
-            }
-            if (id == image.address_space) {
-                return memory;
-            }
-            others.push_back(std::move(memory));
-        }
-    }
-    if (True(image.flags & ImageFlagBits::Sparse)) {
-        return nullptr;
-    }
-    for (std::shared_ptr<Tegra::MemoryManager>& memory : others) {
-        if (memory->GpuToCpuAddress(image.gpu_addr) == image.cpu_addr) {
-            return std::move(memory);
-        }
-    }
-    return nullptr;
-}
-
-template <class P>
 bool TextureCache<P>::WriteBackImage(const ImageBase& image,
                                      std::span<const BufferImageCopy> copies,
                                      std::span<const u8> data) {
-    const std::shared_ptr<Tegra::MemoryManager> memory = WriteBackMemory(image);
-    if (!memory) {
-        return false;
+    const bool sparse = True(image.flags & ImageFlagBits::Sparse);
+    boost::container::small_vector<std::shared_ptr<Tegra::MemoryManager>, 4> candidates;
+    {
+        std::scoped_lock lock{config_mutex};
+        for (const auto& [id, ref] : address_spaces) {
+            if (auto owner = ref.owner.lock()) {
+                if (id == image.address_space) {
+                    candidates.insert(candidates.begin(), std::move(owner));
+                } else if (!sparse) {
+                    candidates.push_back(std::move(owner));
+                }
+            }
+        }
     }
-    SwizzleImage(*memory, image.gpu_addr, image.info, copies, data, swizzle_data_buffer);
-    return true;
+    const Tegra::GpuMappingRun contiguous{image.gpu_addr, image.cpu_addr, image.guest_size_bytes};
+    const std::span<const Tegra::GpuMappingRun> expected =
+        sparse ? std::span<const Tegra::GpuMappingRun>{image.sparse_backing}
+               : std::span<const Tegra::GpuMappingRun>{&contiguous, 1};
+    for (const auto& memory : candidates) {
+        const auto mapping = memory->LockMapping(image.gpu_addr, image.guest_size_bytes);
+        if (!expected.empty() && std::ranges::equal(mapping.runs, expected)) {
+            SwizzleImage(*memory, image.gpu_addr, image.info, copies, data, swizzle_data_buffer);
+            return true;
+        }
+    }
+    return false;
 }
 
 template <class P>
@@ -3898,13 +3891,14 @@ void TextureCache<P>::RegisterImage(ImageId image_id) {
         return;
     }
     boost::container::small_vector<ImageViewId, 16> sparse_maps;
-    ForEachSparseSegment(
-        image, [this, image_id, &sparse_maps](GPUVAddr gpu_addr, DAddr cpu_addr, size_t size) {
-            auto map_id = slot_map_views.insert(gpu_addr, cpu_addr, size, image_id);
-            ForEachCPUPage(cpu_addr, size,
-                           [this, map_id](u64 page) { page_table[page].push_back(map_id); });
-            sparse_maps.push_back(map_id);
-        });
+    const auto mapping = gpu_memory->LockMapping(image.gpu_addr, image.guest_size_bytes);
+    image.sparse_backing.assign(mapping.runs.begin(), mapping.runs.end());
+    for (const auto& [gpu_addr, cpu_addr, size] : image.sparse_backing) {
+        auto map_id = slot_map_views.insert(gpu_addr, cpu_addr, size, image_id);
+        ForEachCPUPage(cpu_addr, size,
+                       [this, map_id](u64 page) { page_table[page].push_back(map_id); });
+        sparse_maps.push_back(map_id);
+    }
     sparse_views.emplace(image_id, std::move(sparse_maps));
     ForEachGPUPage(image.gpu_addr, image.guest_size_bytes, [this, image_id](u64 page) {
         (*channel_state->sparse_page_table)[page].push_back(image_id);

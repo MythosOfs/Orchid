@@ -294,7 +294,7 @@ struct System::Impl {
     }
 
     SystemResultStatus SetupForApplicationProcess(System& system, Frontend::EmuWindow& emu_window) {
-        host1x_core.emplace(system);
+        system.InitializeHost1x();
         VideoCore::CreateGPU(gpu_core, emu_window, system);
         if (!gpu_core)
             return SystemResultStatus::ErrorVideoCore;
@@ -790,6 +790,10 @@ Tegra::GPU& System::GPU() {
 
 const Tegra::GPU& System::GPU() const {
     return *impl->gpu_core;
+}
+
+void System::InitializeHost1x() {
+    impl->host1x_core.emplace(*this);
 }
 
 Tegra::Host1x::Host1x& System::Host1x() {

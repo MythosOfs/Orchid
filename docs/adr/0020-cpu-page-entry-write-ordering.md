@@ -24,7 +24,7 @@ faults). Upstream observed this as a crash 20 s into Kirby Air Riders
 `DMACopy` synchronizes previously skipped disjoint DMA backings, so
 `SynchronizeBuffer` -> `ForEachUploadRange` -> `UpdatePagesCachedBatch` ->
 `RasterizerMarkRegionCached` now marks pages the old code never reached.
-Main-fork port of be573e405, plus the `MapPages` store scope the coordinator
+Port of be573e405 by Takoroka in Takoroka/Eglantine, plus the `MapPages` store scope the coordinator
 asked to verify.
 
 ## Decision

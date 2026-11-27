@@ -22,6 +22,7 @@
 #include "common/scratch_buffer.h"
 #include "common/sparse_large_vector.h"
 #include "video_core/cache_types.h"
+#include "video_core/gpu_mapping_run.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/invalidation_accumulator.h"
 #include "video_core/nx2.h"
@@ -165,6 +166,12 @@ public:
     boost::container::small_vector<std::pair<DAddr, std::size_t>, 32> GetSubmappedDeviceRange(
         GPUVAddr gpu_addr, std::size_t size) const;
 
+    struct MappingView {
+        std::shared_lock<std::shared_mutex> lock;
+        boost::container::small_vector<GpuMappingRun, 4> runs;
+    };
+    [[nodiscard]] MappingView LockMapping(GPUVAddr address, size_t size) const;
+
     struct SubmappedCopyPiece {
         DAddr src_dev;
         DAddr dst_dev;
@@ -176,9 +183,9 @@ public:
     [[nodiscard]] boost::container::small_vector<SubmappedCopyPiece, 32>
     GetSubmappedCopyPieces(GPUVAddr src_gpu, GPUVAddr dst_gpu, std::size_t size) const;
 
-    GPUVAddr Map(GPUVAddr gpu_addr, DAddr dev_addr, std::size_t size,
+    bool Map(GPUVAddr gpu_addr, DAddr dev_addr, std::size_t size,
                  PTEKind kind = PTEKind::INVALID, bool is_big_pages = true);
-    GPUVAddr MapSparse(GPUVAddr gpu_addr, std::size_t size, bool is_big_pages = true);
+    bool MapSparse(GPUVAddr gpu_addr, std::size_t size, bool is_big_pages = true);
     void Unmap(GPUVAddr gpu_addr, std::size_t size);
 
     void FlushRegion(GPUVAddr gpu_addr, size_t size,
@@ -267,8 +274,8 @@ private:
     std::vector<u64> entries;
     std::vector<u64> big_entries;
 
-    GPUVAddr PageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr dev_addr, size_t size, PTEKind kind, EntryType entry_type);
-    GPUVAddr BigPageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr dev_addr, size_t size, PTEKind kind, EntryType entry_type);
+    bool PageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr dev_addr, size_t size, PTEKind kind, EntryType entry_type);
+    bool BigPageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr dev_addr, size_t size, PTEKind kind, EntryType entry_type);
     void PageTableEntries(GPUVAddr gpu_addr, [[maybe_unused]] DAddr dev_addr, size_t size, EntryType entry_type,
                           boost::container::small_vector<std::pair<GPUVAddr, u64>, 8>& modified_runs);
     void BigPageTableEntries(GPUVAddr gpu_addr, [[maybe_unused]] DAddr dev_addr, size_t size, EntryType entry_type,

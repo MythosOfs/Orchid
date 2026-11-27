@@ -14,7 +14,7 @@ neighbouring pages could lose each other's update; readers walking
 `GetSubmappedRangeImpl` could observe `entry == Mapped` while `page_table[index]`
 still held a stale value (torn segment with dev address 0 + offset). The batch 4
 DMA rework widened this from single-address translation to whole-range walks.
-Ledger port 460425c13b (Amnesia1000/Fritchii), reduced scope: writer serialisation
+Ledger port 460425c13b by Frizti in Amnesia1000/Fritchii, reduced scope: writer serialisation
 plus a local Unmap stash; the fork's shared_mutex name, MapSerial/BeginMapRead,
 async translate workers and the EXP63 hit-check were not ported.
 
@@ -49,21 +49,24 @@ async translate workers and the EXP63 hit-check were not ported.
   callback is not a substitute — the generation can still move between the
   check and the cache mutex, and a disjoint op's legitimately needed
   invalidation must not be skipped.
-- Lock graph: `notify_guard` → `pte_guard` → `guard`. The GPU PTE lock is
-  released before every rasterizer callback, so the cache locks
-  (`texture_cache.mutex`, `buffer_cache.mutex`) are only ever taken *under*
-  `notify_guard`, never under `pte_guard`. Read-only audit: no production
-  `MemoryManager::Map`/`Unmap`/`MapSparse` caller sits under a cache mutex —
-  callers are SVC/nvdrv/host1x service paths; inside the callbacks the caches
-  only run read walks (`ReadBlockUnsafe`, `GetPointer`,
-  `IsFullyMappedRange`, `GpuToCpuAddress`) that are lock-free or take
-  `pte_guard` shared. The graph stays acyclic.
-- Lock order rule: `pte_guard` is a leaf. Nothing inside the exclusive section
-  calls the rasterizer or the caches (those take `buffer_cache.mutex`/
-  `texture_cache.mutex`), while readers legitimately hold those cache locks when
-  they take `pte_guard` shared (`AccelerateDMA::BufferCopy`). A writer that
-  notified inside the lock would invert the order and deadlock against such a
-  reader.
+- The ioctl bookkeeping mutex can be held across a mapping commit and its cache
+  notification. A concurrent texture readback holds the texture mutex while a
+  write to an empty NX2 sparse block calls the registry's backing listener.
+  Sharing the ioctl mutex with that listener therefore formed a cycle.
+  The NX2 listeners now share a separate mutex for their backing and view maps.
+  The GMMU and VM limits are initialized before listener registration. The
+  listeners queue GPU PTE updates in their command scope and the scope publishes
+  them after the listener returns.
+- Texture readback obtains the PTE lock shared, checks every GPU and device
+  extent against the image's registered backing, and retains the lock through
+  swizzling. The recorded sparse extents survive retirement of a queued image.
+  A remap that already published different extents causes writeback to skip that
+  address space even while the remap's cache notification is pending. A remap
+  arriving during the copy waits until the last guest write completes.
+- Writers release the exclusive PTE lock before requesting either cache mutex.
+  The writeback path can acquire the sparse registry and listener mutex while
+  holding the texture mutex and the shared PTE lock. The listener installs SMMU
+  backing without acquiring the ioctl mutex or modifying GPU PTEs.
 - Single-address readers (`MemoryOperation` in `ReadBlock`/`WriteBlock`/
   `GpuToCpuAddress`, `IsFullyMappedRange`, `GetMemoryLayoutSize`) stay lock-free
   as before: per-PTE granularity and the `StableMappingGeneration` seqlock cover

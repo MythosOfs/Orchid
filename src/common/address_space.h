@@ -133,6 +133,7 @@ public:
      * @brief Frees an AS region so it can be used again
      */
     void Free(VaType virt, VaType size);
+    void CancelAllocation(VaType virt, VaType size);
 
     VaType GetVAStart() const {
         return virt_start;

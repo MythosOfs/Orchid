@@ -1032,15 +1032,24 @@ TEST_CASE("NUP writer boots consolidated program1 and retains the Switch 1 updat
     Put(root / "base/romfs/base.bin", "base data");
     put_title(root / "base/control/control.nacp", LegacyName);
 
-    const auto update = root / "updates/327680";
+    fs::path update = root / "updates/327680";
+    fs::path prefix = "program1";
+    SECTION("direct update") {}
+    SECTION("direct upgrade") {
+        update = root / "upgrade/327680";
+    }
+    SECTION("wrapped upgrade") {
+        update = root / "upgrade/327680";
+        prefix = "program/program1";
+    }
     Put(update / "exefs/main", "Switch 1 update main");
     Put(update / "exefs/main.npdm", NativeNpdm(Switch1));
     Put(update / "romfs/update.bin", "Switch 1 update data");
-    put_title(update / "control/control.nacp", LegacyName);
-    Put(update / "program1/exefs/main", "Switch 2 edition main");
-    Put(update / "program1/exefs/main.npdm", NativeNpdm(Edition));
-    Put(update / "program1/romfs/System/RegionLangMask.txt", "edition romfs");
-    put_title(update / "program1/control/Acd_1/control.nacp", EditionName);
+    put_title(update / "control/control.nacp", "Legacy update");
+    Put(update / prefix / "exefs/main", "Switch 2 edition main");
+    Put(update / prefix / "exefs/main.npdm", NativeNpdm(Edition));
+    Put(update / prefix / "romfs/System/RegionLangMask.txt", "edition romfs");
+    put_title(update / prefix / "control/Acd_1/control.nacp", EditionName);
 
     const auto probed = FileSys::Nup::ProbeMetadata(root);
     CHECK(probed.title_name == EditionName);
@@ -1083,6 +1092,15 @@ TEST_CASE("NUP writer boots consolidated program1 and retains the Switch 1 updat
     Loader::AppLoader_NUP loader{real.OpenFile(archive.string(), FileSys::OpenMode::Read), 0};
     REQUIRE(loader.ReadProgramId(program_id) == Loader::ResultStatus::Success);
     CHECK(program_id == Switch1);
+    FileSys::NACP legacy_control;
+    REQUIRE(loader.ReadControlData(legacy_control) == Loader::ResultStatus::Success);
+    CHECK(legacy_control.GetApplicationName() == "Legacy update");
+    REQUIRE(loader.ReadTitle(title) == Loader::ResultStatus::Success);
+    CHECK(title == "Legacy update");
+    REQUIRE_FALSE(nup.GetPackages()[*base].nacp.empty());
+    const FileSys::NACP base_control{
+        std::make_shared<FileSys::VectorVfsFile>(nup.GetPackages()[*base].nacp, "control.nacp")};
+    CHECK(base_control.GetApplicationName() == LegacyName);
     FileSys::VirtualFile romfs;
     REQUIRE(loader.ReadRomFS(romfs) == Loader::ResultStatus::Success);
     const auto tree = FileSys::ExtractRomFS(romfs);
@@ -1090,6 +1108,56 @@ TEST_CASE("NUP writer boots consolidated program1 and retains the Switch 1 updat
     CHECK(tree->GetFile("base.bin"));
     CHECK(tree->GetFile("update.bin"));
     CHECK_FALSE(tree->GetFileRelative("System/RegionLangMask.txt"));
+}
+
+TEST_CASE("A wrapped upgrade keeps its executable and layered data beside a separate legacy update",
+          "[nup][edition-parity]") {
+    TempDir t;
+    constexpr u64 edition = TitleId + 1;
+    const auto legacy = FileSys::WithPlatformOf(TitleId, 0x0100000000000000ULL);
+    const auto root = t.path / "Game";
+    Put(root / "base/exefs/main", "base");
+    Put(root / "base/exefs/main.npdm", BootNpdm(legacy, false));
+    Put(root / "base/romfs/base", "base");
+    const auto upgrade = root / "upgrade/65536/program/program1";
+    Put(upgrade / "exefs/main", "native");
+    Put(upgrade / "exefs/main.npdm", BootNpdm(edition, true));
+    Put(upgrade / "romfs/shared", "native");
+    std::string version;
+    SECTION("equal version numbers") {
+        version = "65536";
+    }
+    SECTION("a newer legacy update") {
+        version = "131072";
+    }
+    const auto update = root / "updates" / version;
+    Put(update / "exefs/main", "legacy");
+    Put(update / "exefs/main.npdm", BootNpdm(legacy, false));
+    Put(update / "romfs/shared", "legacy");
+    Put(update / "romfs/update", "update");
+
+    const auto archive = t.path / "Parity.nup";
+    REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+    FileSys::RealVfsFilesystem real;
+    auto file = real.OpenFile(archive.string(), FileSys::OpenMode::Read);
+    for (auto index : {std::optional<std::size_t>{}, std::optional<std::size_t>{0}}) {
+        Loader::AppLoader_NUP loader{file, index};
+        u64 id{};
+        REQUIRE(loader.ReadProgramId(id) == Loader::ResultStatus::Success);
+        CHECK(id == (index ? legacy : edition));
+        FileSys::VirtualFile image;
+        REQUIRE(loader.ReadRomFS(image) == Loader::ResultStatus::Success);
+        const auto dir = FileSys::ExtractRomFS(image);
+        REQUIRE(dir);
+        CHECK(dir->GetFile("base"));
+        CHECK(dir->GetFile("update"));
+        REQUIRE(dir->GetFile("shared"));
+        CHECK(Read(dir->GetFile("shared")) == (index ? "legacy" : "native"));
+    }
+    const auto extracted = t.path / "unpacked";
+    REQUIRE(FileSys::Nup::ExtractNup(archive, extracted) == FileSys::Nup::PackResult::Success);
+    CHECK(fs::exists(extracted / "upgrade/65536/program/program1/exefs/main"));
+    CHECK(fs::exists(extracted / "updates" / version / "exefs/main"));
 }
 
 TEST_CASE("NUP falls back from incomplete edition programs", "[nup]") {
@@ -1910,18 +1978,32 @@ TEST_CASE("NUP serves a Switch 2 Edition program1 RomFS and its nested upgrade p
         const auto archive = t.path / "Wonder.nup";
         {
             std::ofstream(archive, std::ios::binary) << BuildHandNup({
-                {Edition, 0, 0, "exefs", "romfs",
+                {Edition,
+                 0,
+                 0,
+                 "exefs",
+                 "romfs",
                  {{"exefs/main", "nx main"},
                   {"exefs/main.npdm", Npdm(Edition)},
                   {"romfs/System/AddressTable", "nx"},
                   {"romfs/base.bin", "base"}}},
-                {Edition, 1, 327680, "program1/exefs", "romfs",
-                 {{"romfs/System/AddressTable", "nx update"},
+                {Edition,
+                 1,
+                 327680,
+                 "program1/exefs",
+                 "romfs",
+                 {{"exefs/main", "legacy update"},
+                  {"exefs/main.npdm", BootNpdm(0x010015100B514000ULL, false)},
+                  {"romfs/System/AddressTable", "nx update"},
                   {"romfs/update.bin", "update"},
                   {"program1/exefs/main", "native main"},
                   {"program1/exefs/main.npdm", Npdm(Edition)},
                   {"program1/romfs/System/RegionLangMask.txt", "mask"}}},
-                {UpgradePack, 2, 0, "", "",
+                {UpgradePack,
+                 2,
+                 0,
+                 "",
+                 "",
                  {{"base/program/0/romfs/old.bin", "old"},
                   {"updates/65536/program/0/romfs/stale.bin", "stale"},
                   {"updates/131072/program/0/romfs/System/HeapSize/Ounce.byml", "heap"},
@@ -2076,6 +2158,49 @@ TEST_CASE("NUP ExecuteProgram into index 0 boots the Switch 1 program of an edit
         const auto tree = romfs_of(loader);
         CHECK(tree->GetFile("base.bin"));
         CHECK_FALSE(tree->GetFile("update.bin"));
+    }
+
+    SECTION("edition data overlays base and update when there is no adjacent legacy ExeFS") {
+        auto archive = build(false);
+        Loader::AppLoader_NUP loader{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+        const auto tree = romfs_of(loader);
+        CHECK(tree->GetFileRelative("System/RegionLangMask.txt"));
+        CHECK(tree->GetFile("update.bin"));
+        CHECK(tree->GetFile("base.bin"));
+    }
+
+    SECTION("each numbered base boots with its own metadata and RomFS") {
+        const auto archive = t.path / "Numbered.nup";
+        std::ofstream(archive, std::ios::binary) << BuildHandNup({
+            {Edition,
+             0,
+             0,
+             "exefs",
+             "romfs",
+             {{"exefs/main", "one"},
+              {"exefs/main.npdm", BootNpdm(Edition, true)},
+              {"romfs/one", "one"}}},
+            {Edition + 1,
+             0,
+             0,
+             "exefs",
+             "romfs",
+             {{"exefs/main", "two"},
+              {"exefs/main.npdm", BootNpdm(Edition + 1, true)},
+              {"romfs/two", "two"}}},
+        });
+        auto file = real.OpenFile(archive.string(), FileSys::OpenMode::Read);
+        Loader::AppLoader_NUP loader{file, 2};
+        u64 id{};
+        REQUIRE(loader.ReadProgramId(id) == Loader::ResultStatus::Success);
+        CHECK(id == Edition + 1);
+        const auto tree = romfs_of(loader);
+        CHECK(tree->GetFile("two"));
+        CHECK_FALSE(tree->GetFile("one"));
+        for (const std::size_t absent : {0, 3}) {
+            Loader::AppLoader_NUP missing{file, absent};
+            CHECK(missing.ReadProgramId(id) != Loader::ResultStatus::Success);
+        }
     }
 
     SECTION("program index zero still selects the legacy ExeFS without an edition RomFS") {
@@ -2238,6 +2363,19 @@ TEST_CASE("NUP boots the program that matches its base", "[nup][boot-inputs]") {
     u64 program_id{};
     REQUIRE(loader.ReadProgramId(program_id) == Loader::ResultStatus::Success);
     CHECK(program_id == edition_program);
+    for (const std::size_t index : {0, 1, 2}) {
+        CAPTURE(index, base_switch2, base_exefs);
+        Loader::AppLoader_NUP selected{vfs.OpenFile(archive.string(), FileSys::OpenMode::Read),
+                                       index};
+        if (index == 2 || (!base_exefs && index == 0)) {
+            CHECK(selected.ReadProgramId(program_id) != Loader::ResultStatus::Success);
+            continue;
+        }
+        REQUIRE(selected.ReadProgramMetadata(metadata) == Loader::ResultStatus::Success);
+        CHECK(metadata.GetTitleID() == (index == 1 ? edition_program : legacy_program));
+        REQUIRE(selected.ReadProgramId(program_id) == Loader::ResultStatus::Success);
+        CHECK(program_id == metadata.GetTitleID());
+    }
 }
 
 TEST_CASE("PackDump preserves control metadata owned by an update", "[nup][nup-update-control]") {
@@ -2507,7 +2645,7 @@ TEST_CASE("Home Menu launch ownership survives child and same-title relaunch", "
     write_program(t.path / "Legacy", legacy_id, false);
     constexpr u64 failed_id = TitleId + 0x4000;
     write_program(t.path / "Failed", failed_id, true, 0xFFFFF000);
-    constexpr u64 loose_id = TitleId + 0x2000;
+    constexpr u64 loose_id = TitleId + 0x2001;
     write_program(t.path / "Loose", loose_id, true);
     write_control(t.path / "Loose/control/Acd_1/control.nacp", false, 0, "3.0.0");
     Put(t.path / "Loose/control/Acd_1/icon_AmericanEnglish.dat", "loose-icon");
@@ -3129,6 +3267,14 @@ TEST_CASE("Home Menu launch ownership survives child and same-title relaunch", "
     REQUIRE(call_accessor(loose_functions, 120, nullptr, execute_command, 2) == ResultSuccess.raw);
     REQUIRE(dispatched_index);
     CHECK(*dispatched_index == 2);
+    for (const auto command : {12U, 120U}) {
+        CAPTURE(command);
+        dispatched_index.reset();
+        REQUIRE(call_accessor(loose_functions, command, nullptr,
+                              command == 120 ? restart_command : 0) == ResultSuccess.raw);
+        REQUIRE(dispatched_index);
+        CHECK(*dispatched_index == 1);
+    }
     system.RegisterExecuteProgramCallback({});
 
     {

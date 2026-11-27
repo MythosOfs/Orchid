@@ -20,7 +20,11 @@ namespace Loader {
 struct NupBootProgram {
     std::optional<std::size_t> program_index;
     std::optional<std::size_t> update_index;
-    std::optional<u64> native_program_id;
+    std::optional<std::size_t> base_index;
+    std::optional<std::size_t> data_update_index;
+    u64 program_id{};
+    FileSys::VirtualFile control;
+    FileSys::VirtualDir edition_overlay;
     FileSys::VirtualDir exefs;
     bool edition_program{};
     FileSys::VirtualDir edition_romfs;
@@ -77,6 +81,8 @@ private:
     std::unique_ptr<AppLoader> secondary_loader;
     /// The update layered over the base: the newest one not switched off in the Add-Ons tab.
     std::optional<std::size_t> update_index;
+    std::optional<std::size_t> base_index;
+    std::optional<std::size_t> data_update_index;
     FileSys::VirtualDir edition_romfs;
     bool base_romfs_only{};
 

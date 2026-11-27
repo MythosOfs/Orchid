@@ -648,6 +648,7 @@ TEST_CASE("ExecuteProgram restarts switch between the edition and its Switch 1 p
         CHECK(std::string{bytes.begin(), bytes.end()} == "switch1 update");
         CHECK_FALSE(base_romfs_only);
 
+        CHECK(main_of(game / "base/exefs/main", 0) == "switch1 update");
         const auto entries = Loader::FindLooseSiblingPrograms(
             vfs.OpenDirectory((edition / "exefs").string(), FileSys::OpenMode::Read),
             0x040015100B514001ULL);
@@ -659,6 +660,7 @@ TEST_CASE("ExecuteProgram restarts switch between the edition and its Switch 1 p
         const auto programs = version / "program";
         LooseTestDirectory::ExeFS(programs / "0/exefs", "zero");
         LooseTestDirectory::ExeFS(programs / "2/exefs", "two");
+        CHECK(main_of(programs / "2/exefs/main", 0) == "zero");
         CHECK(main_of(programs / "0/exefs/main", 2) == "two");
         CHECK(main_of(programs / "0/exefs/main", 3).empty());
     }

@@ -101,6 +101,8 @@ class NupContainer {
 public:
     static constexpr std::array<u8, 4> HeaderMagic{'N', 'U', 'P', 0x01};
 
+    static constexpr u16 EditionUpgradeMetadata = 0xF001;
+
     enum class PackageKind : u8 {
         Base = 0,
         Update = 1,
@@ -113,6 +115,7 @@ public:
         u32 version{};
         PackageKind kind{};
         bool standalone_update{};
+        bool edition_upgrade{};
         u32 root_dir{};
         u32 exefs_dir{};
         u32 romfs_dir{};
@@ -170,6 +173,7 @@ public:
     VirtualDir GetRomFSDir(std::size_t package_index);
     bool IsEditionProgram(std::size_t package_index) const;
     VirtualDir GetEditionRomFSDir(std::size_t package_index);
+    VirtualFile GetLegacyControl(std::size_t package_index);
     VirtualDir GetLegacyExeFSDir(std::size_t package_index);
     VirtualDir GetPackageSubdirectory(std::size_t package_index, std::string_view name);
 
@@ -180,7 +184,8 @@ public:
 
     /// RomFS of the other programs of a multi-program application: the base packages after the
     /// first, keyed by their program-index title ID.
-    std::vector<std::pair<u64, VirtualDir>> GetSiblingProgramRomFS();
+    std::vector<std::pair<u64, VirtualDir>> GetSiblingProgramRomFS(
+        std::optional<std::size_t> running_base = std::nullopt);
 
     /// Stream-hashes every member file against its stored SHA-256.
     Loader::ResultStatus VerifyIntegrity(
@@ -219,6 +224,7 @@ private:
     bool ParseMeta(PackageInfo& package);
     bool ValidateDirTree() const;
     u32 FindChildDir(u32 dir_index, std::string_view name) const;
+    u32 EditionDirectory(std::size_t index) const;
     u32 FindNestedAddonRomFS(u32 root_dir) const;
     void BuildDirTree(u32 dir_index, VectorVfsDirectory& out);
     VirtualDir BuildPackageDir(u32 dir_index);

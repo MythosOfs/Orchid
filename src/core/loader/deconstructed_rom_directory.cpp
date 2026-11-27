@@ -348,6 +348,14 @@ FileSys::VirtualFile FindLooseProgramMain(const FileSys::VirtualFile& main,
                                  (numbered_program && EqualsIgnoreCase(package->GetName(), "1"));
 
     if (program_index == 0) {
+        if (numbered_program && package->GetName() != "0") {
+            if (auto zero = ProgramIndexMain(package_parent, "0")) {
+                return zero;
+            }
+            if (!current_edition) {
+                return nullptr;
+            }
+        }
         if (!current_edition) {
             const auto base = FindLooseBaseDirectory(exefs);
             if (!IsWithinDirectory(exefs, base)) {
@@ -362,6 +370,9 @@ FileSys::VirtualFile FindLooseProgramMain(const FileSys::VirtualFile& main,
                     }
                     if (const auto switch1 = Switch1MainInPackage(version_dir)) {
                         return switch1;
+                    }
+                    if (const auto update = Switch1MainInPackage(NewestSwitch1Update(exefs))) {
+                        return update;
                     }
                     if (base_romfs_only != nullptr) {
                         *base_romfs_only = true;

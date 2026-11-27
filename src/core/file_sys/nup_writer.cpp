@@ -482,58 +482,48 @@ Layout BuildLayout(const Plan& plan) {
         file_counts[i] = total;
     }
 
-    const auto has_file = [&layout](u32 directory, std::string_view name) {
-        const auto& dir = layout.dirs[directory];
+    const auto child = [&](u32 parent, std::string_view name, bool file = false) -> u32 {
+        if (parent == NoDir) {
+            return NoDir;
+        }
+        const auto& dir = layout.dirs[parent];
         for (u32 slot = dir.first_child; slot < dir.first_child + dir.child_count; ++slot) {
-            const u64 child = layout.children[slot];
-            if ((child & Layout::FileTag) == 0) {
-                continue;
-            }
-            const auto file = static_cast<u32>(child);
-            if (Lower(layout.files[file].name) == name) {
-                return true;
+            const u64 entry = layout.children[slot];
+            const auto id = static_cast<u32>(entry);
+            if (((entry & Layout::FileTag) != 0) == file &&
+                Lower(file ? layout.files[id].name : layout.dirs[id].name) == name) {
+                return id;
             }
         }
-        return false;
+        return NoDir;
     };
-
+    const auto complete = [&](u32 exefs) {
+        return child(exefs, "main", true) != NoDir && child(exefs, "main.npdm", true) != NoDir;
+    };
     for (std::size_t i = 0; i < layout.packages.size(); ++i) {
-        const auto& root_dir = layout.dirs[layout.packages[i].root_dir];
         auto& package = layout.packages[i];
-        u32 program1 = NoDir;
-        for (u32 slot = root_dir.first_child; slot < root_dir.first_child + root_dir.child_count;
-             ++slot) {
-            const u64 child = layout.children[slot];
-            if (child & Layout::FileTag) {
-                continue;
-            }
-            const auto id = static_cast<u32>(child);
-            if (layout.dirs[id].name == "exefs" && file_counts[id] > 0) {
-                package.exefs_dir = id;
-            } else if (layout.dirs[id].name == "romfs") {
-                package.romfs_dir = id;
-            } else if (Lower(layout.dirs[id].name) == "program1") {
-                program1 = id;
-            }
+        const u32 root = package.root_dir;
+        const u32 wrapped = child(root, "program");
+        const u32 zero = child(wrapped, "0");
+        u32 exefs = child(zero, "exefs");
+        if (!complete(exefs)) {
+            exefs = child(root, "exefs");
         }
-        const bool standalone_legacy = (plan.packages[i].flags & FlagStandaloneUpdate) &&
-                                       package.exefs_dir != NoDir &&
-                                       has_file(package.exefs_dir, "main") &&
-                                       has_file(package.exefs_dir, "main.npdm");
-        if (program1 != NoDir && !standalone_legacy) {
-            const auto& edition = layout.dirs[program1];
-            for (u32 slot = edition.first_child; slot < edition.first_child + edition.child_count;
-                 ++slot) {
-                const u64 child = layout.children[slot];
-                if (child & Layout::FileTag) {
-                    continue;
-                }
-                const auto id = static_cast<u32>(child);
-                if (Lower(layout.dirs[id].name) == "exefs" && has_file(id, "main") &&
-                    has_file(id, "main.npdm")) {
-                    package.exefs_dir = id;
-                    break;
-                }
+        if (exefs != NoDir && file_counts[exefs]) {
+            package.exefs_dir = exefs;
+        }
+        package.romfs_dir = child(root, "romfs");
+        if (package.romfs_dir == NoDir) {
+            package.romfs_dir = child(zero, "romfs");
+        }
+        if ((plan.packages[i].flags & FlagStandaloneUpdate) && complete(exefs)) {
+            continue;
+        }
+        for (const u32 parent : {root, wrapped}) {
+            const u32 edition = child(child(parent, "program1"), "exefs");
+            if (complete(edition)) {
+                package.exefs_dir = edition;
+                break;
             }
         }
     }
@@ -643,8 +633,8 @@ public:
             for (const auto& sibling : fs::directory_iterator(program.parent_path(), ec)) {
                 const auto index = ParseDecimal(ToUtf8(sibling.path().filename()));
                 const auto romfs = FindDirectory(sibling.path(), "romfs");
-                if (index && *index <= 0xFF && sibling.path() != program && !romfs.empty() &&
-                    DirHasFiles(romfs)) {
+                if (index && *index <= 0xFF && sibling.path() != program &&
+                    (HasCompleteExeFS(sibling.path()) || (!romfs.empty() && DirHasFiles(romfs)))) {
                     siblings.emplace_back(*index, sibling.path());
                 }
             }
@@ -659,11 +649,19 @@ public:
             base_title_id = AddPackage(KindBase, dump_root, 0, {"base", "updates", "dlc"});
         }
 
+        fs::path edition_version;
+        if (consolidated_program) {
+            edition_version = selected->parent_path().parent_path().parent_path();
+            if (Lower(ToUtf8(edition_version.filename())) == "program") {
+                edition_version = edition_version.parent_path();
+            }
+        }
         std::vector<std::pair<u64, fs::path>> versions;
         if (!program_variant && !updates.empty()) {
             for (const auto& entry : fs::directory_iterator(updates, ec)) {
                 const auto version = ParseDecimal(ToUtf8(entry.path().filename()));
-                if (version && entry.is_directory(ec) && HasContent(entry.path())) {
+                if (version && entry.is_directory(ec) &&
+                    (HasContent(entry.path()) || entry.path() == edition_version)) {
                     if (*version > std::numeric_limits<u32>::max()) {
                         throw PackError(PackResult::InvalidSource,
                                         "update version out of range: " + ToUtf8(entry.path()));
@@ -672,15 +670,23 @@ public:
                 }
             }
         }
+        const bool from_upgrade =
+            Lower(ToUtf8(edition_version.parent_path().filename())) == "upgrade";
+        if (from_upgrade) {
+            const auto version = ParseDecimal(ToUtf8(edition_version.filename()));
+            if (!version || *version > std::numeric_limits<u32>::max()) {
+                throw PackError(PackResult::InvalidSource, "invalid edition update version");
+            }
+            versions.emplace_back(*version, edition_version);
+        }
         std::ranges::sort(versions);
         const u8 update_flags = base_title_id ? 0 : FlagStandaloneUpdate;
         for (const auto& [version, path] : versions) {
-            const auto index = static_cast<u32>(plan.packages.size());
             AddPackage(KindUpdate, path, static_cast<u32>(version), {}, update_flags,
                        base_title_id.value_or(0));
-            if (consolidated_program &&
-                selected->parent_path().parent_path().parent_path() == path) {
-                preferred_metadata_package = index;
+            if (from_upgrade && path == edition_version) {
+                package_tlvs.back().emplace_back(NupContainer::EditionUpgradeMetadata,
+                                                 std::vector<u8>{});
             }
         }
 
@@ -778,7 +784,11 @@ private:
         package_dirs.push_back(dir);
 
         const auto exefs = FindDirectory(dir, "exefs");
-        const auto program1 = FindDirectory(dir, "program1");
+        const auto wrapper = FindDirectory(dir, "program");
+        auto program1 = FindDirectory(dir, "program1");
+        if (!HasCompleteExeFS(program1)) {
+            program1 = FindDirectory(wrapper, "program1");
+        }
         const bool complete_edition = HasCompleteExeFS(program1) &&
                                       (!(flags & FlagStandaloneUpdate) || !HasCompleteExeFS(dir));
         const auto edition_exefs =
@@ -798,7 +808,7 @@ private:
             tlvs.emplace_back(TlvNpdm, std::move(npdm));
         }
 
-        if (kind == KindUpdate) {
+        if (kind == KindUpdate && !complete_edition) {
             for (const auto& sidecar_dir : {exefs, dir}) {
                 if (sidecar_dir.empty() || !IsFile(sidecar_dir / "control.nacp")) {
                     continue;
@@ -857,39 +867,35 @@ private:
         const auto app = static_cast<u32>(std::distance(
             plan.packages.begin(), std::ranges::find(plan.packages, KindBase, &PlanPackage::kind)));
         const u32 target = app < plan.packages.size() ? app : 0;
-        std::ranges::stable_sort(loaders, [this, target](const auto& a, const auto& b) {
-            const auto priority = [this, target](u32 index) {
-                if (preferred_metadata_package && index == *preferred_metadata_package) {
-                    return 2;
-                }
-                return index == target ? 1 : 0;
-            };
-            return priority(a.first) > priority(b.first);
+        std::ranges::stable_sort(loaders, [target](const auto& a, const auto& b) {
+            return (a.first == target) > (b.first == target);
         });
-
-        auto& tlvs = package_tlvs[target];
-        bool have_control = false;
-        bool have_icon = false;
         for (const auto& [index, loader] : loaders) {
+            const auto recipient =
+                plan.packages[index].title_id == plan.packages[target].title_id ? target : index;
+            auto& metadata = package_tlvs[recipient];
+            const auto missing = [&](u16 type) {
+                return std::ranges::none_of(metadata,
+                                            [type](const auto& tlv) { return tlv.first == type; });
+            };
             NACP control;
-            if (!have_control &&
-                loader->ReadControlData(control) == Loader::ResultStatus::Success) {
-                have_control = true;
-                if (std::ranges::none_of(tlvs, [](const auto& tlv) { return tlv.first == TlvNacp; })) {
-                    tlvs.emplace_back(TlvNacp, control.GetRawBytes());
+            if (loader->ReadControlData(control) == Loader::ResultStatus::Success) {
+                if (missing(TlvNacp)) {
+                    metadata.emplace_back(TlvNacp, control.GetRawBytes());
                 }
-                if (const auto name = control.GetApplicationName(); !name.empty()) {
-                    tlvs.emplace_back(TlvTitleName, StringBytes(name));
+                if (const auto name = control.GetApplicationName();
+                    !name.empty() && missing(TlvTitleName)) {
+                    metadata.emplace_back(TlvTitleName, StringBytes(name));
                 }
-                if (const auto publisher = control.GetDeveloperName(); !publisher.empty()) {
-                    tlvs.emplace_back(TlvPublisher, StringBytes(publisher));
+                if (const auto publisher = control.GetDeveloperName();
+                    !publisher.empty() && missing(TlvPublisher)) {
+                    metadata.emplace_back(TlvPublisher, StringBytes(publisher));
                 }
             }
             std::vector<u8> icon;
-            if (!have_icon && loader->ReadIcon(icon) == Loader::ResultStatus::Success &&
+            if (missing(TlvIcon) && loader->ReadIcon(icon) == Loader::ResultStatus::Success &&
                 !icon.empty()) {
-                have_icon = true;
-                tlvs.emplace_back(TlvIcon, std::move(icon));
+                metadata.emplace_back(TlvIcon, std::move(icon));
             }
         }
 
@@ -914,12 +920,14 @@ private:
                     std::ranges::find(package_tlvs[i], type,
                                       &std::pair<u16, std::vector<u8>>::first) !=
                     package_tlvs[i].end();
-                if (type != TlvSourceDump && (stored_wins || !supplied)) {
+                if (type != TlvSourceDump && type != NupContainer::EditionUpgradeMetadata &&
+                    (stored_wins || !supplied)) {
                     SetTlv(package_tlvs[i], type, std::move(payload));
                 }
             }
         }
 
+        auto& tlvs = package_tlvs[target];
         if (!overrides.title_name.empty()) {
             SetTlv(tlvs, TlvTitleName, StringBytes(overrides.title_name));
         }
@@ -992,7 +1000,6 @@ private:
     std::vector<fs::path> package_dirs;
     std::vector<std::pair<u32, std::unique_ptr<Loader::AppLoader_DeconstructedRomDirectory>>>
         loaders;
-    std::optional<u32> preferred_metadata_package;
 };
 
 Json PlanToJson(const Plan& plan) {
@@ -1829,7 +1836,8 @@ fs::path PackageFolder(const NupContainer::PackageInfo& package, bool multi_prog
         }
         return "base";
     case NupContainer::PackageKind::Update:
-        return fs::path{"updates"} / std::to_string(package.version);
+        return fs::path{package.edition_upgrade ? "upgrade" : "updates"} /
+               std::to_string(package.version);
     case NupContainer::PackageKind::Addon:
         break;
     }

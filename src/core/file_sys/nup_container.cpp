@@ -11,6 +11,7 @@
 #include <list>
 #include <map>
 #include <random>
+#include <set>
 #include <span>
 #include <unordered_map>
 
@@ -866,42 +867,59 @@ static auto AddonBuckets(u64 title_id) {
     return std::array<u64, 5>{legacy, native, native + 1, legacy + 1, title_id};
 }
 
+bool IsFamilyAddonDisabled(u64 title_id, std::string_view key) {
+    return std::ranges::any_of(AddonBuckets(title_id),
+                               [&](u64 bucket) { return IsAddonDisabled(bucket, key); });
+}
+
+static bool IsVersionSetting(std::string_view key) {
+    return key.starts_with("Edition@") || key.starts_with("EmbeddedUpdate@") ||
+           key.starts_with("ExternalUpdate@") || key.starts_with("LegacyEmbeddedUpdate@") ||
+           key.starts_with("Update@");
+}
+
 void StoreAddonSelection(u64 title_id, const std::vector<std::string>& disabled,
-                         const std::vector<std::string>& embedded_updates) {
+                         const std::vector<std::string>& managed) {
     auto& settings = Settings::values.disabled_addons;
-    if (embedded_updates.empty()) {
-        settings[title_id] = disabled;
-        return;
-    }
     const auto buckets = AddonBuckets(title_id);
-    std::vector<std::string> managed = embedded_updates;
-    for (const auto& key : embedded_updates) {
-        if (key.starts_with("Edition@")) {
-            managed.push_back("Update@" + key.substr(std::string_view{"Edition@"}.size()));
-        }
+    std::set<std::string> canonical;
+    for (const auto id : buckets) {
+        const auto it = settings.find(id);
+        if (it == settings.end())
+            continue;
+        std::erase_if(it->second, [&](const std::string& key) {
+            if (!IsVersionSetting(key))
+                return false;
+            if (key.starts_with("Update@")) {
+                const auto version = key.substr(7);
+                canonical.insert("ExternalUpdate@" + version);
+                canonical.insert("LegacyEmbeddedUpdate@" + version);
+            } else {
+                canonical.insert(key);
+            }
+            return true;
+        });
     }
-    for (const auto bucket : buckets) {
-        if (const auto it = settings.find(bucket); it != settings.end()) {
-            std::erase_if(it->second, [&](const auto& key) {
-                return std::ranges::find(managed, key) != managed.end();
-            });
+    for (const auto& key : managed) {
+        canonical.erase(key);
+        if (key.starts_with("Edition@") || key.starts_with("EmbeddedUpdate@")) {
+            canonical.erase("LegacyEmbeddedUpdate" + key.substr(key.find('@')));
         }
     }
     auto& local = settings[title_id];
-    std::vector<std::string> canonical;
     local.clear();
     for (const auto& key : disabled) {
-        if (std::ranges::find(embedded_updates, key) != embedded_updates.end()) {
-            canonical.push_back(key);
-        } else {
+        if (IsVersionSetting(key))
+            canonical.insert(key);
+        else
             local.push_back(key);
-        }
     }
-    auto& bucket = settings[buckets.front()];
-    for (const auto& key : canonical) {
-        if (std::ranges::find(bucket, key) == bucket.end()) {
-            bucket.push_back(key);
-        }
+    auto& destination = settings[buckets.front()];
+    destination.insert(destination.end(), canonical.begin(), canonical.end());
+    for (const auto id : buckets) {
+        const auto it = settings.find(id);
+        if (it != settings.end() && it->second.empty())
+            settings.erase(it);
     }
 }
 
@@ -938,36 +956,47 @@ bool NupContainer::IsEditionUpdate(std::size_t index) {
     return *cached;
 }
 
+std::optional<std::size_t> NupContainer::RequiredUpdatePackage() {
+    std::optional<std::size_t> required;
+    for (std::size_t i = 0; i < packages.size(); ++i) {
+        if (packages[i].kind == PackageKind::Addon || !HasProgramExeFS(i))
+            continue;
+        if (packages[i].kind == PackageKind::Base || required)
+            return std::nullopt;
+        required = i;
+    }
+    return required;
+}
+
 std::vector<std::size_t> NupContainer::EnabledUpdatePackages() {
     const auto base = FindBasePackage();
-    const bool optional = base && HasProgramExeFS(*base);
+    const auto required = RequiredUpdatePackage();
     std::vector<std::size_t> updates;
     for (std::size_t i = 0; i < packages.size(); ++i) {
         const auto& p = packages[i];
-        if (p.kind != PackageKind::Update) {
+        if (p.kind != PackageKind::Update)
             continue;
-        }
-        if (optional) {
+        if (i != required) {
+            const u64 id = base && packages[*base].title_id ? packages[*base].title_id : p.title_id;
             const bool edition = IsEditionUpdate(i);
-            const auto id = packages[*base].title_id;
-            const auto disabled = [&](std::string_view key) {
-                return std::ranges::any_of(
-                    AddonBuckets(id), [&](u64 bucket) { return IsAddonDisabled(bucket, key); });
+            const auto disabled = [&](std::string_view prefix) {
+                return IsFamilyAddonDisabled(id, fmt::format("{}@{}", prefix, p.version));
             };
-            const auto regular_key = fmt::format("Update@{}", p.version);
-            const auto old_key_applies = [&] {
-                for (std::size_t other = 0; other < packages.size(); ++other) {
-                    if (packages[other].kind == PackageKind::Update &&
-                        packages[other].version == p.version && !IsEditionUpdate(other)) {
-                        return false;
+            if (disabled(edition ? "Edition" : "EmbeddedUpdate"))
+                continue;
+            if (disabled("Update") || disabled("LegacyEmbeddedUpdate")) {
+                bool applies = true;
+                if (edition) {
+                    for (std::size_t other = 0; other < packages.size(); ++other) {
+                        if (packages[other].kind == PackageKind::Update &&
+                            packages[other].version == p.version && !IsEditionUpdate(other)) {
+                            applies = false;
+                            break;
+                        }
                     }
                 }
-                return true;
-            };
-            if (edition ? (disabled(fmt::format("Edition@{}", p.version)) ||
-                           (disabled(regular_key) && old_key_applies()))
-                        : disabled(regular_key)) {
-                continue;
+                if (applies)
+                    continue;
             }
         }
         updates.push_back(i);

@@ -1578,7 +1578,8 @@ jobjectArray Java_org_yuzu_yuzu_1emu_NativeLibrary_getPatchesForFile(JNIEnv* env
             Common::Android::ToJString(env, std::to_string(patch.title_id)),
             static_cast<jlong>(patch.numeric_version), static_cast<jint>(patch.source),
             static_cast<jboolean>(patch.edition_update),
-            static_cast<jboolean>(patch.explicitly_disabled));
+            static_cast<jboolean>(patch.explicitly_disabled),
+            static_cast<jboolean>(patch.required_for_start));
         env->SetObjectArrayElement(jpatchArray, i, jpatch);
         ++i;
     }

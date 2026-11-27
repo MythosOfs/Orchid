@@ -4119,7 +4119,7 @@ TEST_CASE("Versioned addon settings survive a platform switch", "[nup][edition-s
     SCOPE_EXIT {
         settings = saved;
     };
-    const std::vector<std::string> managed{"Edition@65536", "Edition@131072", "Update@0"};
+    const std::vector<std::string> managed{"Edition@65536", "Edition@131072", "EmbeddedUpdate@0"};
     const auto read = [&] {
         Loader::AppLoader_NUP loader{file};
         u64 id{};
@@ -4139,7 +4139,7 @@ TEST_CASE("Versioned addon settings survive a platform switch", "[nup][edition-s
                 CHECK(row.enabled);
                 CHECK_FALSE(row.explicitly_disabled);
             }
-            FileSys::StoreAddonSelection(active, {"Edition@65536", "Update@0"}, managed);
+            FileSys::StoreAddonSelection(active, {"Edition@65536", "EmbeddedUpdate@0"}, managed);
             auto [inactive, disabled] = read();
             CHECK(inactive == MatrixLegacy);
             for (const auto& row : disabled) {
@@ -4147,7 +4147,10 @@ TEST_CASE("Versioned addon settings survive a platform switch", "[nup][edition-s
                 CHECK(row.explicitly_disabled == off);
                 CHECK(row.enabled != off);
             }
-            CHECK(settings[MatrixLegacy] == std::vector<std::string>{"Edition@65536", "Update@0"});
+            std::vector<std::string> expected{"Edition@65536", "EmbeddedUpdate@0"};
+            if (std::string_view{key} == "Update@65536")
+                expected.push_back("ExternalUpdate@65536");
+            CHECK(settings[MatrixLegacy] == expected);
             FileSys::StoreAddonSelection(inactive, {}, managed);
             CHECK(read().first == MatrixEdition);
         }
@@ -4174,13 +4177,13 @@ TEST_CASE("Qt embedded addon checkboxes round trip through the loader", "[nup][e
             std::vector<std::string> keys, disabled;
             for (const auto& patch : loader.ReadEmbeddedPatches()) {
                 QStandardItem item;
-                QtCommon::SetEmbeddedUpdate(item, patch);
+                QtCommon::SetVersionedUpdate(item, patch);
                 if (!toggle.empty() &&
-                    item.data(QtCommon::EmbeddedKey).toString().toStdString() == toggle) {
+                    item.data(QtCommon::VersionedUpdateKey).toString().toStdString() == toggle) {
                     item.setCheckState(item.checkState() == Qt::Checked ? Qt::Unchecked
                                                                         : Qt::Checked);
                 }
-                REQUIRE(QtCommon::ReadEmbeddedUpdate(item, keys, disabled));
+                REQUIRE(QtCommon::ReadVersionedUpdate(item, keys, disabled));
             }
             FileSys::StoreAddonSelection(id, disabled, keys);
             return id;
@@ -4188,8 +4191,9 @@ TEST_CASE("Qt embedded addon checkboxes round trip through the loader", "[nup][e
         CHECK(save("") == MatrixLegacy);
         CHECK(save("Edition@65536") == MatrixLegacy);
         CHECK(save("") == MatrixEdition);
-        CHECK(save("Update@0") == MatrixEdition);
-        CHECK(settings[MatrixLegacy] == std::vector<std::string>{"Update@0"});
+        CHECK(save("EmbeddedUpdate@0") == MatrixEdition);
+        CHECK(settings[MatrixLegacy] ==
+              std::vector<std::string>{"EmbeddedUpdate@0", "ExternalUpdate@65536"});
         CHECK(save("Edition@65536") == MatrixEdition);
         CHECK(save("Edition@65536") == MatrixLegacy);
         CHECK(save("") == MatrixEdition);
@@ -4534,3 +4538,329 @@ TEST_CASE("Standalone programs above one survive without program zero", "[nup][r
             CHECK_FALSE(tree.contains("ordinary"));
     }
 }
+
+#ifdef QT_GUI_LIB
+namespace {
+constexpr unsigned AddonBit(unsigned kind, unsigned version) {
+    return 1U << (kind * 2 + version);
+}
+
+std::string MatrixUpdateKey(unsigned position) {
+    const std::array<std::string_view, 3> prefixes{"EmbeddedUpdate", "Edition", "ExternalUpdate"};
+    return fmt::format("{}@{}", prefixes[position / 2], 65536 * (1 + position % 2));
+}
+
+unsigned ExpectedActiveUpdates(unsigned allowed) {
+    unsigned result = 0;
+    for (unsigned kind = 0; kind < 3; ++kind) {
+        const auto low = AddonBit(kind, 0), high = AddonBit(kind, 1);
+        result |= (allowed & high) ? high : (allowed & low);
+    }
+    return result | (allowed & AddonBit(1, 0));
+}
+
+struct AddonView {
+    u64 id{};
+    unsigned present{}, allowed{}, active{};
+    std::array<QStandardItem, 6> items;
+};
+}
+
+TEST_CASE("Version permissions round trip across sources versions and title buckets",
+          "[nup][r5][r5-addon-property]") {
+    ScopedSystemTestContext environment;
+    Core::System system;
+    system.Initialize();
+    FileSys::ManualContentProvider manual;
+    system.RegisterContentProvider(FileSys::ContentProviderUnionSlot::FrontendManual, &manual);
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    auto& settings = Settings::values.disabled_addons;
+    const auto saved = settings;
+    SCOPE_EXIT {
+        settings = saved;
+    };
+    std::ofstream kotlin;
+    if (const auto* output = std::getenv("ORCHID_ADDON_MATRIX"))
+        kotlin.open(output);
+    const std::array<u64, 4> buckets{MatrixLegacy, TitleId, MatrixEdition, MatrixLegacy + 1};
+    for (unsigned present = 0; present < 64; ++present) {
+        CAPTURE(present);
+        const auto root = tmp.path / std::to_string(present);
+        WriteMatrixContent(root / "base", "base", true, true, MatrixLegacy);
+        manual.ClearAllEntries();
+        for (unsigned n = 0; n < 2; ++n) {
+            const unsigned version = 65536 * (n + 1);
+            const auto folder = std::to_string(version);
+            if (present & AddonBit(0, n))
+                WriteMatrixContent(root / "updates" / folder, "ordinary", false, false,
+                                   MatrixLegacy);
+            if (present & AddonBit(1, n))
+                WriteMatrixContent(root / "upgrade" / folder / "program1", "edition", n == 0, true,
+                                   MatrixEdition);
+            if (present & AddonBit(2, n)) {
+                for (const auto id : {MatrixLegacy, MatrixEdition}) {
+                    manual.AddEntryWithVersion(FileSys::TitleType::Update,
+                                               FileSys::ContentRecordType::Program,
+                                               FileSys::GetUpdateTitleID(id), version, folder,
+                                               std::make_shared<FileSys::VectorVfsFile>(
+                                                   std::vector<u8>{}, "external.nca"));
+                }
+            }
+        }
+        const auto file = PackEditionFixture(root, vfs);
+        const auto read = [&](AddonView& view) {
+            Loader::AppLoader_NUP loader{file};
+            REQUIRE(loader.ReadProgramId(view.id) == Loader::ResultStatus::Success);
+            FileSys::PatchManager manager{view.id, system.GetFileSystemController(),
+                                          system.GetContentProvider()};
+            for (const auto& patch : manager.GetPatches(nullptr, loader.ReadEmbeddedPatches())) {
+                if (patch.type != FileSys::PatchType::Update)
+                    continue;
+                const unsigned kind = patch.source == FileSys::PatchSource::External ? 2
+                                      : patch.edition_update                         ? 1
+                                                                                     : 0;
+                const unsigned n = patch.numeric_version / 65536 - 1;
+                REQUIRE(n < 2);
+                const unsigned position = kind * 2 + n, bit = 1U << position;
+                REQUIRE_FALSE(view.present & bit);
+                view.present |= bit;
+                auto& item = view.items[position];
+                QtCommon::SetVersionedUpdate(item, patch);
+                CHECK(item.data(QtCommon::VersionedUpdateKey).toString().toStdString() ==
+                      MatrixUpdateKey(position));
+                if (item.checkState() == Qt::Checked)
+                    view.allowed |= bit;
+                if (patch.enabled)
+                    view.active |= bit;
+            }
+        };
+        const auto save = [&](AddonView& view, unsigned desired) {
+            std::vector<std::string> managed, disabled;
+            for (unsigned i = 0; i < 6; ++i) {
+                if (!(view.present & (1U << i)))
+                    continue;
+                auto& item = view.items[i];
+                item.setCheckState((desired & (1U << i)) ? Qt::Checked : Qt::Unchecked);
+                REQUIRE(QtCommon::ReadVersionedUpdate(item, managed, disabled));
+            }
+            FileSys::StoreAddonSelection(view.id, disabled, managed);
+        };
+        for (unsigned off = present;; off = (off - 1) & present) {
+            for (unsigned low_buckets = 0; low_buckets < 16; ++low_buckets) {
+                for (unsigned high_buckets = 0; high_buckets < 16; ++high_buckets) {
+                    CAPTURE(off, low_buckets, high_buckets);
+                    settings.clear();
+                    for (unsigned i = 0; i < 6; ++i) {
+                        if (off & (1U << i))
+                            settings[buckets[i % 4]].push_back(MatrixUpdateKey(i));
+                    }
+                    unsigned allowed = present & ~off;
+                    for (unsigned n = 0; n < 2; ++n) {
+                        const auto bucket_mask = n ? high_buckets : low_buckets;
+                        if (!bucket_mask)
+                            continue;
+                        for (size_t b = 0; b < buckets.size(); ++b) {
+                            if (bucket_mask & (1U << b))
+                                settings[buckets[b]].push_back(
+                                    fmt::format("Update@{}", 65536 * (n + 1)));
+                        }
+                        allowed &= ~AddonBit(2, n);
+                        allowed &= ~AddonBit((present & AddonBit(0, n)) ? 0 : 1, n);
+                    }
+                    const auto original = settings;
+                    AddonView before;
+                    read(before);
+                    REQUIRE(before.present == present);
+                    REQUIRE(before.allowed == allowed);
+                    REQUIRE(before.active == ExpectedActiveUpdates(allowed));
+                    for (int toggle = -2; toggle < 6; ++toggle) {
+                        if (toggle >= 0 && !(present & (1U << toggle)))
+                            continue;
+                        const auto desired = toggle == -2   ? 0U
+                                             : toggle == -1 ? allowed
+                                                            : allowed ^ (1U << toggle);
+                        CAPTURE(toggle, desired);
+                        settings = original;
+                        save(before, desired);
+                        const auto canonical = settings;
+                        AddonView after;
+                        read(after);
+                        REQUIRE(after.present == present);
+                        REQUIRE(after.allowed == desired);
+                        REQUIRE(after.active == ExpectedActiveUpdates(desired));
+                        REQUIRE(after.id ==
+                                ((desired & AddonBit(1, 0)) ? MatrixEdition : MatrixLegacy));
+                        save(after, desired);
+                        CHECK(settings == canonical);
+                        if (kotlin.is_open())
+                            kotlin << present << ' ' << before.allowed << ' ' << before.active
+                                   << ' ' << toggle << ' ' << after.allowed << ' ' << after.active
+                                   << '\n';
+                    }
+                }
+            }
+            if (off == 0)
+                break;
+        }
+    }
+}
+TEST_CASE("A unique executable update is locked in the add-on model", "[nup][r5][r5-required]") {
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    const auto root = tmp.path / "Standalone";
+    Put(root / "base/romfs/base", "base");
+    fs::create_directories(root / "base/exefs");
+    WriteMatrixContent(root / "updates/65536", "code", true, true, TitleId);
+    const auto file = PackEditionFixture(root, vfs);
+    auto& settings = Settings::values.disabled_addons;
+    const auto saved = settings;
+    SCOPE_EXIT {
+        settings = saved;
+    };
+    settings[TitleId] = {"EmbeddedUpdate@65536", "Update@65536"};
+    Loader::AppLoader_NUP loader{file};
+    const auto rows = loader.ReadEmbeddedPatches();
+    REQUIRE(rows.size() == 1);
+    const auto& row = rows.front();
+    u64 id{};
+    REQUIRE(loader.ReadProgramId(id) == Loader::ResultStatus::Success);
+    CHECK(id == TitleId);
+    CHECK_FALSE(row.explicitly_disabled);
+    CHECK(row.required_for_start);
+    QStandardItem item;
+    QtCommon::SetVersionedUpdate(item, row);
+    CHECK_FALSE(item.isEnabled());
+    CHECK(item.text().contains(QStringLiteral("Required to start")));
+    CHECK(item.checkState() == Qt::Checked);
+    item.setCheckState(Qt::Unchecked);
+    std::vector<std::string> managed, disabled;
+    REQUIRE(QtCommon::ReadVersionedUpdate(item, managed, disabled));
+    CHECK(disabled.empty());
+}
+#endif
+
+#ifdef QT_GUI_LIB
+TEST_CASE("Unchecking every ordinary update disables the older fallback", "[nup][r5][r5-all-off]") {
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    const auto root = tmp.path / "Metroid";
+    WriteMatrixContent(root / "base", "base", true, true, MatrixLegacy);
+    WriteMatrixContent(root / "updates/65536", "older", true, true, MatrixLegacy);
+    WriteMatrixContent(root / "updates/131072", "newer", true, true, MatrixLegacy);
+    const auto file = PackEditionFixture(root, vfs);
+    const auto saved = Settings::values.disabled_addons;
+    SCOPE_EXIT {
+        Settings::values.disabled_addons = saved;
+    };
+    std::vector<std::string> managed, disabled;
+    Loader::AppLoader_NUP initial{file};
+    for (const auto& patch : initial.ReadEmbeddedPatches()) {
+        QStandardItem item;
+        QtCommon::SetVersionedUpdate(item, patch);
+        CHECK(item.checkState() == Qt::Checked);
+        CHECK(patch.enabled == (patch.numeric_version == 131072));
+        CHECK(item.text().contains(QStringLiteral("In use")) == patch.enabled);
+        item.setCheckState(Qt::Unchecked);
+        REQUIRE(QtCommon::ReadVersionedUpdate(item, managed, disabled));
+    }
+    FileSys::StoreAddonSelection(MatrixLegacy, disabled, managed);
+    Loader::AppLoader_NUP reload{file};
+    const auto rows = reload.ReadEmbeddedPatches();
+    REQUIRE(rows.size() == 2);
+    CHECK(std::ranges::none_of(rows, &FileSys::Patch::enabled));
+    FileSys::VirtualFile romfs;
+    REQUIRE(reload.ReadRomFS(romfs) == Loader::ResultStatus::Success);
+    CHECK(PackedTree(FileSys::ExtractRomFS(romfs)).at("shared") == "base");
+}
+
+TEST_CASE("A manual update and an edition retain independent permissions",
+          "[nup][r5][r5-sources]") {
+    ScopedSystemTestContext environment;
+    Core::System system;
+    system.Initialize();
+    FileSys::ManualContentProvider manual;
+    system.RegisterContentProvider(FileSys::ContentProviderUnionSlot::FrontendManual, &manual);
+    manual.AddEntryWithVersion(
+        FileSys::TitleType::Update, FileSys::ContentRecordType::Program,
+        FileSys::GetUpdateTitleID(MatrixEdition), 65536, "1",
+        std::make_shared<FileSys::VectorVfsFile>(std::vector<u8>{}, "external.nca"));
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    const auto root = tmp.path / "Collision";
+    WriteMatrixContent(root / "base", "base", true, true, MatrixLegacy);
+    WriteMatrixContent(root / "upgrade/65536/program1", "native", true, true, MatrixEdition);
+    const auto file = PackEditionFixture(root, vfs);
+    auto& settings = Settings::values.disabled_addons;
+    const auto saved = settings;
+    SCOPE_EXIT {
+        settings = saved;
+    };
+    SECTION("saving only external permissions retains the unlisted embedded source") {
+        settings.clear();
+        settings[MatrixEdition] = {"Update@65536"};
+        FileSys::StoreAddonSelection(MatrixLegacy, {"ExternalUpdate@65536"},
+                                     {"ExternalUpdate@65536"});
+        Loader::AppLoader_NUP hidden{file};
+        u64 id{};
+        REQUIRE(hidden.ReadProgramId(id) == Loader::ResultStatus::Success);
+        CHECK(id == MatrixLegacy);
+        const auto all_sources = tmp.path / "AllSources";
+        fs::copy(root, all_sources, fs::copy_options::recursive);
+        WriteMatrixContent(all_sources / "updates/65536", "update", true, true, MatrixLegacy);
+        const auto complete = PackEditionFixture(all_sources, vfs);
+        Loader::AppLoader_NUP both{complete};
+        REQUIRE(both.ReadProgramId(id) == Loader::ResultStatus::Success);
+        CHECK(id == MatrixEdition);
+        auto embedded = both.ReadEmbeddedPatches();
+        for (const auto& patch : embedded)
+            CHECK(patch.explicitly_disabled != patch.edition_update);
+        const auto ordinary = std::ranges::find(embedded, false, &FileSys::Patch::edition_update);
+        REQUIRE(ordinary != embedded.end());
+        const auto repeated = *ordinary;
+        embedded.push_back(repeated);
+        FileSys::PatchManager manager{id, system.GetFileSystemController(),
+                                      system.GetContentProvider()};
+        const auto rows = manager.GetPatches(nullptr, embedded);
+        REQUIRE(rows.size() == 3);
+        CHECK(std::ranges::count(rows, FileSys::PatchSource::External, &FileSys::Patch::source) ==
+              1);
+        CHECK(std::ranges::count(rows, FileSys::PatchSource::Embedded, &FileSys::Patch::source) ==
+              2);
+        CHECK(std::ranges::count(rows, true, &FileSys::Patch::edition_update) == 1);
+        FileSys::StoreAddonSelection(id, {}, {"Edition@65536", "EmbeddedUpdate@65536"});
+        CHECK(settings[MatrixLegacy] == std::vector<std::string>{"ExternalUpdate@65536"});
+    }
+    SECTION("external update and edition can be changed separately") {
+        for (const bool historical : {false, true}) {
+            CAPTURE(historical);
+            settings.clear();
+            if (historical)
+                settings[MatrixEdition] = {"Update@65536"};
+            Loader::AppLoader_NUP before{file};
+            FileSys::PatchManager patches{MatrixEdition, system.GetFileSystemController(),
+                                          system.GetContentProvider()};
+            std::vector<std::string> managed, disabled;
+            for (const auto& row : patches.GetPatches(nullptr, before.ReadEmbeddedPatches())) {
+                QStandardItem item;
+                QtCommon::SetVersionedUpdate(item, row);
+                CHECK(item.checkState() == (historical ? Qt::Unchecked : Qt::Checked));
+                item.setCheckState(row.source == FileSys::PatchSource::External ? Qt::Unchecked
+                                                                                : Qt::Checked);
+                REQUIRE(QtCommon::ReadVersionedUpdate(item, managed, disabled));
+            }
+            FileSys::StoreAddonSelection(MatrixEdition, disabled, managed);
+            Loader::AppLoader_NUP after{file};
+            u64 id{};
+            REQUIRE(after.ReadProgramId(id) == Loader::ResultStatus::Success);
+            CHECK(id == MatrixEdition);
+            CHECK(settings[MatrixLegacy] == std::vector<std::string>{"ExternalUpdate@65536"});
+            CHECK_FALSE(FileSys::IsAddonDisabled(MatrixEdition, "Update@65536"));
+            const auto reloaded = patches.GetPatches(nullptr, after.ReadEmbeddedPatches());
+            REQUIRE(reloaded.size() == 2);
+            for (const auto& row : reloaded)
+                CHECK(row.enabled == (row.source == FileSys::PatchSource::Embedded));
+        }
+    }
+}
+#endif

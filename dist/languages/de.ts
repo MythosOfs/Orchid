@@ -4794,6 +4794,9 @@ Aktuell liegen die Werte bei %1% bzw. %2%.</translation>
 </context>
 <context>
     <name>ConfigurePerGameAddons</name>
+    <message><source> — Required to start</source><translation> — Für den Start erforderlich</translation></message>
+    <message><source> — In use</source><translation> — In Verwendung</translation></message>
+    <message><source> (external)</source><translation> (extern)</translation></message>
     <message>
         <location filename="../../src/yuzu/configuration/configure_per_game_addons.ui" line="14"/>
         <source>Form</source>

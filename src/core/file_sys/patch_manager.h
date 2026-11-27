@@ -54,6 +54,7 @@ struct Patch {
     u32 numeric_version{0};
     bool edition_update{};
     bool explicitly_disabled{};
+    bool required_for_start{};
 };
 
 // A centralized class to manage patches to games.

@@ -371,7 +371,7 @@ jobjectArray Java_org_yuzu_yuzu_1emu_utils_NativeConfig_getDisabledAddons(JNIEnv
 void Java_org_yuzu_yuzu_1emu_utils_NativeConfig_setDisabledAddons(JNIEnv* env, jobject obj,
                                                                   jstring jprogramId,
                                                                   jobjectArray jdisabledAddons,
-                                                                  jobjectArray jembeddedUpdates) {
+                                                                  jobjectArray jmanagedUpdates) {
     const auto program_id = EmulationSession::GetProgramId(env, jprogramId);
     const auto strings = [&](jobjectArray array) {
         std::vector<std::string> values;
@@ -382,7 +382,7 @@ void Java_org_yuzu_yuzu_1emu_utils_NativeConfig_setDisabledAddons(JNIEnv* env, j
         }
         return values;
     };
-    FileSys::StoreAddonSelection(program_id, strings(jdisabledAddons), strings(jembeddedUpdates));
+    FileSys::StoreAddonSelection(program_id, strings(jdisabledAddons), strings(jmanagedUpdates));
 }
 
 jobjectArray Java_org_yuzu_yuzu_1emu_utils_NativeConfig_getOverlayControlData(JNIEnv* env,

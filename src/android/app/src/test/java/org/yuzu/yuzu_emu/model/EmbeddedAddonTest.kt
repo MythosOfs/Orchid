@@ -22,7 +22,7 @@ class EmbeddedAddonTest {
     fun embeddedVersionZeroKeepsItsNumericKey() {
         val zero = patch(0, false, true, false)
         zero.enabled = false
-        assertEquals("Update@0", zero.disabledKey())
+        assertEquals("EmbeddedUpdate@0", zero.disabledKey())
         zero.enabled = true
         assertNull(zero.disabledKey())
     }
@@ -38,7 +38,7 @@ class EmbeddedAddonTest {
         fun save(): List<String> {
             val selection = rows.addonSelection()
             return buckets + "apply $id" + selection.disabled.map { "disabled $it" } +
-                selection.embeddedUpdates.map { "managed $it" }
+                selection.managedUpdates.map { "managed $it" }
         }
     }
 
@@ -68,10 +68,11 @@ class EmbeddedAddonTest {
             val native = 0x0400ABCD00010000L
             for (bucket in listOf(legacy, legacy + 1, native, native + 1)) {
                 for (oldKey in listOf("Update@65536", "Edition@65536")) {
+                    val external = if (oldKey == "Update@65536") listOf("bucket $legacy ExternalUpdate@65536") else emptyList()
                     var state = load(binary!!, io, listOf("bucket $bucket $oldKey"))
                     assertEquals(legacy, state.id)
                     state = load(binary, io, state.save())
-                    assertEquals(listOf("bucket $legacy Edition@65536"), state.buckets)
+                    assertEquals(listOf("bucket $legacy Edition@65536") + external, state.buckets)
                     state.rows.single { it.numericVersion == 65536L }.enabled = true
                     state = load(binary, io, state.save())
                     assertEquals(native + 1, state.id)
@@ -82,14 +83,74 @@ class EmbeddedAddonTest {
                     state.rows.single { it.numericVersion == 65536L }.enabled = false
                     state = load(binary, io, state.save())
                     assertEquals(legacy, state.id)
-                    assertEquals(setOf("bucket $legacy Update@0", "bucket $legacy Edition@65536"),
+                    assertEquals(setOf("bucket $legacy EmbeddedUpdate@0", "bucket $legacy Edition@65536") + external,
                         state.buckets.toSet())
                     state.rows.single { it.numericVersion == 65536L }.enabled = true
                     state = load(binary, io, state.save())
                     assertEquals(native + 1, state.id)
-                    assertEquals(listOf("bucket $legacy Update@0"), state.buckets)
+                    assertEquals(listOf("bucket $legacy EmbeddedUpdate@0") + external, state.buckets)
                 }
             }
+        } finally {
+            io.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun requiredPackageStaysCheckedAndCannotBeDisabled() {
+        val required = Patch(true, "Update", "", PatchType.Update.int, "", "", 65536L,
+            Patch.SOURCE_EMBEDDED, false, false, true)
+        assertEquals(true, required.requiredForStart)
+        assertEquals(true, required.enabled)
+        required.enabled = false
+        assertEquals(true, required.enabled)
+        assertNull(required.disabledKey())
+    }
+
+    @Test
+    fun everyNativePermissionTransitionRoundTripsThroughAndroidRows() {
+        val binary = System.getenv("ORCHID_TEST_BINARY")
+        assumeNotNull(binary)
+        val io = Files.createTempDirectory("orchid-kotlin-property").toFile()
+        try {
+            val trace = File(io, "matrix")
+            val process = ProcessBuilder(binary!!, "[r5-addon-property]").redirectErrorStream(true)
+            process.environment()["ORCHID_ADDON_MATRIX"] = trace.absolutePath
+            val child = process.start()
+            val log = child.inputStream.bufferedReader().readText()
+            assertEquals(log, 0, child.waitFor())
+            fun version(i: Int) = 65536L * (1 + i % 2)
+            fun key(i: Int) = listOf("EmbeddedUpdate", "Edition", "ExternalUpdate")[i / 2] + "@" + version(i)
+            fun rows(present: Int, allowed: Int, active: Int): List<Patch> = (0..5)
+                .filter { present and (1 shl it) != 0 }
+                .map { i ->
+                    Patch(active and (1 shl i) != 0, if (i / 2 == 1) "Switch 2 Edition" else "Update",
+                        "", PatchType.Update.int, "", "", version(i),
+                        if (i / 2 == 2) Patch.SOURCE_EXTERNAL else Patch.SOURCE_EMBEDDED, i / 2 == 1,
+                        allowed and (1 shl i) == 0)
+                }.toAddonRows()
+            var count = 0
+            trace.forEachLine { line ->
+                val fields = line.split(' ').map { it.toInt() }
+                val (present, beforeAllowed, beforeActive, toggle, afterAllowed) = fields
+                val afterActive = fields[5]
+                val initial = rows(present, beforeAllowed, beforeActive)
+                val loaded = rows(present, afterAllowed, afterActive)
+                for (row in initial) {
+                    if (toggle == -2) row.enabled = false
+                    else if (toggle >= 0 && row.updateKey == key(toggle)) row.enabled = !row.enabled
+                }
+                val selection = initial.addonSelection()
+                val positions = (0..5).filter { present and (1 shl it) != 0 }
+                assertEquals(positions.map(::key).toSet(), selection.managedUpdates.toSet())
+                assertEquals(positions.filter { afterAllowed and (1 shl it) == 0 }.map(::key).toSet(),
+                    selection.disabled.toSet())
+                assertEquals(selection, loaded.addonSelection())
+                assertEquals(positions.filter { afterActive and (1 shl it) != 0 }.map(::key).toSet(),
+                    loaded.filter { it.inUse }.map { it.updateKey }.toSet())
+                ++count
+            }
+            assertEquals(1_119_744, count)
         } finally {
             io.deleteRecursively()
         }

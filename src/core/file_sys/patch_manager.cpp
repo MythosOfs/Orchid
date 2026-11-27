@@ -23,14 +23,15 @@
 #include "core/file_sys/content_archive.h"
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/ips_layer.h"
+#include "core/file_sys/nup_container.h"
 #include "core/file_sys/patch_manager.h"
-#include "core/file_sys/wonder_fps_patch.h"
-#include "core/file_sys/yoshi_patch.h"
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/romfs.h"
 #include "core/file_sys/vfs/vfs_cached.h"
 #include "core/file_sys/vfs/vfs_layered.h"
 #include "core/file_sys/vfs/vfs_vector.h"
+#include "core/file_sys/wonder_fps_patch.h"
+#include "core/file_sys/yoshi_patch.h"
 #include "core/hle/service/filesystem/filesystem.h"
 #include "core/hle/service/ns/language.h"
 #include "core/hle/service/set/settings_server.h"
@@ -146,10 +147,10 @@ bool IsDirValidAndNonEmpty(const VirtualDir& dir) {
     return dir != nullptr && (!dir->GetFiles().empty() || !dir->GetSubdirectories().empty());
 }
 
-bool IsVersionedExternalUpdateDisabled(const std::vector<std::string>& disabled, u32 version) {
-    const std::string disabled_key = fmt::format("Update@{}", version);
-    return std::find(disabled.cbegin(), disabled.cend(), disabled_key) != disabled.cend() ||
-           std::find(disabled.cbegin(), disabled.cend(), "Update") != disabled.cend();
+bool IsVersionedExternalUpdateDisabled(u64 title_id, u32 version) {
+    return IsFamilyAddonDisabled(title_id, fmt::format("ExternalUpdate@{}", version)) ||
+           IsFamilyAddonDisabled(title_id, fmt::format("Update@{}", version)) ||
+           IsAddonDisabled(title_id, "Update");
 }
 
 std::string GetUpdateVersionStringFromSlot(const ContentProvider* provider, u64 update_tid) {
@@ -247,7 +248,7 @@ VirtualDir PatchManager::PatchExeFS(VirtualDir exefs) const {
             if (!update_versions.empty()) {
                 checked_external = true;
                 for (const auto& update_entry : update_versions) {
-                    if (!IsVersionedExternalUpdateDisabled(disabled, update_entry.version)) {
+                    if (!IsVersionedExternalUpdateDisabled(title_id, update_entry.version)) {
                         update_disabled = false;
                         enabled_version = update_entry.version;
                         break;
@@ -266,7 +267,7 @@ VirtualDir PatchManager::PatchExeFS(VirtualDir exefs) const {
                 if (!manual_update_versions.empty()) {
                     checked_manual = true;
                     for (const auto& update_entry : manual_update_versions) {
-                        if (!IsVersionedExternalUpdateDisabled(disabled, update_entry.version)) {
+                        if (!IsVersionedExternalUpdateDisabled(title_id, update_entry.version)) {
                             update_disabled = false;
                             enabled_version = update_entry.version;
                             break;
@@ -738,7 +739,7 @@ VirtualFile PatchManager::PatchRomFS(const NCA* base_nca, VirtualFile base_romfs
             if (!update_versions.empty()) {
                 checked_external = true;
                 for (const auto& update_entry : update_versions) {
-                    if (!IsVersionedExternalUpdateDisabled(disabled, update_entry.version)) {
+                    if (!IsVersionedExternalUpdateDisabled(title_id, update_entry.version)) {
                         update_disabled = false;
                         enabled_version = update_entry.version;
                         update_raw = external_provider->GetEntryForVersion(update_tid, type, update_entry.version);
@@ -757,7 +758,7 @@ VirtualFile PatchManager::PatchRomFS(const NCA* base_nca, VirtualFile base_romfs
                 if (!manual_update_versions.empty()) {
                     checked_manual = true;
                     for (const auto& update_entry : manual_update_versions) {
-                        if (!IsVersionedExternalUpdateDisabled(disabled, update_entry.version)) {
+                        if (!IsVersionedExternalUpdateDisabled(title_id, update_entry.version)) {
                             update_disabled = false;
                             enabled_version = update_entry.version;
                             update_raw = manual_provider->GetEntryForVersion(update_tid, type, update_entry.version);
@@ -840,7 +841,7 @@ bool PatchManager::AppendEmbeddedPatches(std::vector<Patch>& out,
     for (const auto& patch : embedded) {
         if (patch.type == PatchType::Update) {
             std::erase_if(out, [&patch](const Patch& existing) {
-                return existing.type == PatchType::Update &&
+                return existing.type == PatchType::Update && existing.source == patch.source &&
                        existing.numeric_version == patch.numeric_version &&
                        existing.edition_update == patch.edition_update;
             });
@@ -889,7 +890,7 @@ std::vector<Patch> PatchManager::GetPatches(VirtualFile update_raw,
                 }
 
                 const auto update_disabled =
-                    IsVersionedExternalUpdateDisabled(disabled, update_entry.version);
+                    IsVersionedExternalUpdateDisabled(title_id, update_entry.version);
 
                 Patch update_patch = {.enabled = !update_disabled,
                                       .name = "Update",
@@ -898,7 +899,8 @@ std::vector<Patch> PatchManager::GetPatches(VirtualFile update_raw,
                                       .program_id = title_id,
                                       .title_id = update_tid,
                                       .source = PatchSource::External,
-                                      .numeric_version = update_entry.version};
+                                      .numeric_version = update_entry.version,
+                                      .explicitly_disabled = update_disabled};
 
                 external_update_patches.push_back(update_patch);
             }
@@ -916,8 +918,7 @@ std::vector<Patch> PatchManager::GetPatches(VirtualFile update_raw,
                 }
 
                 const auto update_disabled =
-                    IsVersionedExternalUpdateDisabled(disabled, update_entry.version);
-
+                    IsVersionedExternalUpdateDisabled(title_id, update_entry.version);
 
                 Patch update_patch = {.enabled = !update_disabled,
                                       .name = "Update",
@@ -926,7 +927,8 @@ std::vector<Patch> PatchManager::GetPatches(VirtualFile update_raw,
                                       .program_id = title_id,
                                       .title_id = update_tid,
                                       .source = PatchSource::External,
-                                      .numeric_version = update_entry.version};
+                                      .numeric_version = update_entry.version,
+                                      .explicitly_disabled = update_disabled};
 
                 external_update_patches.push_back(update_patch);
             }

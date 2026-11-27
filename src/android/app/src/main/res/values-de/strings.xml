@@ -1098,4 +1098,8 @@ Wirklich fortfahren?</string>
     <!-- Licenses screen strings -->
     <string name="licenses">Lizenzen</string>
     <string name="license_fidelityfx_fsr_description">Hochwertiges Upscaling von AMD</string>
-    </resources>
+        <string name="addon_required_to_start">Für den Start erforderlich</string>
+    <string name="addon_in_use">In Verwendung</string>
+    <string name="addon_embedded_name">%1$s (eingebettet)</string>
+    <string name="addon_external_name">%1$s (extern)</string>
+</resources>

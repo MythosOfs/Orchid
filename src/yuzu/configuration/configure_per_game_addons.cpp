@@ -183,43 +183,28 @@ ConfigurePerGameAddons::ConfigurePerGameAddons(Core::System& system_, QWidget* p
 ConfigurePerGameAddons::~ConfigurePerGameAddons() = default;
 
 void ConfigurePerGameAddons::OnItemChanged(QStandardItem* item) {
-    if (!item->data(QtCommon::EmbeddedKey).isValid() && update_items.size() > 1 &&
-        item->checkState() == Qt::Checked) {
-        auto it = std::find(update_items.begin(), update_items.end(), item);
-        if (it != update_items.end()) {
-            for (auto* update_item : update_items) {
-                if (update_item != item && !update_item->data(QtCommon::EmbeddedKey).isValid() &&
-                    update_item->checkState() == Qt::Checked &&
-                    update_item->data(EDITION_UPDATE).toBool() ==
-                        item->data(EDITION_UPDATE).toBool()) {
-                    disconnect(item_model, &QStandardItemModel::itemChanged, this,
-                               &ConfigurePerGameAddons::OnItemChanged);
-                    update_item->setCheckState(Qt::Unchecked);
-                    connect(item_model, &QStandardItemModel::itemChanged, this,
-                            &ConfigurePerGameAddons::OnItemChanged);
-                }
-            }
+    if (item->checkState() != Qt::Checked ||
+        std::ranges::find(update_items, item) == update_items.end())
+        return;
+    for (auto* other : update_items) {
+        if (other != item && other->checkState() == Qt::Checked) {
+            other->setCheckState(Qt::Unchecked);
         }
     }
 }
 
 void ConfigurePerGameAddons::ApplyConfiguration() {
     std::vector<std::string> disabled_addons;
-    std::vector<std::string> embedded_updates;
+    std::vector<std::string> managed_updates;
 
     for (const auto& item : list_items) {
-        if (QtCommon::ReadEmbeddedUpdate(*item.front(), embedded_updates, disabled_addons)) {
+        if (QtCommon::ReadVersionedUpdate(*item.front(), managed_updates, disabled_addons)) {
             continue;
         }
         const auto disabled = item.front()->checkState() == Qt::Unchecked;
         if (disabled) {
-            QVariant userData = item.front()->data(Qt::UserRole);
             if (const auto key = item.front()->data(ADDON_KEY); key.isValid()) {
                 disabled_addons.push_back(key.toString().toStdString());
-            } else if (userData.isValid() && userData.canConvert<quint32>() &&
-                item.front()->text() == QStringLiteral("Update")) {
-                quint32 numeric_version = userData.toUInt();
-                disabled_addons.push_back(fmt::format("Update@{}", numeric_version));
             } else {
                 disabled_addons.push_back(item.front()->text().toStdString());
             }
@@ -228,7 +213,7 @@ void ConfigurePerGameAddons::ApplyConfiguration() {
 
     std::sort(disabled_addons.begin(), disabled_addons.end());
 
-    FileSys::StoreAddonSelection(title_id, disabled_addons, embedded_updates);
+    FileSys::StoreAddonSelection(title_id, disabled_addons, managed_updates);
 
     for (const auto& [item, patch] : builtin_items) {
         patch->enabled->SetGlobal(false);
@@ -460,8 +445,12 @@ void ConfigurePerGameAddons::LoadConfiguration() {
 
         auto* const first_item = new QStandardItem;
         first_item->setText(name);
-        if (patch.source == FileSys::PatchSource::Embedded) {
-            first_item->setText(name + tr(" (embedded)"));
+        if (patch.source == FileSys::PatchSource::Embedded ||
+            (patch.source == FileSys::PatchSource::External &&
+             patch.type == FileSys::PatchType::Update)) {
+            first_item->setText(name + (patch.source == FileSys::PatchSource::Embedded
+                                            ? tr(" (embedded)")
+                                            : tr(" (external)")));
             first_item->setEditable(false);
             if (patch.type == FileSys::PatchType::Edition) {
                 // Informational: says what the NUP contains, nothing to switch off.
@@ -472,11 +461,7 @@ void ConfigurePerGameAddons::LoadConfiguration() {
             // Content inside a NUP: the loader decides what it boots, so its state is the truth.
             first_item->setCheckable(true);
             if (patch.type == FileSys::PatchType::Update) {
-                QtCommon::SetEmbeddedUpdate(*first_item, patch);
-                first_item->setData(patch.edition_update, EDITION_UPDATE);
-                if (!patch.edition_update && patch.enabled) {
-                    has_enabled_update = true;
-                }
+                QtCommon::SetVersionedUpdate(*first_item, patch);
             } else {
                 first_item->setData(QString::fromStdString(patch.name), ADDON_KEY);
                 first_item->setCheckState(patch.enabled ? Qt::Checked : Qt::Unchecked);
@@ -488,30 +473,11 @@ void ConfigurePerGameAddons::LoadConfiguration() {
         }
         first_item->setCheckable(true);
 
-        const bool is_external_update = patch.type == FileSys::PatchType::Update &&
-                                        patch.source == FileSys::PatchSource::External &&
-                                        patch.numeric_version != 0;
-
-        const bool is_mod = patch.type == FileSys::PatchType::Mod;
-
-        if (is_external_update) {
-            first_item->setData(static_cast<quint32>(patch.numeric_version), NUMERIC_VERSION);
-        } else if (is_mod) {
+        if (patch.type == FileSys::PatchType::Mod) {
             first_item->setData(QString::fromStdString(patch.location), PATCH_LOCATION);
         }
 
-        bool patch_disabled = false;
-        if (is_external_update) {
-            std::string disabled_key = fmt::format("Update@{}", patch.numeric_version);
-            patch_disabled =
-                std::find(disabled.begin(), disabled.end(), disabled_key) != disabled.end();
-        } else {
-            patch_disabled =
-                std::find(disabled.begin(), disabled.end(), name.toStdString()) != disabled.end();
-        }
-
-        bool should_enable = !patch_disabled;
-
+        bool should_enable = std::ranges::find(disabled, name.toStdString()) == disabled.end();
         if (patch.type == FileSys::PatchType::Update) {
             if (should_enable) {
                 if (has_enabled_update) {

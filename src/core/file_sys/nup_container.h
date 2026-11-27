@@ -96,8 +96,9 @@ struct NupDecompressCache {
  */
 /// Whether the per-game Add-Ons tab switched `key` off for `title_id`.
 bool IsAddonDisabled(u64 title_id, std::string_view key);
+bool IsFamilyAddonDisabled(u64 title_id, std::string_view key);
 void StoreAddonSelection(u64 title_id, const std::vector<std::string>& disabled,
-                         const std::vector<std::string>& embedded_updates);
+                         const std::vector<std::string>& managed_updates);
 
 class NupContainer {
 public:
@@ -163,6 +164,7 @@ public:
     std::optional<std::size_t> FindBestUpdatePackage() const;
     std::optional<std::size_t> FindEnabledUpdatePackage();
     std::vector<std::size_t> EnabledUpdatePackages();
+    std::optional<std::size_t> RequiredUpdatePackage();
     bool IsEditionUpdate(std::size_t index);
     bool HasProgramExeFS(std::size_t index);
 

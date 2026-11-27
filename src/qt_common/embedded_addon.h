@@ -1,31 +1,41 @@
 #pragma once
 
+#include <QCoreApplication>
 #include <QStandardItem>
 #include <fmt/format.h>
 
 #include "core/file_sys/patch_manager.h"
 
 namespace QtCommon {
-enum EmbeddedRole { EmbeddedKey = Qt::UserRole + 32, InitiallyEnabled, ExplicitlyDisabled };
+enum VersionedRole { VersionedUpdateKey = Qt::UserRole + 32 };
 
-inline void SetEmbeddedUpdate(QStandardItem& item, const FileSys::Patch& patch) {
-    item.setData(QString::fromStdString(fmt::format(
-                     "{}@{}", patch.edition_update ? "Edition" : "Update", patch.numeric_version)),
-                 EmbeddedKey);
-    item.setData(patch.enabled, InitiallyEnabled);
-    item.setData(patch.explicitly_disabled, ExplicitlyDisabled);
-    item.setCheckState(patch.enabled ? Qt::Checked : Qt::Unchecked);
+inline void SetVersionedUpdate(QStandardItem& item, const FileSys::Patch& patch) {
+    item.setData(QString::fromStdString(fmt::format("{}@{}",
+                                                    patch.source == FileSys::PatchSource::External
+                                                        ? "ExternalUpdate"
+                                                    : patch.edition_update ? "Edition"
+                                                                           : "EmbeddedUpdate",
+                                                    patch.numeric_version)),
+                 VersionedUpdateKey);
+    if (patch.required_for_start) {
+        item.setText(item.text() +
+                     QCoreApplication::translate("ConfigurePerGameAddons", " — Required to start"));
+    } else if (patch.enabled) {
+        item.setText(item.text() +
+                     QCoreApplication::translate("ConfigurePerGameAddons", " — In use"));
+    }
+    item.setEnabled(!patch.required_for_start);
+    item.setCheckState(patch.explicitly_disabled ? Qt::Unchecked : Qt::Checked);
 }
 
-inline bool ReadEmbeddedUpdate(const QStandardItem& item, std::vector<std::string>& managed,
-                               std::vector<std::string>& disabled) {
-    const auto value = item.data(EmbeddedKey);
+inline bool ReadVersionedUpdate(const QStandardItem& item, std::vector<std::string>& managed,
+                                std::vector<std::string>& disabled) {
+    const auto value = item.data(VersionedUpdateKey);
     if (!value.isValid()) {
         return false;
     }
     const auto& key = managed.emplace_back(value.toString().toStdString());
-    if (item.checkState() == Qt::Unchecked &&
-        (item.data(InitiallyEnabled).toBool() || item.data(ExplicitlyDisabled).toBool())) {
+    if (item.isEnabled() && item.checkState() == Qt::Unchecked) {
         disabled.push_back(key);
     }
     return true;

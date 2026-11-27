@@ -487,6 +487,7 @@ std::vector<FileSys::Patch> AppLoader_NUP::ReadEmbeddedPatches() const {
     }
     const auto& packages = nup->GetPackages();
     const auto enabled = nup->EnabledUpdatePackages();
+    const auto required = nup->RequiredUpdatePackage();
     std::array<bool, 2> listed{};
     std::vector<bool> active(packages.size());
     std::vector<bool> eligible(packages.size());
@@ -523,7 +524,8 @@ std::vector<FileSys::Patch> AppLoader_NUP::ReadEmbeddedPatches() const {
                            .source = FileSys::PatchSource::Embedded,
                            .numeric_version = package.version,
                            .edition_update = edition,
-                           .explicitly_disabled = !eligible[index]});
+                           .explicitly_disabled = !eligible[index],
+                           .required_for_start = required == index});
     }
     if (has_program && std::ranges::none_of(patches, &FileSys::Patch::edition_update) &&
         (base_title_id >> 56) == 0x04 && FileSys::GetBaseTitleID(base_title_id) != base_title_id) {

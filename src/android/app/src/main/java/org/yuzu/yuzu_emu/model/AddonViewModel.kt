@@ -92,7 +92,7 @@ class AddonViewModel : ViewModel() {
     fun enableOnlyThisUpdate(selectedPatch: Patch) {
         val currentList = _patchList.value
         for (patch in currentList) {
-            if (PatchType.from(patch.type) == PatchType.Update && patch.embeddedUpdateKey == null && patch.editionUpdate == selectedPatch.editionUpdate) {
+            if (PatchType.from(patch.type) == PatchType.Update && patch.updateKey == null && patch.editionUpdate == selectedPatch.editionUpdate) {
                 patch.enabled = (patch === selectedPatch)
             }
         }
@@ -124,7 +124,7 @@ class AddonViewModel : ViewModel() {
 
         val selection = currentList.addonSelection()
         NativeConfig.setDisabledAddons(currentGame.programId, selection.disabled.toTypedArray(),
-            selection.embeddedUpdates.toTypedArray())
+            selection.managedUpdates.toTypedArray())
         NativeConfig.saveGlobalConfig()
         _patchList.value = emptyList()
         loadedGameKey = null

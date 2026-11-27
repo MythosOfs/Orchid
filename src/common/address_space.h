@@ -124,6 +124,14 @@ public:
      */
     VaType Allocate(VaType size);
 
+    struct Reservation {
+        VaType address;
+        VaType size;
+        VaType previous_linear_end;
+    };
+
+    Reservation Reserve(VaType size);
+
     /**
      * @brief Marks the given region in the AS as allocated
      */
@@ -133,7 +141,7 @@ public:
      * @brief Frees an AS region so it can be used again
      */
     void Free(VaType virt, VaType size);
-    void CancelAllocation(VaType virt, VaType size);
+    void CancelAllocation(const Reservation& reservation);
 
     VaType GetVAStart() const {
         return virt_start;

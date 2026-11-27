@@ -294,7 +294,12 @@ ALLOC_MEMBER_CONST()::FlatAllocator(VaType virt_start_, VaType va_limit_)
     : Base{va_limit_}, virt_start{virt_start_}, current_linear_alloc_end{virt_start_} {}
 
 ALLOC_MEMBER(VaType)::Allocate(VaType size) {
+    return Reserve(size).address;
+}
+
+ALLOC_MEMBER(auto)::Reserve(VaType size) -> Reservation {
     std::scoped_lock lock(this->block_mutex);
+    const VaType previous_linear_end = current_linear_alloc_end;
 
     VaType alloc_start{UnmappedVa};
     VaType alloc_end{current_linear_alloc_end + size};
@@ -354,18 +359,18 @@ ALLOC_MEMBER(VaType)::Allocate(VaType size) {
     }
 
     this->MapLocked(alloc_start, true, size, {});
-    return alloc_start;
+    return {alloc_start, size, previous_linear_end};
 }
 
 ALLOC_MEMBER(void)::AllocateFixed(VaType virt, VaType size) {
     this->Map(virt, true, size);
 }
 
-ALLOC_MEMBER(void)::CancelAllocation(VaType virt, VaType size) {
+ALLOC_MEMBER(void)::CancelAllocation(const Reservation& reservation) {
     std::scoped_lock lock(this->block_mutex);
-    this->UnmapLocked(virt, size);
-    if (virt + size == current_linear_alloc_end) {
-        current_linear_alloc_end = virt;
+    this->UnmapLocked(reservation.address, reservation.size);
+    if (reservation.address + reservation.size == current_linear_alloc_end) {
+        current_linear_alloc_end = reservation.previous_linear_end;
     }
 }
 

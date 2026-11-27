@@ -726,14 +726,14 @@ NvResult nvhost_as_gpu::MapBufferEx(IoctlMapBufferEx& params) {
             return NvResult::BadValue;
         }
         const u32 pages = static_cast<u32>(Common::AlignUp(size, page_size) >> page_size_bits);
-        const u32 start = allocator.Allocate(pages);
-        if (!start) {
+        const auto reservation = allocator.Reserve(pages);
+        if (!reservation.address) {
             return NvResult::InsufficientMemory;
         }
-        const u64 address = u64{start} << page_size_bits;
+        const u64 address = u64{reservation.address} << page_size_bits;
         if (!gmmu->Map(address, device_address, u64{pages} << page_size_bits,
                        Tegra::PTEKind(params.kind), big_page)) {
-            allocator.CancelAllocation(start, pages);
+            allocator.CancelAllocation(reservation);
             return NvResult::BadValue;
         }
         params.offset = address;

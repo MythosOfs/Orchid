@@ -24,6 +24,7 @@ namespace Service::Nvidia::Devices {
 
 struct NvhostAsGpuTestAccess {
     using Map = nvhost_as_gpu::IoctlMapBufferEx;
+    using AllocSpace = nvhost_as_gpu::IoctlAllocSpace;
     using SparseRemap = nvhost_as_gpu::IoctlRemapEntry;
 
     static void Initialize(nvhost_as_gpu& device, std::shared_ptr<Tegra::MemoryManager> memory) {
@@ -34,8 +35,9 @@ struct NvhostAsGpuTestAccess {
 
     static void Reserve(nvhost_as_gpu& device, GPUVAddr address, u64 size, bool sparse = false,
                         bool big_pages = false) {
-        device.allocation_map.emplace(address,
-                                      nvhost_as_gpu::Allocation{{}, size, big_pages ? device.vm.big_page_size : 0x1000, sparse, big_pages});
+        const u32 page_size = big_pages ? device.vm.big_page_size : 0x1000;
+        device.allocation_map.emplace(
+            address, nvhost_as_gpu::Allocation{{}, size, page_size, sparse, big_pages});
     }
 
     static void RegisterSparse(nvhost_as_gpu& device, GPUVAddr gpu, DAddr backing) {
@@ -139,6 +141,26 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
         CHECK(handle->pins == 2);
         CHECK(params.offset == 0x100000);
         CHECK(memory->GpuToCpuAddress(params.offset) == handle->d_address);
+    }
+    SECTION("a rejected range crossing a fixed reservation preserves the earlier free page") {
+        Access::AllocSpace fixed{};
+        fixed.pages = 1;
+        fixed.page_size = 0x1000;
+        fixed.flags = Devices::MappingFlags::Fixed;
+        fixed.offset = 0x101000;
+        std::span<u8> bytes{reinterpret_cast<u8*>(&fixed), sizeof(fixed)};
+        Ioctl command{};
+        command.raw = 0xc0184102;
+        REQUIRE(module.Ioctl1(fd, command, bytes, bytes) == NvResult::Success);
+
+        params.mapping_size = 0x2000;
+        params.buffer_offset = device_limit;
+        REQUIRE(map(params) == NvResult::BadValue);
+        CHECK(handle->pins == 1);
+        params.mapping_size = 0x1000;
+        params.buffer_offset = 0;
+        REQUIRE(map(params) == NvResult::Success);
+        CHECK(params.offset == 0x100000);
     }
     SECTION("a rejected fixed map and remap preserve bookkeeping and the old backing") {
         constexpr GPUVAddr address = 0x600000;

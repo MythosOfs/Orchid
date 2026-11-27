@@ -1,6 +1,6 @@
 # 0019. GPU page-table writer serialisation
 
-Status: accepted, 2026-11-26; amended same day for `notify_guard`.
+Status: accepted 2026-11-26, amended 2026-11-27 for texture writeback and sparse backing.
 Symbols: `MemoryManager::notify_guard`, `MemoryManager::pte_guard`,
 `PageTableOp`, `BigPageTableOp`, `Unmap`, `GetSubmappedRangeImpl`,
 `FlushCaching`.
@@ -14,9 +14,9 @@ neighbouring pages could lose each other's update; readers walking
 `GetSubmappedRangeImpl` could observe `entry == Mapped` while `page_table[index]`
 still held a stale value (torn segment with dev address 0 + offset). The batch 4
 DMA rework widened this from single-address translation to whole-range walks.
-Ledger port 460425c13b by Frizti in Amnesia1000/Fritchii, reduced scope: writer serialisation
-plus a local Unmap stash; the fork's shared_mutex name, MapSerial/BeginMapRead,
-async translate workers and the EXP63 hit-check were not ported.
+Frizti authored 460425c13b in Amnesia1000/Fritchii. Batch 4 ports its writer
+serialisation and local Unmap stash. The fork also has a different mutex name,
+MapSerial/BeginMapRead, asynchronous translation workers and the EXP63 hit-check.
 
 ## Decision
 
@@ -31,14 +31,11 @@ async translate workers and the EXP63 hit-check were not ported.
   it shared.
 - `Unmap`/`FlushCaching` use local stash vectors; the shared `page_stash`/
   `page_stash2` members are gone.
-- `kind_map.Map` and the `kind_generation` bump moved inside the exclusive
-  `pte_guard` section: the buffered `ModifyGPUMemory` notifications run after
-  the lock is dropped, so a second `Map` can commit while a first op's
-  notification is still blocked. Publishing the kind under `guard` *after*
-  release let that stale publish overwrite the newer kind; inside `pte_guard`
-  the entry commit and the kind publish are one atomic step. `guard` is now
-  nested below `pte_guard`; `guard`-only readers never take `pte_guard`, so
-  the order stays acyclic.
+- Writers publish `kind_map.Map` and advance `kind_generation` inside the
+  exclusive `pte_guard` section, before a rasterizer callback can block.
+  Both the new entries and their kind are visible when the callback starts.
+  Kind publication acquires `guard` under `pte_guard`. Readers of the kind
+  alone acquire only `guard`.
 - `notify_guard` (`std::mutex`) is acquired in `PageTableOp`,
   `BigPageTableOp` and `Unmap` *before* `pte_guard` and held through the
   buffered rasterizer callbacks (`ModifyGPUMemory`, `UnmapMemory`). The whole

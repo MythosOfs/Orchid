@@ -333,6 +333,7 @@ Core::SystemResultStatus EmulationSession::InitializeEmulation(const std::string
     };
     if (!frontend_initiated) {
         params.SetApplicationInitiatedProgramSwitch(static_cast<s32>(program_index));
+        params.target_program_id = m_target_program_id.exchange(0);
     }
 
     m_load_result = m_system.Load(EmulationSession::GetInstance().Window(), filepath, params);
@@ -349,7 +350,8 @@ Core::SystemResultStatus EmulationSession::InitializeEmulation(const std::string
         [&](u64 changed_program_id) { RequestDiskShaderCacheReload(changed_program_id); });
 
     // Register an ExecuteProgram callback such that Core can execute a sub-program
-    m_system.RegisterExecuteProgramCallback([&](std::size_t program_index_) {
+    m_system.RegisterExecuteProgramCallback([&](std::size_t program_index_, u64 target_id) {
+        m_target_program_id = target_id;
         m_next_program_id = m_system.GetApplicationProcessProgramID();
         m_next_program_index = program_index_;
         EmulationSession::GetInstance().HaltEmulation();
@@ -1575,7 +1577,8 @@ jobjectArray Java_org_yuzu_yuzu_1emu_NativeLibrary_getPatchesForFile(JNIEnv* env
             Common::Android::ToJString(env, std::to_string(patch.program_id)),
             Common::Android::ToJString(env, std::to_string(patch.title_id)),
             static_cast<jlong>(patch.numeric_version), static_cast<jint>(patch.source),
-            static_cast<jboolean>(patch.edition_update));
+            static_cast<jboolean>(patch.edition_update),
+            static_cast<jboolean>(patch.explicitly_disabled));
         env->SetObjectArrayElement(jpatchArray, i, jpatch);
         ++i;
     }

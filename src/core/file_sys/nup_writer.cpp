@@ -622,10 +622,16 @@ public:
         const auto updates = FindDirectory(dump_root, "updates");
         const auto dlc = FindDirectory(dump_root, "dlc");
         const auto selected = Loader::ResolveLooseProgramPath(dump_root);
+        const auto programs =
+            selected ? selected->parent_path().parent_path().parent_path() : fs::path{};
+        const auto version_dir = programs.parent_path();
+        const auto storage_name = Lower(ToUtf8(version_dir.parent_path().filename()));
+        const bool in_version = storage_name == "updates" || storage_name == "upgrade";
         const bool program_variant =
             selected && IsProgramVariant(*selected) &&
-            (base.empty() ||
-             HasCompleteExeFS(selected->parent_path().parent_path().parent_path() / "0"));
+            (!in_version ||
+             (!FindDirectory(programs / "0", "romfs").empty() && !HasCompleteExeFS(version_dir))) &&
+            (base.empty() || HasCompleteExeFS(programs / "0"));
 
         std::optional<u64> base_title_id;
         std::error_code ec;
@@ -820,7 +826,9 @@ private:
                                             (fallback_id >> 56) == 1));
             const auto localized = FindDirectory(controls, edition_controls ? "Acd_1" : "Acd_0");
             for (const auto& sidecar_dir :
-                 {FindDirectory(content, "exefs"), localized, controls, content}) {
+                 {FindDirectory(content, "exefs"), localized, controls, content,
+                  edition_controls ? FindDirectory(FindDirectory(dir, "control"), "Acd_1")
+                                   : fs::path{}}) {
                 if (sidecar_dir.empty() || !IsFile(sidecar_dir / "control.nacp")) {
                     continue;
                 }

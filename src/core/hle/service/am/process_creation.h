@@ -38,8 +38,8 @@ std::unique_ptr<Process> CreateApplicationProcess(
     Loader::ResultStatus& out_load_result, Core::System& system, FileSys::VirtualFile file,
     u64 program_id, u64 program_index,
     std::optional<FileSys::ContentProviderUnionSlot> base_slot = std::nullopt,
-    bool use_discovered_content = false,
-    std::optional<std::size_t> switched_index = std::nullopt);
+    bool use_discovered_content = false, std::optional<std::size_t> switched_index = std::nullopt,
+    u64 target_program_id = 0);
 
 bool ReinitializeProcess(Core::System& system, Process& process, u64 program_id);
 

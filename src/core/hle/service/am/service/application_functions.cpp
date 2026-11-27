@@ -496,7 +496,8 @@ Result IApplicationFunctions::ExecuteProgram(ProgramSpecifyKind kind, u64 value)
 
     // Copy user channel ownership into the system so that it will be preserved
     system.GetUserChannel() = m_applet->user_channel_launch_parameter;
-    system.ExecuteProgram(ExecuteProgramIndex(kind, value, m_applet->program_id));
+    system.ExecuteProgram(ExecuteProgramIndex(kind, value, m_applet->program_id),
+                          kind == ProgramSpecifyKind::RestartProgram ? m_applet->program_id : 0);
     R_SUCCEED();
 }
 
@@ -505,13 +506,13 @@ Result IApplicationFunctions::CreateApplicationAndRequestToStart(u64 application
     LOG_INFO(Service_AM, "called, application_id={:016X} current_program_id={:016X}", application_id, m_applet->program_id);
 
     R_UNLESS(!m_applet->launched_from_native_home_menu, ResultUnknown);
-    if (application_id == 0 ||
-        FileSys::GetBaseTitleID(application_id) == FileSys::GetBaseTitleID(m_applet->program_id)) {
-        const auto program_index =
-            ProgramIndexOf(application_id == 0 ? m_applet->program_id : application_id);
-
+    const auto target = application_id == 0 ? m_applet->program_id : application_id;
+    const auto family = [](u64 id) {
+        return FileSys::GetBaseTitleID(FileSys::GetSwitch1ApplicationID(id));
+    };
+    if (family(target) == family(m_applet->program_id)) {
         system.GetUserChannel() = m_applet->user_channel_launch_parameter;
-        system.ExecuteProgram(program_index);
+        system.ExecuteProgram(ProgramIndexOf(target), target);
         R_SUCCEED();
     }
 

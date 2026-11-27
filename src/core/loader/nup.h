@@ -24,6 +24,8 @@ struct NupBootProgram {
     std::optional<std::size_t> update_index;
     std::optional<std::size_t> base_index;
     std::optional<std::size_t> data_update_index;
+    std::optional<std::size_t> local_data_index;
+    std::optional<std::size_t> code_package;
     u64 program_id{};
     FileSys::VirtualFile control;
     FileSys::VirtualDir edition_overlay;
@@ -35,7 +37,8 @@ struct NupBootProgram {
 };
 
 NupBootProgram SelectNupBootProgram(FileSys::NupContainer& nup,
-                                    std::optional<std::size_t> switched_index);
+                                    std::optional<std::size_t> switched_index,
+                                    u64 target_program_id = 0);
 
 /// Loads a NUP (NX Package) container: loose ExeFS/RomFS trees for a base
 /// program plus its updates in one file. The newest update package is layered
@@ -43,7 +46,8 @@ NupBootProgram SelectNupBootProgram(FileSys::NupContainer& nup,
 class AppLoader_NUP final : public AppLoader {
 public:
     explicit AppLoader_NUP(FileSys::VirtualFile file_,
-                           std::optional<std::size_t> switched_index = std::nullopt);
+                           std::optional<std::size_t> switched_index = std::nullopt,
+                           u64 target_program_id = 0);
     ~AppLoader_NUP() override;
 
     Result RegisterProcessRomFS(Core::System& system, u64 process_id);
@@ -87,7 +91,9 @@ private:
     std::optional<std::size_t> update_index;
     std::optional<std::size_t> base_index;
     std::optional<std::size_t> data_update_index;
+    std::optional<std::size_t> local_data_index;
     FileSys::VirtualDir edition_romfs;
+    std::optional<std::size_t> code_package;
     bool base_romfs_only{};
 
     std::unique_ptr<FileSys::NACP> nacp_file;

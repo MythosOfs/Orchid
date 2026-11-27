@@ -2213,8 +2213,9 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     QtCommon::emu_thread->start();
 
     // Register an ExecuteProgram callback such that Core can execute a sub-program
-    QtCommon::system->RegisterExecuteProgramCallback(
-        [this](std::size_t program_index_) { render_window->ExecuteProgram(program_index_); });
+    QtCommon::system->RegisterExecuteProgramCallback([this](std::size_t index, u64 target_id) {
+        render_window->ExecuteProgram(index, target_id);
+    });
 
     QtCommon::system->RegisterExitCallback([this] {
         QtCommon::emu_thread->ForceStop();
@@ -3456,7 +3457,7 @@ void MainWindow::OnLoadComplete() {
             [this]() { ui->action_Show_Performance_Overlay->setChecked(false); });
 }
 
-void MainWindow::OnExecuteProgram(std::size_t program_index) {
+void MainWindow::OnExecuteProgram(std::size_t program_index, u64 target_program_id) {
     if (native_home_menu_running) {
         return;
     }
@@ -3473,6 +3474,7 @@ void MainWindow::OnExecuteProgram(std::size_t program_index) {
 
     auto params = ApplicationAppletParameters();
     params.SetApplicationInitiatedProgramSwitch(static_cast<s32>(program_index));
+    params.target_program_id = target_program_id;
 
     if (previous_program_id > static_cast<u64>(Service::AM::AppletProgramId::MaxProgramId)) {
         params.previous_program_index =

@@ -22,9 +22,10 @@
 #include "common/logging.h"
 #include "common/settings.h"
 #include "common/swap.h"
-#include "core/file_sys/vfs/vfs_offset.h"
 #include "core/file_sys/common_funcs.h"
+#include "core/file_sys/program_metadata.h"
 #include "core/file_sys/romfs.h"
+#include "core/file_sys/vfs/vfs_offset.h"
 
 namespace FileSys {
 
@@ -859,18 +860,87 @@ bool IsAddonDisabled(u64 title_id, std::string_view key) {
            std::find(it->second.begin(), it->second.end(), key) != it->second.end();
 }
 
-bool NupContainer::IsEditionUpdate(std::size_t index) const {
+static auto AddonBuckets(u64 title_id) {
+    const auto legacy = GetBaseTitleID(GetSwitch1ApplicationID(title_id));
+    const auto native = WithPlatformOf(legacy, 0x0400000000000000ULL);
+    return std::array<u64, 5>{legacy, native, native + 1, legacy + 1, title_id};
+}
+
+void StoreAddonSelection(u64 title_id, const std::vector<std::string>& disabled,
+                         const std::vector<std::string>& embedded_updates) {
+    auto& settings = Settings::values.disabled_addons;
+    if (embedded_updates.empty()) {
+        settings[title_id] = disabled;
+        return;
+    }
+    const auto buckets = AddonBuckets(title_id);
+    std::vector<std::string> managed = embedded_updates;
+    for (const auto& key : embedded_updates) {
+        if (key.starts_with("Edition@")) {
+            managed.push_back("Update@" + key.substr(std::string_view{"Edition@"}.size()));
+        }
+    }
+    for (const auto bucket : buckets) {
+        if (const auto it = settings.find(bucket); it != settings.end()) {
+            std::erase_if(it->second, [&](const auto& key) {
+                return std::ranges::find(managed, key) != managed.end();
+            });
+        }
+    }
+    auto& local = settings[title_id];
+    std::vector<std::string> canonical;
+    local.clear();
+    for (const auto& key : disabled) {
+        if (std::ranges::find(embedded_updates, key) != embedded_updates.end()) {
+            canonical.push_back(key);
+        } else {
+            local.push_back(key);
+        }
+    }
+    auto& bucket = settings[buckets.front()];
+    for (const auto& key : canonical) {
+        if (std::ranges::find(bucket, key) == bucket.end()) {
+            bucket.push_back(key);
+        }
+    }
+}
+
+bool NupContainer::HasProgramExeFS(std::size_t index) {
+    const auto dir = GetExeFSDir(index);
+    return dir && dir->GetFile("main") && dir->GetFile("main.npdm");
+}
+
+bool NupContainer::IsEditionUpdate(std::size_t index) {
     const auto& p = packages[index];
+    if (p.kind != PackageKind::Update) {
+        return false;
+    }
+    if (p.edition_upgrade || EditionDirectory(index) != NoDir) {
+        return true;
+    }
     const auto base = FindBasePackage();
-    return p.kind == PackageKind::Update &&
-           (p.edition_upgrade || EditionDirectory(index) != NoDir ||
-            (p.exefs_dir != NoDir && (p.title_id >> 56) == 4 && base &&
-             ((packages[*base].title_id >> 56) == 1 || p.title_id != GetBaseTitleID(p.title_id))));
+    if (!base || !packages[*base].title_id || p.exefs_dir == NoDir) {
+        return false;
+    }
+    edition_update_cache.resize(packages.size());
+    auto& cached = edition_update_cache[index];
+    if (!cached) {
+        auto id = p.title_id & ~u64{0x800};
+        const auto dir = GetExeFSDir(index);
+        const auto npdm = dir ? dir->GetFile("main.npdm") : nullptr;
+        ProgramMetadata metadata;
+        if (npdm && metadata.Load(npdm) == Loader::ResultStatus::Success) {
+            id = metadata.GetTitleID();
+        }
+        cached =
+            (id >> 56) == 4 && ((packages[*base].title_id >> 56) == 1 || id != GetBaseTitleID(id));
+    }
+    return *cached;
 }
 
 std::vector<std::size_t> NupContainer::EnabledUpdatePackages() {
     const auto base = FindBasePackage();
-    const bool optional = base && GetExeFSDir(*base);
+    const bool optional = base && HasProgramExeFS(*base);
     std::vector<std::size_t> updates;
     for (std::size_t i = 0; i < packages.size(); ++i) {
         const auto& p = packages[i];
@@ -880,12 +950,9 @@ std::vector<std::size_t> NupContainer::EnabledUpdatePackages() {
         if (optional) {
             const bool edition = IsEditionUpdate(i);
             const auto id = packages[*base].title_id;
-            const auto native_base = GetBaseTitleID(WithPlatformOf(id, 0x0400000000000000ULL));
-            const auto edition_id = GetBaseTitleIDWithProgramIndex(native_base, 1);
-            const auto legacy = GetBaseTitleID(WithPlatformOf(id, 0x0100000000000000ULL));
             const auto disabled = [&](std::string_view key) {
-                return IsAddonDisabled(id, key) || IsAddonDisabled(native_base, key) ||
-                       IsAddonDisabled(edition_id, key) || IsAddonDisabled(legacy, key);
+                return std::ranges::any_of(
+                    AddonBuckets(id), [&](u64 bucket) { return IsAddonDisabled(bucket, key); });
             };
             const auto regular_key = fmt::format("Update@{}", p.version);
             const auto old_key_applies = [&] {

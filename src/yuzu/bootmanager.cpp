@@ -145,8 +145,8 @@ GRenderWindow::GRenderWindow(MainWindow* parent,
     mouse_update_timer.start();
 }
 
-void GRenderWindow::ExecuteProgram(std::size_t program_index) {
-    emit ExecuteProgramSignal(program_index);
+void GRenderWindow::ExecuteProgram(std::size_t program_index, u64 target_program_id) {
+    emit ExecuteProgramSignal(program_index, target_program_id);
 }
 
 void GRenderWindow::Exit() {

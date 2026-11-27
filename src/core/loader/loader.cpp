@@ -377,7 +377,8 @@ ResultStatus AppLoader::ReadDisplayVersion(std::string& version) {
 static std::unique_ptr<AppLoader> GetFileLoader(Core::System& system, FileSys::VirtualFile file,
                                                 FileType type, u64 program_id,
                                                 std::size_t program_index,
-                                                std::optional<std::size_t> switched_index) {
+                                                std::optional<std::size_t> switched_index,
+                                                u64 target_program_id) {
     switch (type) {
     // NX NSO file format.
     case FileType::NSO:
@@ -430,7 +431,7 @@ static std::unique_ptr<AppLoader> GetFileLoader(Core::System& system, FileSys::V
 
     // NUP (NX Package) container format.
     case FileType::NUP:
-        return std::make_unique<AppLoader_NUP>(std::move(file), switched_index);
+        return std::make_unique<AppLoader_NUP>(std::move(file), switched_index, target_program_id);
 
     // NX game archive.
     case FileType::NX:
@@ -462,7 +463,8 @@ static std::unique_ptr<AppLoader> GetFileLoader(Core::System& system, FileSys::V
 
 std::unique_ptr<AppLoader> GetLoader(Core::System& system, FileSys::VirtualFile file,
                                      u64 program_id, std::size_t program_index,
-                                     std::optional<std::size_t> switched_index) {
+                                     std::optional<std::size_t> switched_index,
+                                     u64 target_program_id) {
     if (!file) {
         return nullptr;
     }
@@ -493,8 +495,8 @@ std::unique_ptr<AppLoader> GetLoader(Core::System& system, FileSys::VirtualFile 
 
     LOG_DEBUG(Loader, "Loading file {} as {}...", file->GetName(), GetFileTypeString(type));
 
-    return GetFileLoader(system, std::move(file), type, program_id, program_index,
-                         switched_index);
+    return GetFileLoader(system, std::move(file), type, program_id, program_index, switched_index,
+                         target_program_id);
 }
 
 std::optional<FileSys::VirtualFile> ReadUninstalledRomFS(AppLoader& loader) {

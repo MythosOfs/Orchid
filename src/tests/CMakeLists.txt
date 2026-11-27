@@ -263,7 +263,7 @@ target_link_libraries(tests PRIVATE common core frontend_common input_common vid
 if (ENABLE_QT)
     target_sources(tests PRIVATE qt_common/qt_config_ban_list.cpp
                                  qt_common/game_list_patch_cache.cpp)
-    target_link_libraries(tests PRIVATE qt_common input_common Qt6::Core SimpleIni::SimpleIni)
+    target_link_libraries(tests PRIVATE qt_common input_common Qt6::Core Qt6::Gui SimpleIni::SimpleIni)
     # QtConfig rewrites global Settings/UISettings, so it runs in its own process.
     add_test(NAME qt_config_ban_list COMMAND tests "[qt_config]")
 endif()
@@ -342,3 +342,7 @@ foreach(test_source IN LISTS test_sources)
         message(FATAL_ERROR "src/tests/${test_source} belongs to no test target; list it in src/tests/CMakeLists.txt")
     endif()
 endforeach()
+
+if (TARGET OpenSSL::Crypto)
+    include(${CMAKE_SOURCE_DIR}/tools/loader-audit.cmake)
+endif()

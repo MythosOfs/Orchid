@@ -161,7 +161,7 @@ object NativeConfig {
      * @param disabledAddons Replacement array of disabled addons
      */
     @Synchronized
-    external fun setDisabledAddons(programId: String, disabledAddons: Array<String>)
+    external fun setDisabledAddons(programId: String, disabledAddons: Array<String>, embeddedUpdates: Array<String>)
 
     /**
      * Gets an array of [OverlayControlData] from settings

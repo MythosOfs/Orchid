@@ -96,6 +96,8 @@ struct NupDecompressCache {
  */
 /// Whether the per-game Add-Ons tab switched `key` off for `title_id`.
 bool IsAddonDisabled(u64 title_id, std::string_view key);
+void StoreAddonSelection(u64 title_id, const std::vector<std::string>& disabled,
+                         const std::vector<std::string>& embedded_updates);
 
 class NupContainer {
 public:
@@ -161,7 +163,8 @@ public:
     std::optional<std::size_t> FindBestUpdatePackage() const;
     std::optional<std::size_t> FindEnabledUpdatePackage();
     std::vector<std::size_t> EnabledUpdatePackages();
-    bool IsEditionUpdate(std::size_t index) const;
+    bool IsEditionUpdate(std::size_t index);
+    bool HasProgramExeFS(std::size_t index);
 
     /// Opens a member file by node index; raw extents are zero-copy views into
     /// the container, zstd extents are lazily decompressed, cached in memory
@@ -242,6 +245,7 @@ private:
     std::vector<u32> children;
     std::vector<PackageInfo> packages;
 
+    std::vector<std::optional<bool>> edition_update_cache;
     std::vector<VirtualDir> exefs_dir_cache;
     std::vector<VirtualDir> romfs_dir_cache;
 

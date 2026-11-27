@@ -35,7 +35,7 @@ class AddonAdapter(val addonViewModel: AddonViewModel) :
             binding.addonSwitch.isChecked = model.enabled
 
             binding.addonSwitch.setOnCheckedChangeListener { _, checked ->
-                if (PatchType.from(model.type) == PatchType.Update && checked) {
+                if (PatchType.from(model.type) == PatchType.Update && model.embeddedUpdateKey == null && checked) {
                     addonViewModel.enableOnlyThisUpdate(model)
                     notifyDataSetChanged()
                 } else {

@@ -130,7 +130,7 @@ namespace {
 // The memory layout is picked from the NPDM, before the kernel exists.
 bool IsSwitch2Program(Core::System& system, const FileSys::VirtualFilesystem& vfs,
                       const std::string& filepath, u64 program_id, std::size_t program_index,
-                      std::optional<std::size_t> switched) {
+                      std::optional<std::size_t> switched, u64 target_program_id) {
     const auto file = GetGameFileFromPath(vfs, filepath);
     if (file == nullptr) {
         return false;
@@ -142,7 +142,7 @@ bool IsSwitch2Program(Core::System& system, const FileSys::VirtualFilesystem& vf
 
     FileSys::ProgramMetadata metadata;
     if (Loader::AppLoader_NUP::IdentifyType(file) == Loader::FileType::NUP) {
-        Loader::AppLoader_NUP loader{file, switched};
+        Loader::AppLoader_NUP loader{file, switched, target_program_id};
         return loader.ReadProgramMetadata(metadata) == Loader::ResultStatus::Success &&
                metadata.IsSwitch2();
     }
@@ -377,7 +377,7 @@ struct System::Impl {
         const bool switch2_program =
             virtual_filesystem != nullptr &&
             IsSwitch2Program(system, virtual_filesystem, filepath, params.program_id,
-                             params.program_index, switched_index);
+                             params.program_index, switched_index, params.target_program_id);
         Settings::SetCurrentProgramIsSwitch2(switch2_program);
         Settings::SetAstcRecompressionOverride(std::nullopt);
 
@@ -417,7 +417,7 @@ struct System::Impl {
         std::vector<u8> control;
         auto process = Service::AM::CreateApplicationProcess(
             control, app_loader, load_result, system, file, params.program_id, params.program_index,
-            std::nullopt, false, switched_index);
+            std::nullopt, false, switched_index, params.target_program_id);
         if (load_result != Loader::ResultStatus::Success) {
             LOG_CRITICAL(Core, "Failed to load ROM (Error {})!", load_result);
             process.reset();
@@ -1102,9 +1102,9 @@ void System::RegisterExecuteProgramCallback(ExecuteProgramCallback&& callback) {
     impl->execute_program_callback = std::move(callback);
 }
 
-void System::ExecuteProgram(std::size_t program_index) {
+void System::ExecuteProgram(std::size_t program_index, u64 target_program_id) {
     if (impl->execute_program_callback) {
-        impl->execute_program_callback(program_index);
+        impl->execute_program_callback(program_index, target_program_id);
     } else {
         LOG_CRITICAL(Core, "execute_program_callback must be initialized by the frontend");
     }

@@ -44,9 +44,11 @@ namespace {
 [[nodiscard]] inline std::unique_ptr<Process> CreateProcessImpl(
     std::unique_ptr<Loader::AppLoader>& out_loader, Loader::ResultStatus& out_load_result,
     Core::System& system, FileSys::VirtualFile file, u64 program_id, u64 program_index,
-    std::optional<std::size_t> switched_index, bool use_discovered_content = false) {
+    std::optional<std::size_t> switched_index, bool use_discovered_content = false,
+    u64 target_program_id = 0) {
     // Get the appropriate loader to parse this NCA.
-    out_loader = Loader::GetLoader(system, file, program_id, program_index, switched_index);
+    out_loader = Loader::GetLoader(system, file, program_id, program_index, switched_index,
+                                   target_program_id);
     // Ensure we have a loader which can parse the NCA.
     out_load_result = Loader::ResultStatus::ErrorNotInitialized;
     if (out_loader) {
@@ -97,9 +99,10 @@ std::unique_ptr<Process> CreateApplicationProcess(
     std::vector<u8>& out_control, std::unique_ptr<Loader::AppLoader>& out_loader,
     Loader::ResultStatus& out_load_result, Core::System& system, FileSys::VirtualFile file,
     u64 program_id, u64 program_index, std::optional<FileSys::ContentProviderUnionSlot> base_slot,
-    bool use_discovered_content, std::optional<std::size_t> switched_index) {
-    if (auto process = CreateProcessImpl(out_loader, out_load_result, system, file, program_id,
-                                         program_index, switched_index, use_discovered_content);
+    bool use_discovered_content, std::optional<std::size_t> switched_index, u64 target_program_id) {
+    if (auto process =
+            CreateProcessImpl(out_loader, out_load_result, system, file, program_id, program_index,
+                              switched_index, use_discovered_content, target_program_id);
         process) {
         FileSys::NACP nacp;
         const bool has_control = out_loader->ReadControlData(nacp) == Loader::ResultStatus::Success;

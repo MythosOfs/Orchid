@@ -416,7 +416,7 @@ public:
 
     /// Type used for the frontend to designate a callback for System to re-launch the application
     /// using a specified program index.
-    using ExecuteProgramCallback = std::function<void(std::size_t)>;
+    using ExecuteProgramCallback = std::function<void(std::size_t, u64)>;
 
     /**
      * Registers a callback from the frontend for System to re-launch the application using a
@@ -429,7 +429,7 @@ public:
      * Instructs the frontend to re-launch the application using the specified program_index.
      * @param program_index Specifies the index within the application of the program to launch.
      */
-    void ExecuteProgram(std::size_t program_index);
+    void ExecuteProgram(std::size_t program_index, u64 target_program_id = 0);
 
     [[nodiscard]] std::vector<std::vector<u8>>& GetUserChannel();
     [[nodiscard]] std::vector<std::vector<u8>>& GetGeneralChannel();

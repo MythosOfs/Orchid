@@ -38,6 +38,7 @@ struct FrontendAppletParameters {
     s32 program_index{};
     s32 previous_program_index{-1};
     std::optional<std::size_t> switched_program_index;
+    u64 target_program_id{};
 
     void SetApplicationInitiatedProgramSwitch(s32 index) {
         launch_type = LaunchType::ApplicationInitiated;

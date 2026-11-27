@@ -53,6 +53,7 @@ struct Patch {
     std::string location;
     u32 numeric_version{0};
     bool edition_update{};
+    bool explicitly_disabled{};
 };
 
 // A centralized class to manage patches to games.

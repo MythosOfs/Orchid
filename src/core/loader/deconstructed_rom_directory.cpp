@@ -331,8 +331,9 @@ bool IsWithinDirectory(FileSys::VirtualDir dir, const FileSys::VirtualDir& paren
 
 }
 
-FileSys::VirtualFile FindLooseProgramMain(const FileSys::VirtualFile& main,
-                                          std::size_t program_index, bool* base_romfs_only) {
+static FileSys::VirtualFile FindLooseProgramByLayout(const FileSys::VirtualFile& main,
+                                                     std::size_t program_index,
+                                                     bool* base_romfs_only) {
     if (base_romfs_only != nullptr) {
         *base_romfs_only = false;
     }
@@ -433,6 +434,28 @@ FileSys::VirtualFile FindLooseProgramMain(const FileSys::VirtualFile& main,
 
     return numbered_program ? ProgramIndexMain(package_parent, std::to_string(program_index))
                             : nullptr;
+}
+
+FileSys::VirtualFile FindLooseProgramMain(const FileSys::VirtualFile& main,
+                                          std::size_t program_index, bool* base_romfs_only) {
+    const auto index_of = [](const FileSys::VirtualFile& file) -> std::optional<u64> {
+        const auto dir = file ? file->GetContainingDirectory() : nullptr;
+        const auto npdm = dir ? dir->GetFile("main.npdm") : nullptr;
+        FileSys::ProgramMetadata metadata;
+        if (!npdm || metadata.Load(npdm) != ResultStatus::Success) {
+            return std::nullopt;
+        }
+        const auto id = metadata.GetTitleID();
+        return id - FileSys::GetBaseTitleID(id);
+    };
+    const auto candidate = FindLooseProgramByLayout(main, program_index, base_romfs_only);
+    if (candidate && index_of(candidate).value_or(program_index) == program_index) {
+        return candidate;
+    }
+    if (base_romfs_only) {
+        *base_romfs_only = false;
+    }
+    return index_of(main) == program_index ? main : nullptr;
 }
 
 namespace {

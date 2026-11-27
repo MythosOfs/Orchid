@@ -122,7 +122,7 @@ public:
      * Instructs the window to re-launch the application using the specified program_index.
      * @param program_index Specifies the index within the application of the program to launch.
      */
-    void ExecuteProgram(std::size_t program_index);
+    void ExecuteProgram(std::size_t program_index, u64 target_program_id);
 
     /// Instructs the window to exit the application.
     void Exit();
@@ -134,7 +134,7 @@ signals:
     /// Emitted when the window is closed
     void Closed();
     void FirstFrameDisplayed();
-    void ExecuteProgramSignal(std::size_t program_index);
+    void ExecuteProgramSignal(std::size_t program_index, u64 target_program_id);
     void ExitSignal();
     void MouseActivity();
     void TasPlaybackStateChanged();

@@ -66,13 +66,7 @@ class AddonViewModel : ViewModel() {
                     NativeLibrary.getPatchesForFile(currentGame.path, currentGame.programId)
                 } ?: return@launch
 
-                val patchList = patches.toMutableList()
-                patchList.sortBy { it.name }
-
-                // Ensure only one update is enabled
-                ensureSingleUpdateEnabled(patchList)
-
-                removeDuplicates(patchList)
+                val patchList = patches.asList().toAddonRows()
                 if (patchList.isEmpty() && !commitEmpty) {
                     return@launch
                 }
@@ -91,30 +85,6 @@ class AddonViewModel : ViewModel() {
         }
     }
 
-    private fun ensureSingleUpdateEnabled(patchList: MutableList<Patch>) {
-        val groups = patchList.filter { PatchType.from(it.type) == PatchType.Update && it.enabled }
-            .groupBy { it.editionUpdate }
-        for (enabled in groups.values) {
-            val keep = enabled.find { it.name.contains("(NAND)") || it.name.contains("(SDMC)") }
-                ?: enabled.first()
-            enabled.forEach { it.enabled = it === keep }
-        }
-    }
-
-    private fun removeDuplicates(patchList: MutableList<Patch>) {
-        val seen = mutableSetOf<String>()
-        val iterator = patchList.iterator()
-        while (iterator.hasNext()) {
-            val patch = iterator.next()
-            val key = "${patch.name}|${patch.version}|${patch.type}"
-            if (seen.contains(key)) {
-                iterator.remove()
-            } else {
-                seen.add(key)
-            }
-        }
-    }
-
     fun setAddonToDelete(patch: Patch?) {
         _addonToDelete.value = patch
     }
@@ -122,7 +92,7 @@ class AddonViewModel : ViewModel() {
     fun enableOnlyThisUpdate(selectedPatch: Patch) {
         val currentList = _patchList.value
         for (patch in currentList) {
-            if (PatchType.from(patch.type) == PatchType.Update && patch.editionUpdate == selectedPatch.editionUpdate) {
+            if (PatchType.from(patch.type) == PatchType.Update && patch.embeddedUpdateKey == null && patch.editionUpdate == selectedPatch.editionUpdate) {
                 patch.enabled = (patch === selectedPatch)
             }
         }
@@ -152,28 +122,9 @@ class AddonViewModel : ViewModel() {
             return
         }
 
-        NativeConfig.setDisabledAddons(
-            currentGame.programId,
-            currentList.mapNotNull {
-                if (it.enabled) {
-                    null
-                } else {
-                    if (PatchType.from(it.type) == PatchType.Update) {
-                        if (it.editionUpdate) {
-                            "Edition@${it.numericVersion}"
-                        } else if (it.name.contains("(NAND)") || it.name.contains("(SDMC)")) {
-                            it.name
-                        } else if (it.numericVersion != 0L) {
-                            "Update@${it.numericVersion}"
-                        } else {
-                            it.name
-                        }
-                    } else {
-                        it.name
-                    }
-                }
-            }.toTypedArray()
-        )
+        val selection = currentList.addonSelection()
+        NativeConfig.setDisabledAddons(currentGame.programId, selection.disabled.toTypedArray(),
+            selection.embeddedUpdates.toTypedArray())
         NativeConfig.saveGlobalConfig()
         _patchList.value = emptyList()
         loadedGameKey = null

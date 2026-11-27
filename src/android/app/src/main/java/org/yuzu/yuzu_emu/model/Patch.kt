@@ -18,7 +18,8 @@ data class Patch(
     val titleId: String,
     val numericVersion: Long = 0,
     val source: Int = 0,
-    val editionUpdate: Boolean = false
+    val editionUpdate: Boolean = false,
+    val explicitlyDisabled: Boolean = false
 ) {
     companion object {
         const val SOURCE_UNKNOWN = 0
@@ -29,6 +30,39 @@ data class Patch(
         const val SOURCE_EMBEDDED = 5
     }
 
+    private val initiallyEnabled = enabled
+
+    val embeddedUpdateKey: String?
+        get() = if (source == SOURCE_EMBEDDED && PatchType.from(type) == PatchType.Update) {
+            "${if (editionUpdate) "Edition" else "Update"}@${numericVersion}"
+        } else null
+
+    fun disabledKey(): String? {
+        if (enabled) return null
+        embeddedUpdateKey?.let { return if (initiallyEnabled || explicitlyDisabled) it else null }
+        if (source == SOURCE_EXTERNAL && PatchType.from(type) == PatchType.Update && numericVersion != 0L) {
+            return "Update@${numericVersion}"
+        }
+        return name
+    }
+
     val isRemovable: Boolean
         get() = source != SOURCE_EXTERNAL && source != SOURCE_PACKED && source != SOURCE_EMBEDDED
 }
+
+fun List<Patch>.toAddonRows(): List<Patch> {
+    val rows = sortedBy { it.name }
+    val groups = rows.filter { PatchType.from(it.type) == PatchType.Update && it.enabled && it.embeddedUpdateKey == null }
+        .groupBy { it.editionUpdate }
+    for (enabled in groups.values) {
+        val keep = enabled.find { it.name.contains("(NAND)") || it.name.contains("(SDMC)") }
+            ?: enabled.first()
+        enabled.forEach { it.enabled = it === keep }
+    }
+    return rows.distinctBy { it.embeddedUpdateKey ?: "${it.name}|${it.version}|${it.type}" }
+}
+
+data class AddonSelection(val disabled: List<String>, val embeddedUpdates: List<String>)
+
+fun List<Patch>.addonSelection() = AddonSelection(mapNotNull { it.disabledKey() },
+    mapNotNull { it.embeddedUpdateKey })

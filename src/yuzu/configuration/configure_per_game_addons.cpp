@@ -30,11 +30,13 @@
 #include "common/settings.h"
 #include "configuration/addon/mod_select_dialog.h"
 #include "core/core.h"
+#include "core/file_sys/nup_container.h"
 #include "core/file_sys/patch_manager.h"
 #include "core/loader/loader.h"
 #include "frontend_common/mod_manager.h"
 #include "qt_common/abstract/frontend.h"
 #include "qt_common/config/uisettings.h"
+#include "qt_common/embedded_addon.h"
 #include "qt_common/util/mod.h"
 #include "ui_configure_per_game_addons.h"
 #include "yuzu/configuration/configure_input.h"
@@ -181,11 +183,13 @@ ConfigurePerGameAddons::ConfigurePerGameAddons(Core::System& system_, QWidget* p
 ConfigurePerGameAddons::~ConfigurePerGameAddons() = default;
 
 void ConfigurePerGameAddons::OnItemChanged(QStandardItem* item) {
-    if (update_items.size() > 1 && item->checkState() == Qt::Checked) {
+    if (!item->data(QtCommon::EmbeddedKey).isValid() && update_items.size() > 1 &&
+        item->checkState() == Qt::Checked) {
         auto it = std::find(update_items.begin(), update_items.end(), item);
         if (it != update_items.end()) {
             for (auto* update_item : update_items) {
-                if (update_item != item && update_item->checkState() == Qt::Checked &&
+                if (update_item != item && !update_item->data(QtCommon::EmbeddedKey).isValid() &&
+                    update_item->checkState() == Qt::Checked &&
                     update_item->data(EDITION_UPDATE).toBool() ==
                         item->data(EDITION_UPDATE).toBool()) {
                     disconnect(item_model, &QStandardItemModel::itemChanged, this,
@@ -201,8 +205,12 @@ void ConfigurePerGameAddons::OnItemChanged(QStandardItem* item) {
 
 void ConfigurePerGameAddons::ApplyConfiguration() {
     std::vector<std::string> disabled_addons;
+    std::vector<std::string> embedded_updates;
 
     for (const auto& item : list_items) {
+        if (QtCommon::ReadEmbeddedUpdate(*item.front(), embedded_updates, disabled_addons)) {
+            continue;
+        }
         const auto disabled = item.front()->checkState() == Qt::Unchecked;
         if (disabled) {
             QVariant userData = item.front()->data(Qt::UserRole);
@@ -220,7 +228,7 @@ void ConfigurePerGameAddons::ApplyConfiguration() {
 
     std::sort(disabled_addons.begin(), disabled_addons.end());
 
-    Settings::values.disabled_addons[title_id] = disabled_addons;
+    FileSys::StoreAddonSelection(title_id, disabled_addons, embedded_updates);
 
     for (const auto& [item, patch] : builtin_items) {
         patch->enabled->SetGlobal(false);
@@ -446,7 +454,6 @@ void ConfigurePerGameAddons::LoadConfiguration() {
     std::vector<FileSys::Patch> patches = pm.GetPatches(update_raw, loader->ReadEmbeddedPatches());
 
     bool has_enabled_update = false;
-    bool has_enabled_edition = false;
 
     for (const auto& patch : patches) {
         const auto name = QString::fromStdString(patch.name);
@@ -464,22 +471,16 @@ void ConfigurePerGameAddons::LoadConfiguration() {
             }
             // Content inside a NUP: the loader decides what it boots, so its state is the truth.
             first_item->setCheckable(true);
-            first_item->setData(
-                QString::fromStdString(
-                    patch.type == FileSys::PatchType::Update
-                        ? fmt::format("{}@{}", patch.edition_update ? "Edition" : "Update",
-                                      patch.numeric_version)
-                        : patch.name),
-                ADDON_KEY);
-            bool should_enable = patch.enabled;
             if (patch.type == FileSys::PatchType::Update) {
-                auto& enabled = patch.edition_update ? has_enabled_edition : has_enabled_update;
+                QtCommon::SetEmbeddedUpdate(*first_item, patch);
                 first_item->setData(patch.edition_update, EDITION_UPDATE);
-                should_enable = should_enable && !enabled;
-                enabled = enabled || should_enable;
-                update_items.push_back(first_item);
+                if (!patch.edition_update && patch.enabled) {
+                    has_enabled_update = true;
+                }
+            } else {
+                first_item->setData(QString::fromStdString(patch.name), ADDON_KEY);
+                first_item->setCheckState(patch.enabled ? Qt::Checked : Qt::Unchecked);
             }
-            first_item->setCheckState(should_enable ? Qt::Checked : Qt::Unchecked);
             list_items.push_back(QList<QStandardItem*>{
                 first_item, new QStandardItem{QString::fromStdString(patch.version)}});
             item_model->appendRow(list_items.back());

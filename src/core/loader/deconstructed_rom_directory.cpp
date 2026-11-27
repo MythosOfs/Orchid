@@ -437,25 +437,46 @@ static FileSys::VirtualFile FindLooseProgramByLayout(const FileSys::VirtualFile&
 }
 
 FileSys::VirtualFile FindLooseProgramMain(const FileSys::VirtualFile& main,
-                                          std::size_t program_index, bool* base_romfs_only) {
-    const auto index_of = [](const FileSys::VirtualFile& file) -> std::optional<u64> {
-        const auto dir = file ? file->GetContainingDirectory() : nullptr;
+                                          std::size_t program_index, bool* base_romfs_only,
+                                          u64 target_id) {
+    const auto matches = [&](const FileSys::VirtualFile& file, bool layout_match = false) {
+        if (!file)
+            return false;
+        const auto dir = file->GetContainingDirectory();
         const auto npdm = dir ? dir->GetFile("main.npdm") : nullptr;
         FileSys::ProgramMetadata metadata;
         if (!npdm || metadata.Load(npdm) != ResultStatus::Success) {
-            return std::nullopt;
+            return layout_match && !target_id;
         }
         const auto id = metadata.GetTitleID();
-        return id - FileSys::GetBaseTitleID(id);
+        return target_id ? id == target_id : id - FileSys::GetBaseTitleID(id) == program_index;
     };
     const auto candidate = FindLooseProgramByLayout(main, program_index, base_romfs_only);
-    if (candidate && index_of(candidate).value_or(program_index) == program_index) {
+    if (matches(candidate, true))
         return candidate;
-    }
-    if (base_romfs_only) {
+    if (base_romfs_only)
         *base_romfs_only = false;
+    if (!target_id || !main)
+        return matches(main) ? main : nullptr;
+    const auto exefs = main->GetContainingDirectory();
+    if (!exefs)
+        return nullptr;
+    const auto root = FindSidecarDirs(exefs).back();
+    for (const auto name : {"upgrade", "updates"}) {
+        for (const auto& [version, package] :
+             OrderedUpdateVersionDirs(FindSubdirectory(root, name))) {
+            for (const auto& alternative : {EditionMainInPackage(package), PackageMainFile(package),
+                                            ProgramIndexMain(FindSubdirectory(package, "program"),
+                                                             std::to_string(program_index))}) {
+                if (matches(alternative))
+                    return alternative;
+            }
+        }
     }
-    return index_of(main) == program_index ? main : nullptr;
+    if (matches(main))
+        return main;
+    const auto base = PackageMainFile(FindSubdirectory(root, "base"));
+    return matches(base) ? base : nullptr;
 }
 
 namespace {

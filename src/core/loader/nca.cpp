@@ -71,21 +71,9 @@ AppLoader_NCA::LoadResult AppLoader_NCA::Load(Kernel::KProcess& process, Core::S
         return {ResultStatus::ErrorNCANotProgram, {}};
     }
 
-    auto exefs = nca->GetExeFS();
-    if (exefs == nullptr) {
-        LOG_INFO(Loader, "No ExeFS found in NCA, looking for ExeFS from update");
-
-        const auto& installed = system.GetContentProvider();
-        const auto update_nca = installed.GetEntry(FileSys::GetUpdateTitleID(nca->GetTitleId()),
-                                                   FileSys::ContentRecordType::Program);
-
-        if (update_nca) {
-            exefs = update_nca->GetExeFS();
-        }
-
-        if (exefs == nullptr) {
-            return {ResultStatus::ErrorNoExeFS, {}};
-        }
+    auto exefs = ResolveProgramExeFS(system.GetContentProvider());
+    if (!exefs) {
+        return {ResultStatus::ErrorNoExeFS, {}};
     }
 
     directory_loader = std::make_unique<AppLoader_DeconstructedRomDirectory>(exefs, true);
@@ -237,8 +225,21 @@ ResultStatus AppLoader_NCA::ReadRomFS(FileSys::VirtualFile& dir) {
     return ResultStatus::Success;
 }
 
+FileSys::VirtualDir AppLoader_NCA::ResolveProgramExeFS(const FileSys::ContentProvider& installed) {
+    if (!program_exefs && nca->GetStatus() == ResultStatus::Success) {
+        program_exefs = nca->GetExeFS();
+        if (!program_exefs) {
+            const auto patch = installed.GetEntry(FileSys::GetUpdateTitleID(GetProgramId()),
+                                                  FileSys::ContentRecordType::Program);
+            if (patch)
+                program_exefs = patch->GetExeFS();
+        }
+    }
+    return program_exefs;
+}
+
 ResultStatus AppLoader_NCA::ReadProgramMetadata(FileSys::ProgramMetadata& out) {
-    const auto exefs = nca->GetExeFS();
+    const auto exefs = program_exefs ? program_exefs : nca->GetExeFS();
     const auto npdm = exefs != nullptr ? exefs->GetFile("main.npdm") : nullptr;
     if (npdm == nullptr) {
         return ResultStatus::ErrorMissingNPDM;

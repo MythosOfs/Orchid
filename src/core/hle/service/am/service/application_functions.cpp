@@ -487,6 +487,17 @@ Result IApplicationFunctions::QueryApplicationPlayStatisticsByUid(
     R_SUCCEED();
 }
 
+Result IApplicationFunctions::RequestProgramSwitch(std::size_t index, u64 target_id) {
+    const auto loader = Loader::ResolveProgramTarget(system, m_applet->launch_file,
+                                                     m_applet->program_id, index, target_id);
+    u64 resolved_id{};
+    R_UNLESS(loader && loader->ReadProgramId(resolved_id) == Loader::ResultStatus::Success,
+             ResultApplicationRecordNotFound);
+    system.GetUserChannel() = m_applet->user_channel_launch_parameter;
+    system.ExecuteProgram(index, resolved_id);
+    R_SUCCEED();
+}
+
 Result IApplicationFunctions::ExecuteProgram(ProgramSpecifyKind kind, u64 value) {
     LOG_WARNING(Service_AM, "(STUBBED) called, kind={}, value={}", kind, value);
     ASSERT(kind == ProgramSpecifyKind::ExecuteProgram ||
@@ -494,11 +505,9 @@ Result IApplicationFunctions::ExecuteProgram(ProgramSpecifyKind kind, u64 value)
 
     R_UNLESS(!m_applet->launched_from_native_home_menu, ResultUnknown);
 
-    // Copy user channel ownership into the system so that it will be preserved
-    system.GetUserChannel() = m_applet->user_channel_launch_parameter;
-    system.ExecuteProgram(ExecuteProgramIndex(kind, value, m_applet->program_id),
-                          kind == ProgramSpecifyKind::RestartProgram ? m_applet->program_id : 0);
-    R_SUCCEED();
+    R_RETURN(RequestProgramSwitch(ExecuteProgramIndex(kind, value, m_applet->program_id),
+                                  kind == ProgramSpecifyKind::RestartProgram ? m_applet->program_id
+                                                                             : 0));
 }
 
 // https://switchbrew.org/wiki/Applet_Manager_services#CreateApplicationAndRequestToStart
@@ -511,9 +520,7 @@ Result IApplicationFunctions::CreateApplicationAndRequestToStart(u64 application
         return FileSys::GetBaseTitleID(FileSys::GetSwitch1ApplicationID(id));
     };
     if (family(target) == family(m_applet->program_id)) {
-        system.GetUserChannel() = m_applet->user_channel_launch_parameter;
-        system.ExecuteProgram(ProgramIndexOf(target), target);
-        R_SUCCEED();
+        R_RETURN(RequestProgramSwitch(ProgramIndexOf(target), target));
     }
 
     LOG_ERROR(Service_AM, "Launching a different application ({:016X}) is not implemented!", application_id);

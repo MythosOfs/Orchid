@@ -41,6 +41,12 @@ std::unique_ptr<Process> CreateApplicationProcess(
     bool use_discovered_content = false, std::optional<std::size_t> switched_index = std::nullopt,
     u64 target_program_id = 0);
 
+std::unique_ptr<Process> CreateResolvedApplicationProcess(
+    std::vector<u8>& out_control, std::unique_ptr<Loader::AppLoader>& out_loader,
+    Loader::ResultStatus& out_load_result, Core::System& system,
+    std::optional<FileSys::ContentProviderUnionSlot> base_slot = std::nullopt,
+    bool use_discovered_content = false);
+
 bool ReinitializeProcess(Core::System& system, Process& process, u64 program_id);
 
 } // namespace Service::AM

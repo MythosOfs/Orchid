@@ -41,14 +41,9 @@ namespace {
     }
 }
 
-[[nodiscard]] inline std::unique_ptr<Process> CreateProcessImpl(
+[[nodiscard]] std::unique_ptr<Process> InitializeWithLoader(
     std::unique_ptr<Loader::AppLoader>& out_loader, Loader::ResultStatus& out_load_result,
-    Core::System& system, FileSys::VirtualFile file, u64 program_id, u64 program_index,
-    std::optional<std::size_t> switched_index, bool use_discovered_content = false,
-    u64 target_program_id = 0) {
-    // Get the appropriate loader to parse this NCA.
-    out_loader = Loader::GetLoader(system, file, program_id, program_index, switched_index,
-                                   target_program_id);
+    Core::System& system, bool use_discovered_content = false) {
     // Ensure we have a loader which can parse the NCA.
     out_load_result = Loader::ResultStatus::ErrorNotInitialized;
     if (out_loader) {
@@ -90,9 +85,9 @@ std::unique_ptr<Process> CreateProcess(Core::System& system, u64 program_id, u8 
         }
     }
 
-    std::unique_ptr<Loader::AppLoader> loader;
+    auto loader = Loader::GetLoader(system, nca_raw, program_id);
     Loader::ResultStatus status;
-    return CreateProcessImpl(loader, status, system, nca_raw, program_id, 0, std::nullopt);
+    return InitializeWithLoader(loader, status, system);
 }
 
 std::unique_ptr<Process> CreateApplicationProcess(
@@ -100,10 +95,18 @@ std::unique_ptr<Process> CreateApplicationProcess(
     Loader::ResultStatus& out_load_result, Core::System& system, FileSys::VirtualFile file,
     u64 program_id, u64 program_index, std::optional<FileSys::ContentProviderUnionSlot> base_slot,
     bool use_discovered_content, std::optional<std::size_t> switched_index, u64 target_program_id) {
+    out_loader = Loader::GetLoader(system, file, program_id, program_index, switched_index,
+                                   target_program_id);
+    return CreateResolvedApplicationProcess(out_control, out_loader, out_load_result, system,
+                                            base_slot, use_discovered_content);
+}
+
+std::unique_ptr<Process> CreateResolvedApplicationProcess(
+    std::vector<u8>& out_control, std::unique_ptr<Loader::AppLoader>& out_loader,
+    Loader::ResultStatus& out_load_result, Core::System& system,
+    std::optional<FileSys::ContentProviderUnionSlot> base_slot, bool use_discovered_content) {
     if (auto process =
-            CreateProcessImpl(out_loader, out_load_result, system, file, program_id, program_index,
-                              switched_index, use_discovered_content, target_program_id);
-        process) {
+            InitializeWithLoader(out_loader, out_load_result, system, use_discovered_content)) {
         FileSys::NACP nacp;
         const bool has_control = out_loader->ReadControlData(nacp) == Loader::ResultStatus::Success;
         if (has_control) {

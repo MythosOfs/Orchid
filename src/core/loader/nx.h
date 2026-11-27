@@ -24,6 +24,7 @@ public:
     AppLoader_NX(Core::System& system, FileSys::VirtualFile file_, u64 program_id = 0,
                  std::size_t program_index = 0);
     ~AppLoader_NX() override;
+    bool IsSwitch2Program() override;
 
     /// FileType::NX for an archive that starts with the NX magic, FileType::Error otherwise.
     static FileType IdentifyType(const FileSys::VirtualFile& nx_file);

@@ -291,6 +291,7 @@ void AppletManager::SetWindowSystem(WindowSystem* window_system) {
     auto applet = std::make_shared<Applet>(m_system, std::move(m_pending_process),
                                            params.applet_id == AppletId::Application);
 
+    applet->launch_file = params.launch_file;
     applet->program_id = params.program_id;
     applet->applet_id = params.applet_id;
     applet->type = params.applet_type;

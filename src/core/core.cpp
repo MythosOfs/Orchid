@@ -31,7 +31,6 @@
 #include "core/loader/loose_directory.h"
 #include "core/file_sys/patch_manager.h"
 #include "core/file_sys/control_metadata.h"
-#include "core/file_sys/program_metadata.h"
 #include "core/file_sys/vfs/vfs_vector.h"
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/romfs_factory.h"
@@ -65,8 +64,6 @@
 #include "core/internal_network/network.h"
 #include "core/loader/deconstructed_rom_directory.h"
 #include "core/loader/loader.h"
-#include "core/loader/nup.h"
-#include "core/loader/nx.h"
 #include "core/memory.h"
 #include "core/memory/cheat_engine.h"
 #include "core/perf_stats.h"
@@ -125,51 +122,6 @@ FileSys::VirtualFile GetGameFileFromPath(const FileSys::VirtualFilesystem& vfs,
     return vfs->OpenFile(path, FileSys::OpenMode::Read);
 }
 
-namespace {
-
-// The memory layout is picked from the NPDM, before the kernel exists.
-bool IsSwitch2Program(Core::System& system, const FileSys::VirtualFilesystem& vfs,
-                      const std::string& filepath, u64 program_id, std::size_t program_index,
-                      std::optional<std::size_t> switched, u64 target_program_id) {
-    const auto file = GetGameFileFromPath(vfs, filepath);
-    if (file == nullptr) {
-        return false;
-    }
-
-    if (Loader::AppLoader_NX::IdentifyType(file) == Loader::FileType::NX) {
-        return Loader::AppLoader_NX::ReadPlatform(file, program_id) == 2;
-    }
-
-    FileSys::ProgramMetadata metadata;
-    if (Loader::AppLoader_NUP::IdentifyType(file) == Loader::FileType::NUP) {
-        Loader::AppLoader_NUP loader{file, switched, target_program_id};
-        return loader.ReadProgramMetadata(metadata) == Loader::ResultStatus::Success &&
-               metadata.IsSwitch2();
-    }
-
-    auto main = file;
-    if (switched) {
-        if (auto other = Loader::FindLooseProgramMain(file, *switched)) {
-            main = std::move(other);
-        }
-    }
-    const auto dir = main->GetContainingDirectory();
-    const auto npdm = dir != nullptr ? dir->GetFile("main.npdm") : nullptr;
-    if (npdm != nullptr && metadata.Load(npdm) == Loader::ResultStatus::Success) {
-        return metadata.IsSwitch2();
-    }
-
-    // NSP/XCI and installed NCAs keep the NPDM in the program NCA's ExeFS.
-    const auto loader = Loader::GetLoader(system, file, program_id, program_index, switched);
-    if (loader == nullptr ||
-        loader->ReadProgramMetadata(metadata) != Loader::ResultStatus::Success) {
-        return false;
-    }
-
-    return metadata.IsSwitch2();
-}
-
-} // namespace
 
 struct System::Impl {
     explicit Impl(System& system)
@@ -374,10 +326,10 @@ struct System::Impl {
         }
 
         const auto switched_index = params.switched_program_index;
-        const bool switch2_program =
-            virtual_filesystem != nullptr &&
-            IsSwitch2Program(system, virtual_filesystem, filepath, params.program_id,
-                             params.program_index, switched_index, params.target_program_id);
+        const auto file = GetGameFileFromPath(virtual_filesystem, filepath);
+        app_loader = Loader::GetLoader(system, file, params.program_id, params.program_index,
+                                       switched_index, params.target_program_id);
+        const bool switch2_program = app_loader && app_loader->IsSwitch2Program();
         Settings::SetCurrentProgramIsSwitch2(switch2_program);
         Settings::SetAstcRecompressionOverride(std::nullopt);
 
@@ -410,14 +362,13 @@ struct System::Impl {
             current_application_filepath = filepath;
         }
 
-        const auto file = GetGameFileFromPath(virtual_filesystem, filepath);
+        params.launch_file = file;
 
         // Create the application process
         Loader::ResultStatus load_result{};
         std::vector<u8> control;
-        auto process = Service::AM::CreateApplicationProcess(
-            control, app_loader, load_result, system, file, params.program_id, params.program_index,
-            std::nullopt, false, switched_index, params.target_program_id);
+        auto process =
+            Service::AM::CreateResolvedApplicationProcess(control, app_loader, load_result, system);
         if (load_result != Loader::ResultStatus::Success) {
             LOG_CRITICAL(Core, "Failed to load ROM (Error {})!", load_result);
             process.reset();
@@ -597,7 +548,7 @@ struct System::Impl {
     Timing::CoreTiming core_timing;
     Kernel::KernelCore kernel;
     /// RealVfsFilesystem instance
-    FileSys::VirtualFilesystem virtual_filesystem;
+    FileSys::VirtualFilesystem virtual_filesystem = std::make_shared<FileSys::RealVfsFilesystem>();
     Service::FileSystem::FileSystemController fs_controller;
     Core::HID::HIDCore hid_core;
     CpuManager cpu_manager;

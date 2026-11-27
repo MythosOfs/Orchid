@@ -19,6 +19,7 @@
 #include "core/hle/service/os/process.h"
 #include "core/hle/service/service.h"
 
+#include "core/file_sys/vfs/vfs_types.h"
 #include "core/hle/service/am/am_types.h"
 #include "core/hle/service/am/display_layer_manager.h"
 #include "core/hle/service/am/hid_registration.h"
@@ -52,6 +53,7 @@ struct Applet {
     AppletProcessLaunchReason launch_reason{};
     AppletType type{};
     ProgramId program_id{};
+    FileSys::VirtualFile launch_file;
     bool launched_from_native_home_menu{};
     bool owned_by_application_creator{};
     bool has_process_observer{};

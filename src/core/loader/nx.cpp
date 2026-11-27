@@ -792,6 +792,10 @@ u8 AppLoader_NX::ReadPlatform(const FileSys::VirtualFile& nx_file, u64 program_i
     return 0;
 }
 
+bool AppLoader_NX::IsSwitch2Program() {
+    return impl->app != Absent && impl->Archive().applications()[impl->app].platform == 2;
+}
+
 void AppLoader_NX::RegisterContent(FileSys::ManualContentProvider& provider) const {
     if (impl->status != ResultStatus::Success) {
         return;

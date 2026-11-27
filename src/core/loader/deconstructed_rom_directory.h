@@ -30,7 +30,7 @@ std::vector<std::pair<u64, FileSys::VirtualDir>> FindLooseSiblingPrograms(
 
 FileSys::VirtualFile FindLooseProgramMain(const FileSys::VirtualFile& main,
                                           std::size_t program_index,
-                                          bool* base_romfs_only = nullptr);
+                                          bool* base_romfs_only = nullptr, u64 target_id = 0);
 
 /**
  * This class loads a "deconstructed ROM directory", which are the typical format we see for Switch

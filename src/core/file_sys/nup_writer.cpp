@@ -627,14 +627,27 @@ public:
         const auto version_dir = programs.parent_path();
         const auto storage_name = Lower(ToUtf8(version_dir.parent_path().filename()));
         const bool in_version = storage_name == "updates" || storage_name == "upgrade";
-        const bool program_variant =
-            selected && IsProgramVariant(*selected) &&
-            (!in_version ||
-             (!FindDirectory(programs / "0", "romfs").empty() && !HasCompleteExeFS(version_dir))) &&
-            (base.empty() || HasCompleteExeFS(programs / "0"));
+        std::error_code ec;
+        const bool program_variant = [&] {
+            if (!selected || !IsProgramVariant(*selected))
+                return false;
+            if (!base.empty() && !HasCompleteExeFS(programs / "0"))
+                return false;
+            if (!in_version)
+                return true;
+            if (HasCompleteExeFS(version_dir))
+                return false;
+            if (!FindDirectory(programs / "0", "romfs").empty())
+                return true;
+            for (const auto& entry : fs::directory_iterator(programs, ec)) {
+                const auto index = ParseDecimal(ToUtf8(entry.path().filename()));
+                if (index && *index > 1 && *index <= 0xff && HasCompleteExeFS(entry.path()))
+                    return true;
+            }
+            return false;
+        }();
 
         std::optional<u64> base_title_id;
-        std::error_code ec;
         if (program_variant) {
             // A legacy base/update must not shadow the native edition's selected executable.
             const auto program = selected->parent_path().parent_path();

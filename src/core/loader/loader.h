@@ -188,6 +188,7 @@ public:
 
     explicit AppLoader(FileSys::VirtualFile file_);
     virtual ~AppLoader();
+    virtual bool IsSwitch2Program();
 
     /**
      * Returns the type of this file
@@ -403,6 +404,10 @@ std::unique_ptr<AppLoader> GetLoader(Core::System& system, FileSys::VirtualFile 
                                      u64 program_id = 0, std::size_t program_index = 0,
                                      std::optional<std::size_t> switched_index = std::nullopt,
                                      u64 target_program_id = 0);
+
+std::unique_ptr<AppLoader> ResolveProgramTarget(Core::System& system, FileSys::VirtualFile file,
+                                                u64 running_id, std::size_t index,
+                                                std::optional<u64> requested_id);
 
 /**
  * The RomFS to dump for a file that is never installed. A NUP has no installed NCA to patch; its

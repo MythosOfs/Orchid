@@ -14,6 +14,7 @@ class System;
 }
 
 namespace FileSys {
+class ContentProvider;
 class NACP;
 class NCA;
 class ProgramMetadata;
@@ -58,10 +59,12 @@ public:
     ResultStatus ReadNSOModules(Modules& modules) override;
 
     u64 GetProgramId() const;
+    FileSys::VirtualDir ResolveProgramExeFS(const FileSys::ContentProvider& installed);
 
 private:
     std::unique_ptr<FileSys::NCA> nca;
     u64 update_only_program_id{};
+    FileSys::VirtualDir program_exefs;
     std::unique_ptr<FileSys::NACP> nacp;
     std::unique_ptr<AppLoader_DeconstructedRomDirectory> directory_loader;
 };

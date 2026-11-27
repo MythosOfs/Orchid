@@ -1,5 +1,6 @@
 #include <chrono>
 #include <future>
+#include <limits>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -142,6 +143,32 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
         CHECK(params.offset == 0x100000);
         CHECK(memory->GpuToCpuAddress(params.offset) == handle->d_address);
     }
+    SECTION("negative buffer offsets are invalid even when the VA space is full") {
+        params.buffer_offset = -0x1000;
+        CHECK(map(params) == NvResult::BadValue);
+        CHECK(handle->pins == 1);
+
+        params.buffer_offset = 0;
+        params.mapping_size = 0x4000;
+        REQUIRE(map(params) == NvResult::Success);
+        params.mapping_size = 0x1000;
+        CHECK(map(params) == NvResult::InsufficientMemory);
+        params.buffer_offset = -0x40000;
+        CHECK(map(params) == NvResult::BadValue);
+        CHECK(handle->pins == 2);
+    }
+    SECTION("a dynamic mapping size must fit the allocator's page count") {
+        params.mapping_size = sizeof(u32) + 1;
+        REQUIRE(map(params) == NvResult::Success);
+        CHECK(memory->GpuToCpuAddress(params.offset + 0xfff) == handle->d_address + 0xfff);
+        CHECK_FALSE(memory->GpuToCpuAddress(params.offset + 0x1000));
+        constexpr u64 largest_size = u64{std::numeric_limits<u32>::max()} << 12;
+        params.mapping_size = largest_size;
+        CHECK(map(params) == NvResult::InsufficientMemory);
+        params.mapping_size = largest_size + 1;
+        CHECK(map(params) == NvResult::BadValue);
+        CHECK(handle->pins == 2);
+    }
     SECTION("a rejected range crossing a fixed reservation preserves the earlier free page") {
         Access::AllocSpace fixed{};
         fixed.pages = 1;
@@ -182,6 +209,39 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
         CHECK(memory->GpuToCpuAddress(address) == device_limit - 0x1000);
         CHECK_FALSE(memory->GpuToCpuAddress(address + 0x1000));
         CHECK(handle->pins == 2);
+    }
+    SECTION("a remap starting on the final page must fit in the remaining mapping") {
+        constexpr GPUVAddr address = 0x600000;
+        Access::Reserve(*device, address, 0x4000);
+        params.flags = Devices::MappingFlags::Fixed;
+        params.offset = address;
+        params.buffer_offset = 0x1000;
+        params.mapping_size = 0x3000;
+        REQUIRE(map(params) == NvResult::Success);
+        CHECK(memory->GpuToCpuAddress(address) == handle->d_address + 0x1000);
+        params.flags = Devices::MappingFlags::Remap;
+        params.buffer_offset = 0x2000;
+        params.mapping_size = 0x1000;
+        REQUIRE(map(params) == NvResult::Success);
+        CHECK(memory->GpuToCpuAddress(address + 0x2000) == handle->d_address + 0x3000);
+        params.mapping_size = 0x2000;
+        CHECK(map(params) == NvResult::BadValue);
+        CHECK_FALSE(memory->GpuToCpuAddress(address + 0x3000));
+        CHECK(handle->pins == 2);
+    }
+    SECTION("a fixed map can use exactly the remainder of its reservation") {
+        constexpr GPUVAddr address = 0x600000;
+        Access::Reserve(*device, address, 0x3000);
+        params.flags = Devices::MappingFlags::Fixed;
+        params.offset = address + 0x2000;
+        params.mapping_size = 0x2000;
+        CHECK(map(params) == NvResult::BadValue);
+        CHECK_FALSE(memory->GpuToCpuAddress(params.offset));
+        CHECK(handle->pins == 1);
+        params.mapping_size = 0x1000;
+        REQUIRE(map(params) == NvResult::Success);
+        CHECK(memory->GpuToCpuAddress(params.offset) == handle->d_address);
+        CHECK_FALSE(memory->GpuToCpuAddress(params.offset + 0x1000));
     }
     SECTION("remapping a valid subrange checks the whole published big page") {
         constexpr u64 page = 0x20000;

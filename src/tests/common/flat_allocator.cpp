@@ -62,4 +62,17 @@ TEST_CASE("FlatAllocator reports a full address space", "[common][flat_allocator
     REQUIRE(allocator.Allocate(0x30) == 0x10);
     CHECK(allocator.Allocate(0x10) == 0);
 }
+
+TEST_CASE("FlatAllocator reuses a cancelled reservation between two live allocations",
+          "[common][flat_allocator]") {
+    Allocator allocator{0x10, 0x50};
+    REQUIRE(allocator.Allocate(0x10) == 0x10);
+    const auto pending = allocator.Reserve(0x10);
+    REQUIRE(pending.address == 0x20);
+    REQUIRE(allocator.Allocate(0x10) == 0x30);
+    allocator.CancelAllocation(pending);
+    REQUIRE(allocator.Allocate(0x10) == 0x40);
+    CHECK(allocator.Allocate(0x10) == 0x20);
+    CHECK(allocator.Allocate(0x10) == 0);
+}
 } // namespace

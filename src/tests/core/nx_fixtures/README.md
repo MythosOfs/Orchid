@@ -90,6 +90,21 @@ and a native NPDM, the update under `exefs/`. Written by
 `python3 native_updates_nx.py two_programs_sole_update.nx two-programs`; `nxconvert verify` from
 nxformat `V1.0.4` accepts it.
 
+## Program switch fixtures
+
+Written by `native_updates_nx.py` (`python3 native_updates_nx.py <file> <shape> [mixed]`); none was
+checked with `nxconvert verify`. Each program holds an NSO loop and a native NPDM. "Native" snapshots
+contain plaintext program and application metadata NCAs, so the loader opens them as an NSP.
+
+| File | Shape | SHA-256 | Contents |
+|---|---|---|---|
+| `mixed_prefix_programs.nx` | `mixed-tree` | `f6ba6d401e786ce2975b00150cca29dc74d5075e7df617e5cba31d67d7eb1580` | `two_programs_sole_update.nx` with program 0 `0100ABCD000A0000` and program 1 `0400ABCD000A0001` |
+| `native_programs.nx` | `native-programs` | `90f1b9256ce2e5f992afb152f5da788b5c14a248ea6c46c6763cb8d71f76a243` | programs `0400ABCD000B0000`/`…0001`, each with its own native base snapshot |
+| `native_programs_mixed.nx` | `native-programs mixed` | `9dc18618e6ba5405a8a114a79e44dcb7feb6b270ef6cc79cf9b56576c678852f` | the same with `0100ABCD000C0000` and `0400ABCD000C0001` |
+| `single_native_programs.nx` | `single-native` | `cea73789feca4893680d17f892f7528122d19fcb904436515f6c86e581f4abee` | one catalog program `0400ABCD000D0000` whose only native snapshot also embeds `0400ABCD000D0001` |
+| `single_native_programs_mixed.nx` | `single-native mixed` | `f8ea301193056cbdd0716c2cbc758449663e72e8ee60f29bcc29aede03dc724a` | the same with `0100ABCD000E0000` embedding `0400ABCD000E0001` |
+| `two_platform_applications.nx` | `two-platforms` | `4cd052d6f049719b6148c96877a017f93a8fa0b14301ae61efc5028d215f1101` | an NX application `0100ABCD00100000` and a Switch 2 application `0400ABCD00100000` with a second program `0400ABCD00100001` (standalone tree) |
+
 ## Upstream conformance fixtures
 
 Copied unchanged from nxformat `V1.0.0` `tests/fixtures/` (MIT, fab918); each file matches the

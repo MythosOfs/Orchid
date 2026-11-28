@@ -68,6 +68,10 @@ constexpr u64 BASE_TITLE_ID_MASK = 0xFFFFFFFFFFFFE000;
     return (title_id & 0x00FFFFFFFFFFFFFFULL) | (program_id & 0xFF00000000000000ULL);
 }
 
+[[nodiscard]] constexpr bool SameTitleOnAnyPlatform(u64 lhs, u64 rhs) {
+    return ((lhs ^ rhs) & 0x00FFFFFFFFFFFFFFULL) == 0;
+}
+
 [[nodiscard]] constexpr u64 GetSwitch1ApplicationID(u64 title_id) {
     constexpr u64 platform_mask = 0xFF00000000000000ULL;
     constexpr u64 switch2_platform = 0x0400000000000000ULL;

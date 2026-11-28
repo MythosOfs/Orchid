@@ -53,34 +53,92 @@ snapshots = [
     (0, 1, 65536, [(b'main', bytes(nso)), (b'main.npdm', npdm(0x5000)), (b'update.cnmt.nca', meta(65536))]),
     (0, 1, 131072, [(b'main', bytes(nso)), (b'main.npdm', npdm(0x6000)), (b'update.cnmt.nca', meta(131072))]),
 ]
-if sys.argv[2:] == ['two-programs']:
-    programs = [title, title + 1]
+def nca(program, content_type, entries):
+    names = b''.join(name + b'\0' for name, _ in entries)
+    pfs = pack('4sIII', b'PFS0', len(entries), len(names), 0)
+    offset = 0
+    for name, data in entries:
+        pfs += pack('QQII', offset, len(data), names.index(name + b'\0'), 0)
+        offset += len(data)
+    pfs += names + b''.join(data for _, data in entries)
+    m = bytearray(0x1c00) + pfs
+    m.extend(bytes(-len(m) % 0x200))
+    put(m, 0x200, '4sBB', b'DNCA', 0, content_type)
+    put(m, 0x210, 'QII', program, 0, 0x000c0000)
+    put(m, 0x240, 'II', 6, len(m) // 0x200)
+    put(m, 0x400, 'HBBB', 2, 1, 2, 1)
+    put(m, 0x428, 'IIQQQQ', 0x1000, 2, 0, 0x20, 0x1000, len(pfs))
+    return bytes(m)
+
+def native(program, n, stack):
+    content = bytes([0x31 + n]) * 16
+    cnmt = bytearray(0x68)
+    put(cnmt, 0, 'QIBBHH', program, 0, 0x80, 0, 0x10, 1)
+    cnmt[0x50:0x60] = content
+    put(cnmt, 0x66, 'B', 1)
+    code = nca(program, 0, [(b'main', bytes(nso)), (b'main.npdm', npdm(stack, program))])
+    return [(content.hex().encode() + b'.nca', code),
+            (b'meta%d.cnmt.nca' % n, nca(program, 1, [(b'Application.cnmt', bytes(cnmt))]))]
+
+shape = ' '.join(sys.argv[2:])
+title, second = {
+    'two-programs': (title, title + 1),
+    'mixed-tree': (0x0100abcd000a0000, 0x0400abcd000a0001),
+    'native-programs': (0x0400abcd000b0000, 0x0400abcd000b0001),
+    'native-programs mixed': (0x0100abcd000c0000, 0x0400abcd000c0001),
+    'single-native': (0x0400abcd000d0000, 0x0400abcd000d0001),
+    'single-native mixed': (0x0100abcd000e0000, 0x0400abcd000e0001),
+}.get(shape, (title, title + 1))
+shape = shape.removesuffix(' mixed')
+if shape in ('two-programs', 'mixed-tree'):
+    programs = [title, second]
     snapshots = [
-        (0, 0, 0, [(b'main', bytes(nso)), (b'main.npdm', npdm(0x5000))]),
-        (1, 3, 65536, [(b'exefs/main', bytes(nso)), (b'exefs/main.npdm', npdm(0x6000, title + 1))]),
+        (0, 0, 0, [(b'main', bytes(nso)), (b'main.npdm', npdm(0x5000, title))]),
+        (1, 3, 65536, [(b'exefs/main', bytes(nso)), (b'exefs/main.npdm', npdm(0x6000, second))]),
     ]
+elif shape == 'native-programs':
+    programs = [title, second]
+    snapshots = [(0, 0, 0, native(title, 0, 0x5000)), (1, 0, 0, native(second, 1, 0x6000))]
+elif shape == 'single-native':
+    programs = [title]
+    snapshots = [(0, 0, 0, native(title, 0, 0x5000) + native(second, 1, 0x6000))]
+apps = [(title, 2, len(programs))]
+if shape == 'two-platforms':
+    programs = [0x0100abcd00100000, 0x0400abcd00100000, 0x0400abcd00100001]
+    apps = [(programs[0], 1, 1), (programs[1], 2, 2)]
+    snapshots = [
+        (0, 0, 0, [(b'main', bytes(nso)), (b'main.npdm', npdm(0x5000, programs[0]))]),
+        (1, 0, 0, [(b'main', bytes(nso)), (b'main.npdm', npdm(0x6000, programs[1]))]),
+        (2, 3, 65536, [(b'exefs/main', bytes(nso)), (b'exefs/main.npdm', npdm(0x7000, programs[2]))]),
+    ]
+owner_of = [a for a, (_, _, count) in enumerate(apps) for _ in range(count)]
 D = len(snapshots)
 files = [f for _, _, _, fs in snapshots for f in fs]
 F = len(files)
 
 updates = [i for i, (_, kind, _, _) in enumerate(snapshots) if kind == 1]
 P = len(programs)
-snapshot_offset = 208 + 64 * P
+program_offset = 128 + 80 * len(apps)
+snapshot_offset = program_offset + 64 * P
 deps_offset = snapshot_offset + D * 120
 catalog = bytearray(deps_offset + 56 * len(updates))
-put(catalog, 0, '4sHHQ7I', b'NXCT', 1, 128, len(catalog), 0, 1, P, D, 0, len(updates), 0)
-put(catalog, 48, '3Q', 128, 208, snapshot_offset)
+put(catalog, 0, '4sHHQ7I', b'NXCT', 1, 128, len(catalog), 0, len(apps), P, D, 0, len(updates), 0)
+put(catalog, 48, '3Q', 128, program_offset, snapshot_offset)
 put(catalog, 80, 'Q', deps_offset if updates else 0)
 put(catalog, 96, 'Q', len(catalog))
-put(catalog, 128, 'QBBH15I', title, 2, 1, 0, 0, P, 0, D, absent, 0, absent, 0,
-    absent, 0, 0, absent, 0, 0, absent)
+for a, (app_id, platform, count) in enumerate(apps):
+    first = owner_of.index(a)
+    owned = [i for i, s in enumerate(snapshots) if owner_of[s[0]] == a]
+    put(catalog, 128 + 80 * a, 'QBBH15I', app_id, platform, 1, 0, first, count, owned[0], len(owned),
+        absent, 0, absent, 0, absent, 0, 0, absent, 0, 0, absent)
 for p, program in enumerate(programs):
     owned = [i for i, s in enumerate(snapshots) if s[0] == p]
-    put(catalog, 208 + 64 * p, 'QIBB', program, 0, 0, 0)
-    put(catalog, 240 + 64 * p, 'III', owned[0], len(owned), absent)
+    put(catalog, program_offset + 64 * p, 'QIBB', program, owner_of[p], 0, 0)
+    put(catalog, program_offset + 32 + 64 * p, 'III', owned[0] if owned else absent, len(owned), absent)
 identities = []
 for i, (program, kind, version, fs) in enumerate(snapshots):
-    payload = b'NX-SNAPSHOT-ID\0' + pack('HBQQBI', 3, 2, title, programs[program], kind, version)
+    app_id, platform, _ = apps[owner_of[program]]
+    payload = b'NX-SNAPSHOT-ID\0' + pack('HBQQBI', 3, platform, app_id, programs[program], kind, version)
     folders = sorted({name.split(b'/')[0] for name, _ in fs if b'/' in name})
     payload += bytes(16) + pack('IBI', len(fs) + len(folders) + 1, 1, 0)
     for name, data in sorted([(f, None) for f in folders] + fs):

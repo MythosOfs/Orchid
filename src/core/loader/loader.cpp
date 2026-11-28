@@ -519,8 +519,13 @@ std::unique_ptr<AppLoader> ResolveProgramTarget(Core::System& system, FileSys::V
         return nullptr;
     }
     u64 lookup_id = running_id;
+    std::size_t lookup_index = index;
     if (requested_id)
-        lookup_id = FileSys::GetBaseTitleID(target_id != 0 ? target_id : running_id);
+        lookup_id = FileSys::GetBaseTitleID(running_id);
+    if (target_id != 0) {
+        lookup_id = target_id;
+        lookup_index = 0;
+    }
     FileType type = IdentifyFile(file);
     const FileType filename_type = GuessFromFilename(file->GetName());
 
@@ -542,7 +547,7 @@ std::unique_ptr<AppLoader> ResolveProgramTarget(Core::System& system, FileSys::V
 
     LOG_DEBUG(Loader, "Loading file {} as {}...", file->GetName(), GetFileTypeString(type));
 
-    auto loader = GetFileLoader(system, std::move(file), type, lookup_id, index,
+    auto loader = GetFileLoader(system, std::move(file), type, lookup_id, lookup_index,
                                 requested_id ? std::optional{index} : std::nullopt, target_id);
     if (loader)
         loader->PrepareForLaunch(system);

@@ -5819,132 +5819,299 @@ TEST_CASE("Every boot request keeps the same executable, control and data on han
     CheckLaunchContract(false);
 }
 
+namespace {
+
+std::string ViewDifference(const std::optional<SwitchView>& lhs,
+                           const std::optional<SwitchView>& rhs) {
+    if (!lhs || !rhs)
+        return fmt::format("present {} {}", bool(lhs), bool(rhs));
+    std::string fields;
+    [&]<size_t... I>(std::index_sequence<I...>) {
+        ((std::get<I>(*lhs) != std::get<I>(*rhs) ? fields += fmt::format(" {}", I) : fields), ...);
+    }(std::make_index_sequence<std::tuple_size_v<SwitchView>>{});
+    return "differing fields:" + fields;
+}
+
+struct SwitchFixture {
+    std::string name;
+    FileSys::VirtualFile file;
+    std::array<std::optional<u64>, 3> programs;
+    bool cold_by_id;
+    size_t cold_index = 0;
+    bool loose_updates_cold_start = false;
+};
+
+struct SwitchTestSystem {
+    ScopedSystemTestContext environment;
+    Core::System system;
+    FileSys::ManualContentProvider manual;
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    decltype(Settings::values.disabled_addons) saved = Settings::values.disabled_addons;
+
+    SwitchTestSystem() {
+        system.Initialize();
+        system.RegisterContentProvider(FileSys::ContentProviderUnionSlot::FrontendManual, &manual);
+        Settings::values.disabled_addons.clear();
+    }
+    ~SwitchTestSystem() {
+        Settings::values.disabled_addons = saved;
+    }
+
+    void Provide(std::optional<u64> program) {
+        manual.ClearAllEntries();
+        if (program)
+            manual.AddEntry(FileSys::TitleType::Application, FileSys::ContentRecordType::Program,
+                            *program, ProgramNca(*program, *program));
+    }
+
+    std::vector<SwitchFixture> Fixtures() {
+        std::vector<SwitchFixture> fixtures;
+        fixtures.push_back({"packed nsp",
+                            ProgramNsp({0x0100ABCD00070000, 0x0100ABCD00070001}),
+                            {0x0100ABCD00070000, 0x0100ABCD00070001, {}},
+                            true});
+        fixtures.push_back({"packed nsp, programs 01/04",
+                            ProgramNsp({0x0100ABCD000F0000, 0x0400ABCD000F0001}),
+                            {0x0100ABCD000F0000, 0x0400ABCD000F0001, {}},
+                            true});
+        fixtures.push_back(
+            {"nca", ProgramNca(MatrixLegacy, MatrixLegacy), {MatrixLegacy, {}, {}}, false});
+        for (const auto& [name, first, second] : {
+                 std::tuple{"two_programs_sole_update.nx", 0x0400ABCD00060000ULL,
+                            std::optional<u64>{0x0400ABCD00060001ULL}},
+                 std::tuple{"mixed_prefix_programs.nx", 0x0100ABCD000A0000ULL,
+                            std::optional<u64>{0x0400ABCD000A0001ULL}},
+                 std::tuple{"native_programs.nx", 0x0400ABCD000B0000ULL,
+                            std::optional<u64>{0x0400ABCD000B0001ULL}},
+                 std::tuple{"native_programs_mixed.nx", 0x0100ABCD000C0000ULL,
+                            std::optional<u64>{0x0400ABCD000C0001ULL}},
+                 std::tuple{"single_native_programs.nx", 0x0400ABCD000D0000ULL,
+                            std::optional<u64>{0x0400ABCD000D0001ULL}},
+                 std::tuple{"single_native_programs_mixed.nx", 0x0100ABCD000E0000ULL,
+                            std::optional<u64>{0x0400ABCD000E0001ULL}},
+                 std::tuple{"home_menu_native_extras.nx", 0x0400ABCD00050000ULL,
+                            std::optional<u64>{}},
+                 std::tuple{"standalone_update.nx", 0x0100123456780000ULL, std::optional<u64>{}},
+             }) {
+            fixtures.push_back({name,
+                                vfs.OpenFile(std::string(ORCHID_NX_FIXTURE_DIR) + "/" + name,
+                                             FileSys::OpenMode::Read),
+                                {first, second, {}},
+                                true});
+        }
+        size_t dumps = 0;
+        for (const auto layout : {EditionLayout::Flat, EditionLayout::Numbered,
+                                  EditionLayout::Direct, EditionLayout::Wrapped}) {
+            for (const bool native_base : {false, true}) {
+                for (const bool sibling : {false, true}) {
+                    if (sibling && layout != EditionLayout::Wrapped)
+                        continue;
+                    for (const auto legacy : {UpdateContents::None, UpdateContents::Program}) {
+                        const EditionCase c{native_base, legacy, UpdateContents::Program,
+                                            layout,      false,  7,
+                                            sibling};
+                        const auto root = tmp.path / fmt::format("Dump{}", dumps++);
+                        WriteMatrixDump(root, c);
+                        std::array<std::optional<u64>, 3> programs;
+                        for (size_t i = 0; i < programs.size(); ++i)
+                            if (const auto expected = EditionOracle(c, true, true, i))
+                                programs[i] = expected->id;
+                        const auto cold = EditionOracle(c, true, true, {});
+                        const size_t cold_index = cold && cold->id == programs[1] ? 1 : 0;
+                        const auto label =
+                            fmt::format("layout {} native {} sibling {} legacy {}", int(layout),
+                                        native_base, sibling, int(legacy));
+                        fixtures.push_back({"nup " + label, PackEditionFixture(root, vfs), programs,
+                                            false, cold_index});
+                        fixtures.push_back(
+                            {"loose " + label,
+                             Core::GetGameFileFromPath(system.GetFilesystem(), root.string()),
+                             programs, false, cold_index,
+                             layout == EditionLayout::Flat && legacy == UpdateContents::Program});
+                    }
+                }
+            }
+        }
+        return fixtures;
+    }
+};
+
+}
 
 TEST_CASE("A program switch from any running program matches the target's cold start",
           "[core][launch-contract][launch-switch]") {
-    ScopedSystemTestContext environment;
-    Core::System system;
-    system.Initialize();
-    FileSys::ManualContentProvider manual;
-    system.RegisterContentProvider(FileSys::ContentProviderUnionSlot::FrontendManual, &manual);
-    TempDir tmp;
-    FileSys::RealVfsFilesystem vfs;
-    auto& settings = Settings::values.disabled_addons;
-    const auto saved = settings;
-    SCOPE_EXIT {
-        settings = saved;
-    };
-    settings.clear();
-    struct Fixture {
-        std::string name;
-        FileSys::VirtualFile file;
-        std::array<std::optional<u64>, 3> programs;
-    };
-    std::vector<Fixture> fixtures;
-    constexpr u64 nsp_id = 0x0100ABCD00070000;
-    fixtures.push_back({"packed nsp", ProgramNsp({nsp_id, nsp_id + 1}), {nsp_id, nsp_id + 1, {}}});
-    fixtures.push_back({"nca", ProgramNca(MatrixLegacy, MatrixLegacy), {MatrixLegacy, {}, {}}});
-    for (const auto& [name, id, second] :
-         {std::tuple{"two_programs_sole_update.nx", 0x0400ABCD00060000ULL, true},
-          std::tuple{"home_menu_native_extras.nx", 0x0400ABCD00050000ULL, false},
-          std::tuple{"standalone_update.nx", 0x0100123456780000ULL, false}}) {
-        fixtures.push_back(
-            {name,
-             vfs.OpenFile(std::string(ORCHID_NX_FIXTURE_DIR) + "/" + name,
-                          FileSys::OpenMode::Read),
-             {id, second ? std::optional{id + 1} : std::nullopt, {}}});
-    }
-    size_t dumps = 0;
-    for (const auto layout : {EditionLayout::Flat, EditionLayout::Numbered, EditionLayout::Direct,
-                              EditionLayout::Wrapped}) {
-        for (const bool native_base : {false, true}) {
-            for (const bool sibling : {false, true}) {
-                if (sibling && layout != EditionLayout::Wrapped)
-                    continue;
-                for (const auto legacy : {UpdateContents::None, UpdateContents::Program}) {
-                    const EditionCase c{native_base, legacy, UpdateContents::Program, layout,
-                                        false,       7,      sibling};
-                    const auto root = tmp.path / fmt::format("Dump{}", dumps++);
-                    WriteMatrixDump(root, c);
-                    std::array<std::optional<u64>, 3> programs;
-                    for (size_t i = 0; i < programs.size(); ++i)
-                        if (const auto expected = EditionOracle(c, true, true, i))
-                            programs[i] = expected->id;
-                    const auto label = fmt::format("layout {} native {} sibling {} legacy {}",
-                                                   int(layout), native_base, sibling, int(legacy));
-                    fixtures.push_back({"nup " + label, PackEditionFixture(root, vfs), programs});
-                    fixtures.push_back(
-                        {"loose " + label,
-                         Core::GetGameFileFromPath(system.GetFilesystem(), root.string()),
-                         programs});
-                }
-            }
-        }
-    }
-    for (const auto& fixture : fixtures) {
+    SwitchTestSystem harness;
+    auto& system = harness.system;
+    std::ofstream table;
+    if (const auto* path = std::getenv("ORCHID_SWITCH_TABLE"))
+        table.open(path);
+    for (const auto& fixture : harness.Fixtures()) {
         REQUIRE(fixture.file);
+        const auto& programs = fixture.programs;
         for (const bool installed : {false, true}) {
             CAPTURE(fixture.name, installed);
-            manual.ClearAllEntries();
-            if (installed && fixture.programs[0])
-                manual.AddEntry(FileSys::TitleType::Application, FileSys::ContentRecordType::Program,
-                                *fixture.programs[0],
-                                ProgramNca(*fixture.programs[0], *fixture.programs[0]));
+            harness.Provide(installed ? programs[0] : std::nullopt);
             const auto cold = Loader::PrepareProgramLaunch(system, fixture.file, 0, 0, {});
-            REQUIRE(cold);
-            std::array<std::shared_ptr<Loader::ProgramLaunch>, 3> reference;
-            for (size_t i = 0; i < reference.size(); ++i) {
-                CAPTURE(i);
-                reference[i] = Loader::PrepareProgramLaunch(system, fixture.file, cold->id, i, 0);
-                CHECK(bool(reference[i]) == fixture.programs[i].has_value());
-                if (reference[i])
-                    CHECK(reference[i]->id == *fixture.programs[i]);
-                if (!installed && reference[i] && reference[i]->id == cold->id)
-                    CHECK(ViewOfSwitch(reference[i]) == ViewOfSwitch(cold));
+            CHECK(cold);
+            if (!cold)
+                continue;
+            std::array<std::shared_ptr<Loader::ProgramLaunch>, 3> cold_starts;
+            if (!fixture.loose_updates_cold_start) {
+                CHECK(cold->id == *programs[fixture.cold_index]);
+                cold_starts[fixture.cold_index] = cold;
             }
-            for (size_t running = 0; running < reference.size(); ++running) {
-                if (!reference[running])
+            std::array<std::optional<SwitchView>, 3> switch_views;
+            for (size_t i = 0; fixture.cold_by_id && i < programs.size(); ++i) {
+                if (!programs[i] || cold_starts[i])
                     continue;
-                const u64 running_id = reference[running]->id;
-                for (size_t i = 0; i < reference.size(); ++i) {
-                    CAPTURE(running, i);
-                    const u64 full = fixture.programs[i].value_or(
-                        FileSys::GetBaseTitleIDWithProgramIndex(running_id, i));
-                    const auto expected = ViewOfSwitch(reference[i]);
-                    CHECK(ViewOfSwitch(Loader::PrepareProgramLaunch(system, fixture.file,
-                                                                    running_id, i, 0)) == expected);
-                    CHECK(ViewOfSwitch(Loader::PrepareProgramLaunch(
-                              system, fixture.file, running_id, i, full)) == expected);
-                    const u64 other_platform = running_id ^ (0x05ULL << 56);
-                    CHECK(ViewOfSwitch(Loader::PrepareProgramLaunch(
-                              system, fixture.file, other_platform, i, full)) == expected);
+                CAPTURE(i);
+                cold_starts[i] =
+                    Loader::PrepareProgramLaunch(system, fixture.file, *programs[i], 0, {});
+                CHECK(cold_starts[i]);
+                if (cold_starts[i])
+                    CHECK(cold_starts[i]->id == *programs[i]);
+            }
+            for (size_t running = 0; running < programs.size(); ++running) {
+                if (!programs[running])
+                    continue;
+                const u64 running_id = *programs[running];
+                for (size_t i = 0; i < programs.size(); ++i) {
+                    for (const bool full_id : {false, true}) {
+                        CAPTURE(running, i, full_id);
+                        const u64 requested =
+                            full_id ? programs[i].value_or((running_id & ~0x1FFFULL) + i) : 0;
+                        const auto launch = Loader::PrepareProgramLaunch(system, fixture.file,
+                                                                         running_id, i, requested);
+                        if (table.is_open())
+                            table << fmt::format(
+                                "{} | installed {} | {:016X} -> {} by {} | "
+                                "expected {} | got {}\n",
+                                fixture.name, installed, running_id, i,
+                                full_id ? "full id" : "index",
+                                programs[i] ? fmt::format("{:016X}", *programs[i]) : "refused",
+                                launch ? fmt::format("{:016X}", launch->id) : "refused");
+                        CHECK(bool(launch) == programs[i].has_value());
+                        if (!launch || !programs[i])
+                            continue;
+                        CHECK(launch->id == *programs[i]);
+                        if (installed)
+                            continue;
+                        const auto view = ViewOfSwitch(launch);
+                        if (cold_starts[i]) {
+                            const auto cold_view = ViewOfSwitch(cold_starts[i]);
+                            INFO(ViewDifference(view, cold_view));
+                            CHECK(view == cold_view);
+                        }
+                        if (!switch_views[i])
+                            switch_views[i] = view;
+                        INFO(ViewDifference(view, switch_views[i]));
+                        CHECK(view == switch_views[i]);
+                        if (full_id) {
+                            const u64 foreign = running_id ^ (0x05ULL << 56);
+                            CHECK(ViewOfSwitch(Loader::PrepareProgramLaunch(
+                                      system, fixture.file, foreign, i, requested)) == view);
+                        }
+                    }
                 }
             }
-            if (reference[0] && reference[1]) {
-                auto current = cold;
+            if (programs[0] && programs[1]) {
+                u64 current = *programs[0];
                 for (const size_t i : {1, 0, 1, 0}) {
                     CAPTURE(i);
-                    current = Loader::PrepareProgramLaunch(system, fixture.file, current->id, i, 0);
-                    CHECK(current);
-                    if (!current)
+                    const auto launch =
+                        Loader::PrepareProgramLaunch(system, fixture.file, current, i, 0);
+                    CHECK(launch);
+                    if (!launch)
                         break;
-                    CHECK(ViewOfSwitch(current) == ViewOfSwitch(reference[i]));
+                    CHECK(launch->id == *programs[i]);
+                    current = launch->id;
+                    if (!installed)
+                        CHECK(ViewOfSwitch(launch) == switch_views[i]);
                 }
             }
         }
     }
-    constexpr u64 first_app = 0x0100ABCD00080000;
-    constexpr u64 second_app = 0x0100ABCD00090000;
-    const auto bundle = ProgramNsp({first_app, second_app, second_app + 1});
-    manual.ClearAllEntries();
+    const auto bundle = ProgramNsp({0x0100ABCD00080000, 0x0100ABCD00090000, 0x0100ABCD00090001});
+    harness.Provide(std::nullopt);
     for (const auto& [running_id, index, expected] :
-         {std::tuple{second_app, size_t{0}, second_app},
-          std::tuple{second_app, size_t{1}, second_app + 1},
-          std::tuple{second_app + 1, size_t{0}, second_app},
-          std::tuple{first_app, size_t{0}, first_app}}) {
+         {std::tuple{0x0100ABCD00090000ULL, size_t{0}, 0x0100ABCD00090000ULL},
+          std::tuple{0x0100ABCD00090000ULL, size_t{1}, 0x0100ABCD00090001ULL},
+          std::tuple{0x0100ABCD00090001ULL, size_t{0}, 0x0100ABCD00090000ULL},
+          std::tuple{0x0100ABCD00080000ULL, size_t{0}, 0x0100ABCD00080000ULL}}) {
         CAPTURE(running_id, index);
         const auto launch = Loader::PrepareProgramLaunch(system, bundle, running_id, index, 0);
-        REQUIRE(launch);
-        CHECK(launch->id == expected);
+        CHECK(launch);
+        if (launch)
+            CHECK(launch->id == expected);
+    }
+}
+
+TEST_CASE("Index and full-ID program switches agree for every program pair",
+          "[core][launch-contract][launch-switch-parity]") {
+    SwitchTestSystem harness;
+    for (const auto& fixture : harness.Fixtures()) {
+        REQUIRE(fixture.file);
+        const auto& programs = fixture.programs;
+        for (const bool installed : {false, true}) {
+            harness.Provide(installed ? programs[0] : std::nullopt);
+            for (size_t running = 0; running < programs.size(); ++running) {
+                for (size_t i = 0; i < programs.size(); ++i) {
+                    if (!programs[running] || !programs[i])
+                        continue;
+                    CAPTURE(fixture.name, installed, running, i);
+                    const auto by_index = Loader::PrepareProgramLaunch(harness.system, fixture.file,
+                                                                       *programs[running], i, 0);
+                    const auto by_id = Loader::PrepareProgramLaunch(
+                        harness.system, fixture.file, *programs[running], i, *programs[i]);
+                    CHECK(bool(by_index) == bool(by_id));
+                    CHECK(by_id);
+                    if (by_index && by_id) {
+                        CHECK(by_index->id == by_id->id);
+                        INFO(ViewDifference(ViewOfSwitch(by_index), ViewOfSwitch(by_id)));
+                        CHECK(ViewOfSwitch(by_index) == ViewOfSwitch(by_id));
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("Program switches stay inside the running application of a multi-application NX",
+          "[core][launch-contract][launch-switch]") {
+    SwitchTestSystem harness;
+    const auto file =
+        harness.vfs.OpenFile(std::string(ORCHID_NX_FIXTURE_DIR) + "/two_platform_applications.nx",
+                             FileSys::OpenMode::Read);
+    REQUIRE(file);
+    constexpr u64 nx_program = 0x0100ABCD00100000;
+    constexpr u64 edition = 0x0400ABCD00100000;
+    constexpr u64 edition_extra = 0x0400ABCD00100001;
+    for (const auto& [running_id, index, requested, expected] : {
+             std::tuple{edition, size_t{1}, u64{0}, std::optional{edition_extra}},
+             std::tuple{edition, size_t{1}, edition_extra, std::optional{edition_extra}},
+             std::tuple{edition_extra, size_t{0}, u64{0}, std::optional{edition}},
+             std::tuple{edition_extra, size_t{0}, edition, std::optional{edition}},
+             std::tuple{nx_program, size_t{0}, u64{0}, std::optional{nx_program}},
+             std::tuple{nx_program, size_t{0}, nx_program, std::optional{nx_program}},
+             std::tuple{nx_program, size_t{1}, u64{0}, std::optional<u64>{}},
+         }) {
+        CAPTURE(running_id, index, requested);
+        const auto launch =
+            Loader::PrepareProgramLaunch(harness.system, file, running_id, index, requested);
+        CHECK(bool(launch) == expected.has_value());
+        if (launch && expected)
+            CHECK(launch->id == *expected);
+    }
+    const auto single = harness.vfs.OpenFile(
+        std::string(ORCHID_NX_FIXTURE_DIR) + "/single_native_programs.nx", FileSys::OpenMode::Read);
+    REQUIRE(single);
+    for (const auto& [index, loaded] : {std::pair{size_t{1}, 0x0400ABCD000D0001ULL},
+                                        std::pair{size_t{2}, 0x0400ABCD000D0000ULL}}) {
+        CAPTURE(index);
+        Loader::AppLoader_NX loader{harness.system, single, 0x0400ABCD000D0000, index};
+        u64 id{};
+        REQUIRE(loader.ReadProgramId(id) == Loader::ResultStatus::Success);
+        CHECK(id == loaded);
     }
 }

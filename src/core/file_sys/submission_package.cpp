@@ -79,6 +79,11 @@ u64 NSP::GetProgramTitleID() const {
     if (program_status.find(program_id) != program_status.end()) {
         return program_id;
     }
+    for (const auto& entry : program_status) {
+        if (SameTitleOnAnyPlatform(entry.first, program_id)) {
+            return entry.first;
+        }
+    }
 
     const auto ids = GetProgramTitleIDs();
     const auto iter =

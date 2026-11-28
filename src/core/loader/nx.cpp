@@ -644,21 +644,24 @@ struct AppLoader_NX::Impl {
         return FileSys::BuildPartitionFile(fmt::format("snapshot{}.nsp", si), std::move(files));
     }
 
-    void OpenNative(u32 pi, std::size_t program_index) {
+    void OpenNative(u32 pi, u64 wanted) {
         const auto base = BaseOf(selected);
         if (base == Absent) {
             status = ResultStatus::ErrorNSPMissingProgramNCA;
             return;
         }
-        program_id = Archive().programs()[pi].id;
+        program_id = wanted;
         auto package = SnapshotPackage(base, selected);
         if (package == nullptr) {
             return;
         }
-        native = std::make_unique<AppLoader_NSP>(std::move(package),
-                                                 system->GetFileSystemController(),
-                                                 system->GetContentProvider(), program_id,
-                                                 program_index);
+        native =
+            std::make_unique<AppLoader_NSP>(std::move(package), system->GetFileSystemController(),
+                                            system->GetContentProvider(), wanted, 0);
+        u64 child_id{};
+        if (native->ReadProgramId(child_id) == ResultStatus::Success) {
+            program_id = child_id;
+        }
         const auto& owner = Archive().applications()[app];
         for (u32 si = owner.first_snapshot; si < owner.first_snapshot + owner.snapshot_count;
              ++si) {
@@ -683,18 +686,29 @@ struct AppLoader_NX::Impl {
         }
         session = std::move(*opened.value);
         const auto& a = Archive();
-        for (u32 i = 0; i < a.applications().size(); ++i) {
-            const auto& owner = a.applications()[i];
-            if (owner.platform != 1 && owner.platform != 2) {
-                continue;
-            }
-            bool matches = requested == 0 || owner.id == requested;
-            for (u32 p = owner.first_program;
-                 p != Absent && p < owner.first_program + owner.program_count; ++p) {
-                matches |= a.programs()[p].id == requested;
-            }
-            if (matches && app == Absent) {
-                app = i;
+        using Matcher = bool (*)(u64, u64);
+        static constexpr std::array<Matcher, 3> matchers{
+            [](u64 id, u64 wanted) { return id == wanted; },
+            [](u64 id, u64 wanted) { return FileSys::SameTitleOnAnyPlatform(id, wanted); },
+            [](u64 id, u64 wanted) {
+                return FileSys::SameTitleOnAnyPlatform(FileSys::GetBaseTitleID(id),
+                                                       FileSys::GetBaseTitleID(wanted));
+            },
+        };
+        for (const auto matches : matchers) {
+            for (u32 i = 0; i < a.applications().size() && app == Absent; ++i) {
+                const auto& owner = a.applications()[i];
+                if (owner.platform != 1 && owner.platform != 2) {
+                    continue;
+                }
+                bool found = requested == 0 || matches(owner.id, requested);
+                for (u32 p = owner.first_program;
+                     p != Absent && p < owner.first_program + owner.program_count; ++p) {
+                    found |= matches(a.programs()[p].id, requested);
+                }
+                if (found) {
+                    app = i;
+                }
             }
         }
         if (app == Absent) {
@@ -702,32 +716,45 @@ struct AppLoader_NX::Impl {
             return;
         }
         const auto& owner = a.applications()[app];
-        u32 pi = Absent;
+        const auto find_program = [&](u64 wanted) {
+            for (const auto matches : {matchers[0], matchers[1]}) {
+                for (u32 p = owner.first_program;
+                     p != Absent && p < owner.first_program + owner.program_count; ++p) {
+                    if (matches(a.programs()[p].id, wanted)) {
+                        return p;
+                    }
+                }
+            }
+            return Absent;
+        };
+        u32 main_program = Absent;
         for (u32 p = owner.first_program;
              p != Absent && p < owner.first_program + owner.program_count; ++p) {
             program_ids.push_back(a.programs()[p].id);
-            const bool wanted = requested != 0 && requested != owner.id
-                                    ? a.programs()[p].id == requested
-                                    : a.programs()[p].kind == 0;
-            if (wanted && pi == Absent) {
-                pi = p;
+            if (a.programs()[p].kind == 0 && main_program == Absent) {
+                main_program = p;
             }
+        }
+        u32 pi = main_program;
+        if (requested != 0) {
+            pi = find_program(requested);
+        }
+        u64 wanted = requested;
+        if (pi != Absent) {
+            wanted = a.programs()[pi].id;
+        }
+        wanted += program_index;
+        const u32 target = find_program(wanted);
+        if (target != Absent) {
+            wanted = a.programs()[target].id;
+        }
+        pi = main_program;
+        if (target != Absent && Latest(target) != Absent) {
+            pi = target;
         }
         if (pi == Absent) {
             status = ResultStatus::ErrorNSPMissingProgramNCA;
             return;
-        }
-        // A program with its own snapshots is selected here; a native snapshot holding every
-        // program leaves the index to the NSP.
-        if (program_index != 0) {
-            const u64 target = a.programs()[pi].id + program_index;
-            for (u32 p = owner.first_program;
-                 p != Absent && p < owner.first_program + owner.program_count; ++p) {
-                if (a.programs()[p].id == target && Latest(p) != Absent) {
-                    pi = p;
-                    program_index = 0;
-                }
-            }
         }
         selected_program = pi;
         program_id = a.programs()[pi].id;
@@ -737,13 +764,13 @@ struct AppLoader_NX::Impl {
             return;
         }
         if (IsTree(selected)) {
-            if (program_index != 0) {
+            if (wanted != program_id) {
                 status = ResultStatus::ErrorNSPMissingProgramNCA;
                 return;
             }
             OpenTree(pi);
         } else {
-            OpenNative(pi, program_index);
+            OpenNative(pi, wanted);
         }
     }
 };

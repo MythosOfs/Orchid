@@ -472,8 +472,7 @@ static std::unique_ptr<AppLoader> GetFileLoader(Core::System& system, FileSys::V
 
     // NX game archive.
     case FileType::NX:
-        return std::make_unique<AppLoader_NX>(system, std::move(file), program_id,
-                                              target_program_id ? 0 : program_index);
+        return std::make_unique<AppLoader_NX>(system, std::move(file), program_id, program_index);
 
     // NX deconstructed ROM directory.
     case FileType::DeconstructedRomDirectory: {
@@ -519,7 +518,9 @@ std::unique_ptr<AppLoader> ResolveProgramTarget(Core::System& system, FileSys::V
         (index > 0xff || (target_id && target_id - FileSys::GetBaseTitleID(target_id) != index))) {
         return nullptr;
     }
-    const auto lookup_id = target_id ? target_id : running_id;
+    u64 lookup_id = running_id;
+    if (requested_id)
+        lookup_id = FileSys::GetBaseTitleID(target_id != 0 ? target_id : running_id);
     FileType type = IdentifyFile(file);
     const FileType filename_type = GuessFromFilename(file->GetName());
 

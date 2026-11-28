@@ -22,6 +22,7 @@
 
 #include "common/cpu_features.h"
 #include "common/fs/path_util.h"
+#include "common/hex_util.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "core/core.h"
@@ -30,6 +31,7 @@
 #include "core/file_sys/content_archive.h"
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/fssystem/fssystem_nca_header.h"
+#include "core/file_sys/nca_metadata.h"
 #include "core/file_sys/nup_container.h"
 #include "core/file_sys/nup_writer.h"
 #include "core/file_sys/nx_content.h"
@@ -3534,6 +3536,138 @@ void WriteMatrixDump(const fs::path& root, const EditionCase& c) {
 
 }
 
+namespace {
+
+FileSys::VirtualFile PartitionNca(u64 id, FileSys::NcaHeader::ContentType type,
+                                  const std::vector<std::pair<std::string, std::string>>& files,
+                                  std::string name) {
+    std::string pfs(0x10 + 0x18 * files.size(), '\0');
+    std::string names, data;
+    pfs.replace(0, 4, "PFS0");
+    SetLe(pfs, 4, files.size(), 4);
+    for (size_t i = 0; i < files.size(); ++i) {
+        SetLe(pfs, 0x10 + 0x18 * i, data.size(), 8);
+        SetLe(pfs, 0x18 + 0x18 * i, files[i].second.size(), 8);
+        SetLe(pfs, 0x20 + 0x18 * i, names.size(), 4);
+        names += files[i].first + '\0';
+        data += files[i].second;
+    }
+    SetLe(pfs, 8, names.size(), 4);
+    pfs += names + data;
+    FileSys::NcaHeader header{};
+    header.magic = FileSys::NcaHeader::MagicDecrypted;
+    header.content_type = type;
+    header.program_id = id;
+    header.sdk_addon_version = 0x000C0000;
+    header.fs_info[0].start_sector = 6;
+    header.fs_info[0].end_sector = (0x1C00 + pfs.size() + 0x1ff) / 0x200;
+    std::vector<u8> bytes(size_t{header.fs_info[0].end_sector} * 0x200);
+    FileSys::NcaFsHeader fs{};
+    fs.version = 2;
+    fs.fs_type = FileSys::NcaFsHeader::FsType::PartitionFs;
+    fs.hash_type = FileSys::NcaFsHeader::HashType::HierarchicalSha256Hash;
+    fs.encryption_type = FileSys::NcaFsHeader::EncryptionType::None;
+    auto& sha = fs.hash_data.hierarchical_sha256_data;
+    sha.hash_block_size = 0x1000;
+    sha.hash_layer_count = 2;
+    sha.hash_layer_region[0].size = 0x20;
+    sha.hash_layer_region[1].offset = 0x1000;
+    sha.hash_layer_region[1].size = pfs.size();
+    std::memcpy(bytes.data(), &header, sizeof(header));
+    std::memcpy(bytes.data() + sizeof(header), &fs, sizeof(fs));
+    std::memcpy(bytes.data() + 0x1C00, pfs.data(), pfs.size());
+    return std::make_shared<FileSys::VectorVfsFile>(std::move(bytes), std::move(name));
+}
+
+FileSys::VirtualFile ProgramNsp(const std::vector<u64>& ids) {
+    std::vector<FileSys::VirtualFile> files;
+    for (size_t index = 0; index < ids.size(); ++index) {
+        FileSys::CNMTHeader header{};
+        header.title_id = ids[index];
+        header.type = FileSys::TitleType::Application;
+        header.table_offset = sizeof(FileSys::OptionalHeader);
+        header.number_content_entries = 1;
+        FileSys::ContentRecord record{};
+        record.nca_id.fill(static_cast<u8>(0x31 + index));
+        record.type = FileSys::ContentRecordType::Program;
+        const auto meta = FileSys::CNMT{header, {}, {record}, {}}.Serialize();
+        files.push_back(PartitionNca(ids[index], FileSys::NcaHeader::ContentType::Meta,
+                                     {{"Application.cnmt", {meta.begin(), meta.end()}}},
+                                     fmt::format("meta{}.cnmt.nca", index)));
+        files.push_back(std::make_shared<FileSys::VectorVfsFile>(
+            ProgramNca(ids[index], ids[index])->ReadAllBytes(),
+            Common::HexToString(record.nca_id, false) + ".nca"));
+    }
+    return FileSys::BuildPartitionFile("programs.nsp", files);
+}
+
+using SwitchView =
+    std::tuple<u64, bool, std::string, u64, u32, Loader::ResultStatus, std::vector<u8>,
+               Loader::ResultStatus, std::map<std::string, std::string>,
+               std::vector<std::tuple<std::string, u32, bool>>>;
+
+std::string StreamedSha256(const FileSys::VirtualFile& file) {
+    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> context{EVP_MD_CTX_new(),
+                                                                    EVP_MD_CTX_free};
+    REQUIRE(EVP_DigestInit_ex(context.get(), EVP_sha256(), nullptr) == 1);
+    std::vector<u8> block(1 << 20);
+    for (size_t offset = 0; offset < file->GetSize();) {
+        const size_t read = file->Read(block.data(), block.size(), offset);
+        REQUIRE(read > 0);
+        REQUIRE(EVP_DigestUpdate(context.get(), block.data(), read) == 1);
+        offset += read;
+    }
+    std::array<u8, 32> digest{};
+    unsigned int length{};
+    REQUIRE(EVP_DigestFinal_ex(context.get(), digest.data(), &length) == 1);
+    return Common::HexToString(digest, false);
+}
+
+void HashTree(const FileSys::VirtualDir& dir, const std::string& prefix,
+              std::map<std::string, std::string>& out) {
+    if (dir == nullptr)
+        return;
+    for (const auto& file : dir->GetFiles())
+        out[prefix + file->GetName()] = StreamedSha256(file);
+    for (const auto& sub : dir->GetSubdirectories())
+        HashTree(sub, prefix + sub->GetName() + "/", out);
+}
+
+std::optional<SwitchView> ViewOfSwitch(const std::shared_ptr<Loader::ProgramLaunch>& launch,
+                                       bool contents = true) {
+    if (!launch)
+        return std::nullopt;
+    auto& loader = *launch->loader;
+    FileSys::ProgramMetadata meta;
+    const bool npdm = loader.ReadProgramMetadata(meta) == Loader::ResultStatus::Success;
+    FileSys::NACP control;
+    const auto control_status = loader.ReadControlData(control);
+    FileSys::VirtualFile data;
+    const auto rom_status = loader.ReadRomFS(data);
+    std::vector<std::tuple<std::string, u32, bool>> rows;
+    for (const auto& patch : launch->patches)
+        rows.emplace_back(patch.name, patch.numeric_version, patch.enabled);
+    return SwitchView{launch->id,
+                      launch->switch2,
+                      loader.GetFile() ? loader.GetFile()->GetFullPath() : std::string{},
+                      npdm ? meta.GetTitleID() : 0,
+                      npdm ? meta.GetMainThreadStackSize() : 0,
+                      control_status,
+                      control.GetRawBytes(),
+                      rom_status,
+                      [&] {
+                          std::map<std::string, std::string> tree;
+                          if (data && contents)
+                              tree = PackedTree(FileSys::ExtractRomFS(data));
+                          else if (data)
+                              HashTree(FileSys::ExtractRomFS(data), "", tree);
+                          return tree;
+                      }(),
+                      rows};
+}
+
+}
+
 TEST_CASE("Packed edition programs follow the selection matrix", "[nup][edition-matrix]") {
     ScopedSystemTestContext environment;
     Core::System system;
@@ -3578,9 +3712,11 @@ TEST_CASE("Packed edition programs follow the selection matrix", "[nup][edition-
     Service::AM::IApplicationFunctions am{system, applet};
     std::optional<size_t> dispatched;
     u64 dispatched_id{};
+    std::shared_ptr<Loader::ProgramLaunch> dispatched_launch;
     system.RegisterExecuteProgramCallback([&](size_t index, auto launch) {
         dispatched = index;
         dispatched_id = launch->id;
+        dispatched_launch = launch;
     });
     const auto send = [&](u32 command, u64 kind, u64 value) {
         dispatched.reset();
@@ -3655,6 +3791,56 @@ TEST_CASE("Packed edition programs follow the selection matrix", "[nup][edition-
         REQUIRE(send(123, 0, 0) == ResultSuccess.raw);
         applet->program_id = MatrixLegacy;
     }
+    if (const auto* manifest = std::getenv("ORCHID_SWITCH_ROUND_TRIPS")) {
+        std::ifstream archives(manifest);
+        REQUIRE(archives);
+        size_t count = 0;
+        const auto execute = static_cast<u64>(Service::AM::ProgramSpecifyKind::ExecuteProgram);
+        for (std::string path; std::getline(archives, path);) {
+            CAPTURE(path);
+            applet->launch_file = Core::GetGameFileFromPath(system.GetFilesystem(), path);
+            REQUIRE(applet->launch_file);
+            const auto cold = Loader::PrepareProgramLaunch(system, applet->launch_file, 0, 0, {});
+            REQUIRE(cold);
+            const size_t home = cold->id & 0xFF;
+            REQUIRE(home < 2);
+            std::array<std::optional<SwitchView>, 2> seen;
+            seen[home] = ViewOfSwitch(cold, false);
+            applet->program_id = cold->id;
+            const size_t other = 1 - home;
+            const bool has_other =
+                bool(Loader::PrepareProgramLaunch(system, applet->launch_file, cold->id, other, 0));
+            if (!has_other)
+                reject(120, execute, other);
+            fmt::print("round trip {} cold {:016X} other program {}\n", path, cold->id, has_other);
+            for (const size_t index : has_other ? std::vector<size_t>{other, home, other}
+                                                : std::vector<size_t>{home, home}) {
+                CAPTURE(index, applet->program_id);
+                REQUIRE(ipc(120, execute, index) == index);
+                REQUIRE(dispatched_launch);
+                CHECK((dispatched_id & 0xFF) == index);
+                auto view = ViewOfSwitch(dispatched_launch, false);
+                if (seen[index])
+                    CHECK(view == seen[index]);
+                seen[index] = std::move(view);
+                auto* created = Kernel::KProcess::Create(kernel);
+                REQUIRE(created);
+                SCOPE_EXIT {
+                    created->Close(kernel);
+                };
+                const auto [loaded, thread] = dispatched_launch->loader->Load(*created, system);
+                REQUIRE(loaded == Loader::ResultStatus::Success);
+                system.GetFileSystemController().UnregisterProcess(created->GetProcessId());
+                CHECK(created->GetProgramId() == dispatched_id);
+                fmt::print("round trip {} index {} id {:016X} switch2 {}\n", path, index,
+                           dispatched_id, dispatched_launch->switch2);
+                applet->program_id = dispatched_id;
+            }
+            ++count;
+        }
+        REQUIRE(count > 0);
+        return;
+    }
     if (const auto* manifest = std::getenv("ORCHID_MISSING_INDEX_CASES")) {
         std::ifstream cases(manifest);
         REQUIRE(cases);
@@ -3708,6 +3894,7 @@ TEST_CASE("Packed edition programs follow the selection matrix", "[nup][edition-
     const auto run = [&](const EditionCase& c) {
         CAPTURE(c.native_base, int(c.legacy), int(c.edition), int(c.layout), c.equal_version,
                 c.controls);
+        dispatched_launch.reset();
         const auto root = tmp.path / "Matrix";
         const auto archive = tmp.path / "game.nup";
         WriteMatrixDump(root, c);
@@ -5630,4 +5817,134 @@ TEST_CASE("Review cases keep the prepared launch", "[core][launch-contract][laun
 TEST_CASE("Every boot request keeps the same executable, control and data on handoff",
           "[core][launch-contract]") {
     CheckLaunchContract(false);
+}
+
+
+TEST_CASE("A program switch from any running program matches the target's cold start",
+          "[core][launch-contract][launch-switch]") {
+    ScopedSystemTestContext environment;
+    Core::System system;
+    system.Initialize();
+    FileSys::ManualContentProvider manual;
+    system.RegisterContentProvider(FileSys::ContentProviderUnionSlot::FrontendManual, &manual);
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    auto& settings = Settings::values.disabled_addons;
+    const auto saved = settings;
+    SCOPE_EXIT {
+        settings = saved;
+    };
+    settings.clear();
+    struct Fixture {
+        std::string name;
+        FileSys::VirtualFile file;
+        std::array<std::optional<u64>, 3> programs;
+    };
+    std::vector<Fixture> fixtures;
+    constexpr u64 nsp_id = 0x0100ABCD00070000;
+    fixtures.push_back({"packed nsp", ProgramNsp({nsp_id, nsp_id + 1}), {nsp_id, nsp_id + 1, {}}});
+    fixtures.push_back({"nca", ProgramNca(MatrixLegacy, MatrixLegacy), {MatrixLegacy, {}, {}}});
+    for (const auto& [name, id, second] :
+         {std::tuple{"two_programs_sole_update.nx", 0x0400ABCD00060000ULL, true},
+          std::tuple{"home_menu_native_extras.nx", 0x0400ABCD00050000ULL, false},
+          std::tuple{"standalone_update.nx", 0x0100123456780000ULL, false}}) {
+        fixtures.push_back(
+            {name,
+             vfs.OpenFile(std::string(ORCHID_NX_FIXTURE_DIR) + "/" + name,
+                          FileSys::OpenMode::Read),
+             {id, second ? std::optional{id + 1} : std::nullopt, {}}});
+    }
+    size_t dumps = 0;
+    for (const auto layout : {EditionLayout::Flat, EditionLayout::Numbered, EditionLayout::Direct,
+                              EditionLayout::Wrapped}) {
+        for (const bool native_base : {false, true}) {
+            for (const bool sibling : {false, true}) {
+                if (sibling && layout != EditionLayout::Wrapped)
+                    continue;
+                for (const auto legacy : {UpdateContents::None, UpdateContents::Program}) {
+                    const EditionCase c{native_base, legacy, UpdateContents::Program, layout,
+                                        false,       7,      sibling};
+                    const auto root = tmp.path / fmt::format("Dump{}", dumps++);
+                    WriteMatrixDump(root, c);
+                    std::array<std::optional<u64>, 3> programs;
+                    for (size_t i = 0; i < programs.size(); ++i)
+                        if (const auto expected = EditionOracle(c, true, true, i))
+                            programs[i] = expected->id;
+                    const auto label = fmt::format("layout {} native {} sibling {} legacy {}",
+                                                   int(layout), native_base, sibling, int(legacy));
+                    fixtures.push_back({"nup " + label, PackEditionFixture(root, vfs), programs});
+                    fixtures.push_back(
+                        {"loose " + label,
+                         Core::GetGameFileFromPath(system.GetFilesystem(), root.string()),
+                         programs});
+                }
+            }
+        }
+    }
+    for (const auto& fixture : fixtures) {
+        REQUIRE(fixture.file);
+        for (const bool installed : {false, true}) {
+            CAPTURE(fixture.name, installed);
+            manual.ClearAllEntries();
+            if (installed && fixture.programs[0])
+                manual.AddEntry(FileSys::TitleType::Application, FileSys::ContentRecordType::Program,
+                                *fixture.programs[0],
+                                ProgramNca(*fixture.programs[0], *fixture.programs[0]));
+            const auto cold = Loader::PrepareProgramLaunch(system, fixture.file, 0, 0, {});
+            REQUIRE(cold);
+            std::array<std::shared_ptr<Loader::ProgramLaunch>, 3> reference;
+            for (size_t i = 0; i < reference.size(); ++i) {
+                CAPTURE(i);
+                reference[i] = Loader::PrepareProgramLaunch(system, fixture.file, cold->id, i, 0);
+                CHECK(bool(reference[i]) == fixture.programs[i].has_value());
+                if (reference[i])
+                    CHECK(reference[i]->id == *fixture.programs[i]);
+                if (!installed && reference[i] && reference[i]->id == cold->id)
+                    CHECK(ViewOfSwitch(reference[i]) == ViewOfSwitch(cold));
+            }
+            for (size_t running = 0; running < reference.size(); ++running) {
+                if (!reference[running])
+                    continue;
+                const u64 running_id = reference[running]->id;
+                for (size_t i = 0; i < reference.size(); ++i) {
+                    CAPTURE(running, i);
+                    const u64 full = fixture.programs[i].value_or(
+                        FileSys::GetBaseTitleIDWithProgramIndex(running_id, i));
+                    const auto expected = ViewOfSwitch(reference[i]);
+                    CHECK(ViewOfSwitch(Loader::PrepareProgramLaunch(system, fixture.file,
+                                                                    running_id, i, 0)) == expected);
+                    CHECK(ViewOfSwitch(Loader::PrepareProgramLaunch(
+                              system, fixture.file, running_id, i, full)) == expected);
+                    const u64 other_platform = running_id ^ (0x05ULL << 56);
+                    CHECK(ViewOfSwitch(Loader::PrepareProgramLaunch(
+                              system, fixture.file, other_platform, i, full)) == expected);
+                }
+            }
+            if (reference[0] && reference[1]) {
+                auto current = cold;
+                for (const size_t i : {1, 0, 1, 0}) {
+                    CAPTURE(i);
+                    current = Loader::PrepareProgramLaunch(system, fixture.file, current->id, i, 0);
+                    CHECK(current);
+                    if (!current)
+                        break;
+                    CHECK(ViewOfSwitch(current) == ViewOfSwitch(reference[i]));
+                }
+            }
+        }
+    }
+    constexpr u64 first_app = 0x0100ABCD00080000;
+    constexpr u64 second_app = 0x0100ABCD00090000;
+    const auto bundle = ProgramNsp({first_app, second_app, second_app + 1});
+    manual.ClearAllEntries();
+    for (const auto& [running_id, index, expected] :
+         {std::tuple{second_app, size_t{0}, second_app},
+          std::tuple{second_app, size_t{1}, second_app + 1},
+          std::tuple{second_app + 1, size_t{0}, second_app},
+          std::tuple{first_app, size_t{0}, first_app}}) {
+        CAPTURE(running_id, index);
+        const auto launch = Loader::PrepareProgramLaunch(system, bundle, running_id, index, 0);
+        REQUIRE(launch);
+        CHECK(launch->id == expected);
+    }
 }

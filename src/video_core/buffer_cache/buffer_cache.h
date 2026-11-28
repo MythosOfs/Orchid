@@ -555,7 +555,7 @@ void BufferCache<P>::FillBuffer(Buffer& buffer, u32 offset, u32 size, u32 value,
     const auto upload = [&](u32 length) {
         auto staging = runtime.UploadStagingBuffer(length);
         for (u32 i = 0; i < length; ++i) {
-            staging.mapped_span[i] = static_cast<u8>(value >> (8 * ((phase + i) % 4)));
+            staging.mapped_span[i] = static_cast<u8>(std::rotr(value, 8 * (phase + i)));
         }
         runtime.FlushStagingBuffer(staging);
         const BufferCopy copy{.src_offset = staging.offset, .dst_offset = offset, .size = length};
@@ -568,7 +568,7 @@ void BufferCache<P>::FillBuffer(Buffer& buffer, u32 offset, u32 size, u32 value,
         upload(prefix);
     }
     if (const u32 middle = size & ~3U; middle != 0) {
-        runtime.ClearBuffer(buffer, offset, middle, std::rotr(value, 8 * (phase % 4)));
+        runtime.ClearBuffer(buffer, offset, middle, std::rotr(value, 8 * phase));
         offset += middle;
         size -= middle;
     }

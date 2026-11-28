@@ -155,6 +155,7 @@ struct FixtureRuntime {
         freed_ids.push_back(static_cast<size_t>(it - deferred_stages.begin()));
     }
     bool noncoherent_uploads{};
+    u32 empty_clears{};
     FixtureStage UploadStagingBuffer(size_t size) {
         FixtureStage stage(size);
         stage.buffer->upload_only = true;
@@ -195,6 +196,7 @@ struct FixtureRuntime {
     void ClearBuffer(FixtureBuffer& b, u64 off, u64 size, u32 value) {
         REQUIRE((off % 4) == 0);
         REQUIRE((size % 4) == 0);
+        empty_clears += size == 0;
         REQUIRE(off <= b.bytes.size());
         REQUIRE(size <= b.bytes.size() - off);
         for (u64 i = 0; i < size; i += sizeof(value)) {
@@ -1974,9 +1976,11 @@ TEST_CASE("BufferCache: DMAClear writes every mapped device run and skips the ho
 
     runtime.noncoherent_uploads = true;
     SECTION("unaligned fills preserve neighbours around an aligned middle") {
-        for (const u32 start : {1U, 2U, 3U}) {
+        for (const u32 start : {1U, 2U, 3U, 5U, 6U, 7U}) {
             std::fill(first->bytes.begin(), first->bytes.end(), 0xCC);
+            const size_t copies_before = runtime.copied.size();
             REQUIRE(cache->DMAClear(first_gpu + start, 3, 0x76543210));
+            CHECK(runtime.copied.size() - copies_before == 2);
             constexpr std::array<u8, 4> bytes{0x10, 0x32, 0x54, 0x76};
             const auto offset = first->Offset(first_dev + start);
             CHECK(first->bytes[offset - 1] == 0xCC);
@@ -1998,7 +2002,10 @@ TEST_CASE("BufferCache: DMAClear writes every mapped device run and skips the ho
                 const VideoCommon::BufferCopy write{0, second->Offset(second_dev), 3};
                 runtime.CopyBuffer(*second, earlier, std::span{&write, 1}, true);
             }
+            const size_t copies_before = runtime.copied.size();
             REQUIRE(cache->DMAClear(first_gpu + first_size - 1, words, 0x76543210));
+            CHECK(runtime.copied.size() - copies_before == 2);
+            CHECK(runtime.empty_clears == 0);
             runtime.RunPendingCopies();
             CHECK(first->bytes[first->Offset(first_dev + first_size - 2)] == 0xAA);
             CHECK(first->bytes[first->Offset(first_dev + first_size - 1)] == 0x10);

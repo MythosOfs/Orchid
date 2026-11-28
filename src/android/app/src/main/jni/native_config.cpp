@@ -12,6 +12,7 @@
 #include "common/fs/path_util.h"
 #include "common/logging.h"
 #include "common/settings.h"
+#include "core/file_sys/nup_container.h"
 #include "frontend_common/config.h"
 #include "frontend_common/settings_generator.h"
 #include "native.h"
@@ -369,16 +370,19 @@ jobjectArray Java_org_yuzu_yuzu_1emu_utils_NativeConfig_getDisabledAddons(JNIEnv
 
 void Java_org_yuzu_yuzu_1emu_utils_NativeConfig_setDisabledAddons(JNIEnv* env, jobject obj,
                                                                   jstring jprogramId,
-                                                                  jobjectArray jdisabledAddons) {
-    auto program_id = EmulationSession::GetProgramId(env, jprogramId);
-    Settings::values.disabled_addons[program_id].clear();
-    std::vector<std::string> disabled_addons;
-    const int size = env->GetArrayLength(jdisabledAddons);
-    for (int i = 0; i < size; ++i) {
-        auto jaddon = static_cast<jstring>(env->GetObjectArrayElement(jdisabledAddons, i));
-        disabled_addons.push_back(Common::Android::GetJString(env, jaddon));
-    }
-    Settings::values.disabled_addons[program_id] = disabled_addons;
+                                                                  jobjectArray jdisabledAddons,
+                                                                  jobjectArray jmanagedUpdates) {
+    const auto program_id = EmulationSession::GetProgramId(env, jprogramId);
+    const auto strings = [&](jobjectArray array) {
+        std::vector<std::string> values;
+        for (jsize i = 0; i < env->GetArrayLength(array); ++i) {
+            auto item = static_cast<jstring>(env->GetObjectArrayElement(array, i));
+            values.push_back(Common::Android::GetJString(env, item));
+            env->DeleteLocalRef(item);
+        }
+        return values;
+    };
+    FileSys::StoreAddonSelection(program_id, strings(jdisabledAddons), strings(jmanagedUpdates));
 }
 
 jobjectArray Java_org_yuzu_yuzu_1emu_utils_NativeConfig_getOverlayControlData(JNIEnv* env,

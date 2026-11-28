@@ -9,11 +9,13 @@
 #include <openssl/evp.h>
 
 #include "common/hex_util.h"
+#include "common/literals.h"
 #include "common/scope_exit.h"
 #include "core/core.h"
 #include "core/file_sys/content_archive.h"
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/nca_metadata.h"
+#include "core/file_sys/nup_container.h"
 #include "core/file_sys/patch_manager.h"
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/romfs_factory.h"
@@ -21,7 +23,6 @@
 #include "core/hle/service/filesystem/filesystem.h"
 #include "core/loader/deconstructed_rom_directory.h"
 #include "core/loader/nca.h"
-#include "common/literals.h"
 
 namespace Loader {
 
@@ -35,13 +36,24 @@ static u32 CalculatePointerBufferSize(size_t heap_size) {
     }
 }
 
-AppLoader_NCA::AppLoader_NCA(FileSys::VirtualFile file_, u64 update_only_program_id_)
+AppLoader_NCA::AppLoader_NCA(FileSys::VirtualFile file_, u64 update_only_program_id_,
+                             std::optional<u32> version, FileSys::VirtualFile packed)
     : AppLoader(std::move(file_)),
       nca(std::make_unique<FileSys::NCA>(file, nullptr, update_only_program_id_ != 0)),
-      update_only_program_id(update_only_program_id_) {}
+      update_only_program_id(update_only_program_id_), packed_update(std::move(packed)) {
+    used_external_update = version;
+}
+
+bool AppLoader_NCA::MatchesPackageId(u64 id) const {
+    const auto header_id = nca->GetTitleId();
+    return header_id == id ||
+           (update_only_program_id && header_id == FileSys::GetUpdateTitleID(id));
+}
 
 u64 AppLoader_NCA::GetProgramId() const {
-    return update_only_program_id != 0 ? update_only_program_id : nca->GetTitleId();
+    return executable_id            ? executable_id
+           : update_only_program_id ? update_only_program_id
+                                    : nca->GetTitleId();
 }
 
 AppLoader_NCA::~AppLoader_NCA() = default;
@@ -71,24 +83,13 @@ AppLoader_NCA::LoadResult AppLoader_NCA::Load(Kernel::KProcess& process, Core::S
         return {ResultStatus::ErrorNCANotProgram, {}};
     }
 
-    auto exefs = nca->GetExeFS();
-    if (exefs == nullptr) {
-        LOG_INFO(Loader, "No ExeFS found in NCA, looking for ExeFS from update");
-
-        const auto& installed = system.GetContentProvider();
-        const auto update_nca = installed.GetEntry(FileSys::GetUpdateTitleID(nca->GetTitleId()),
-                                                   FileSys::ContentRecordType::Program);
-
-        if (update_nca) {
-            exefs = update_nca->GetExeFS();
-        }
-
-        if (exefs == nullptr) {
-            return {ResultStatus::ErrorNoExeFS, {}};
-        }
+    PrepareForLaunch(system);
+    auto exefs = program_exefs;
+    if (!exefs) {
+        return {ResultStatus::ErrorNoExeFS, {}};
     }
 
-    directory_loader = std::make_unique<AppLoader_DeconstructedRomDirectory>(exefs, true);
+    directory_loader = std::make_unique<AppLoader_DeconstructedRomDirectory>(exefs, false);
 
     // Read heap size from main.npdm in ExeFS
     u64 heap_size = 0;
@@ -119,16 +120,6 @@ AppLoader_NCA::LoadResult AppLoader_NCA::Load(Kernel::KProcess& process, Core::S
 
     LOG_INFO(Loader, "Set pointer buffer size to {:#x} bytes for ProgramID {:#018x} (Heap size: {:#x})",
              process.GetPointerBufferSize(), GetProgramId(), heap_size);
-
-    auto metadata =
-        FileSys::PatchManager::GetMetadataFromBaseOrUpdate(system, this->GetProgramId());
-    if (metadata.first != nullptr) {
-        nacp = std::move(metadata.first);
-        LOG_INFO(Loader, "Control data for {:016X}: name=\"{}\" supported_languages={:08X}",
-                 this->GetProgramId(), nacp->GetApplicationName(), nacp->GetSupportedLanguages());
-    } else {
-        LOG_WARNING(Loader, "No control data found for program {:016X}", this->GetProgramId());
-    }
 
     // Register the process in the file system controller
     auto& fs = system.GetFileSystemController();
@@ -229,16 +220,59 @@ ResultStatus AppLoader_NCA::ReadRomFS(FileSys::VirtualFile& dir) {
         return ResultStatus::ErrorNotInitialized;
     }
 
-    if (nca->GetRomFS() == nullptr || nca->GetRomFS()->GetSize() == 0) {
-        return ResultStatus::ErrorNoRomFS;
-    }
+    dir = prepared ? program_romfs : nca->GetRomFS();
+    return dir && dir->GetSize() ? ResultStatus::Success : ResultStatus::ErrorNoRomFS;
+}
 
-    dir = nca->GetRomFS();
-    return ResultStatus::Success;
+void AppLoader_NCA::PrepareForLaunch(Core::System& system) {
+    if (prepared || nca->GetStatus() != ResultStatus::Success)
+        return;
+    prepared = true;
+    const auto package_id = GetProgramId() & ~u64{0x800};
+    FileSys::PatchManager patches{package_id, system.GetFileSystemController(),
+                                  system.GetContentProvider()};
+    program_exefs = nca->GetExeFS();
+    program_romfs = nca->GetRomFS();
+    if (!program_exefs || update_only_program_id || package_id != nca->GetTitleId()) {
+        const auto versions = patches.GetExecutableVersions(*nca);
+        if (!packed_update)
+            required_external_update = versions.required;
+        if (versions.direct) {
+            if (FileSys::IsUpdateDisabled(package_id, "ExternalUpdate", *versions.direct)) {
+                program_exefs.reset();
+                program_romfs.reset();
+                used_external_update.reset();
+            } else {
+                used_external_update = versions.direct;
+            }
+            update_only_program_id = package_id;
+        }
+    }
+    auto selected = patches.SelectUpdate(FileSys::ContentRecordType::Program, packed_update);
+    if (selected.file == file)
+        selected.file.reset();
+    if (selected.file) {
+        FileSys::NCA update{std::move(selected.file), nca.get(), true};
+        if (auto code = update.GetExeFS()) {
+            used_external_update = selected.version;
+            program_exefs = std::move(code);
+        }
+        if (auto data = update.GetRomFS()) {
+            used_external_update = selected.version;
+            program_romfs = std::move(data);
+        }
+    }
+    if (program_exefs) {
+        program_exefs = patches.ApplyExeFSMods(std::move(program_exefs));
+        FileSys::ProgramMetadata metadata;
+        if (ReadProgramMetadata(metadata) == ResultStatus::Success)
+            executable_id = metadata.GetTitleID();
+    }
+    nacp = patches.GetControlMetadata(&used_control_update).first;
 }
 
 ResultStatus AppLoader_NCA::ReadProgramMetadata(FileSys::ProgramMetadata& out) {
-    const auto exefs = nca->GetExeFS();
+    const auto exefs = prepared ? program_exefs : nca->GetExeFS();
     const auto npdm = exefs != nullptr ? exefs->GetFile("main.npdm") : nullptr;
     if (npdm == nullptr) {
         return ResultStatus::ErrorMissingNPDM;

@@ -3,6 +3,7 @@
 
 #include "core/file_sys/card_image.h"
 #include "core/file_sys/common_funcs.h"
+#include "core/loader/nca.h"
 #include "qt_common/util/content.h"
 #include "qt_common/util/game.h"
 
@@ -553,25 +554,16 @@ void configureFilesystemProvider(const std::string& filepath) {
         return;
     }
 
-    auto loader = Loader::GetLoader(*QtCommon::system, file);
-    if (!loader) {
-        return;
-    }
-
-    const auto file_type = loader->GetFileType();
-    if (file_type == Loader::FileType::Unknown || file_type == Loader::FileType::Error) {
-        return;
-    }
-
-    u64 program_id = 0;
-    const auto res2 = loader->ReadProgramId(program_id);
+    const auto file_type = Loader::IdentifyFile(file);
     if (file_type == Loader::FileType::NCA) {
-        QtCommon::provider->RegisterApplicationNca(*loader, file);
-    } else if (res2 == Loader::ResultStatus::Success &&
-               (file_type == Loader::FileType::XCI || file_type == Loader::FileType::NSP)) {
+        Loader::AppLoader_NCA raw{file};
+        QtCommon::provider->RegisterApplicationNca(raw, file);
+    } else if (file_type == Loader::FileType::XCI || file_type == Loader::FileType::NSP) {
         const auto nsp = file_type == Loader::FileType::NSP
                              ? std::make_shared<FileSys::NSP>(file)
                              : FileSys::XCI{file}.GetSecurePartitionNSP();
+        if (!nsp || !nsp->GetProgramTitleID())
+            return;
         for (const auto& title : nsp->GetNCAs()) {
             for (const auto& entry : title.second) {
                 if (entry.first.first == FileSys::TitleType::Application &&

@@ -13,6 +13,7 @@
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/nca_metadata.h"
 #include "core/file_sys/patch_manager.h"
+#include "core/file_sys/program_metadata.h"
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/romfs_factory.h"
 #include "core/file_sys/submission_package.h"
@@ -39,17 +40,23 @@ AppLoader_NSP::AppLoader_NSP(FileSys::VirtualFile file_,
     } else {
         const auto control_nca =
             nsp->GetNCA(FileSys::GetBaseTitleID(nsp->GetProgramTitleID()), FileSys::ContentRecordType::Control);
-        if (control_nca == nullptr || control_nca->GetStatus() != ResultStatus::Success) {
-            return;
+        if (control_nca && control_nca->GetStatus() == ResultStatus::Success) {
+            const FileSys::PatchManager pm{FileSys::GetBaseTitleID(nsp->GetProgramTitleID()), fsc,
+                                           content_provider};
+            std::tie(nacp_file, icon_file) = pm.ParseControlNCA(*control_nca, &used_control_update);
         }
 
-        std::tie(nacp_file, icon_file) = [this, &content_provider, &control_nca, &fsc] {
-            const FileSys::PatchManager pm{FileSys::GetBaseTitleID(nsp->GetProgramTitleID()), fsc, content_provider};
-            return pm.ParseControlNCA(*control_nca);
-        }();
-
         secondary_loader = std::make_unique<AppLoader_NCA>(
-            nsp->GetNCAFile(nsp->GetProgramTitleID(), FileSys::ContentRecordType::Program));
+            nsp->GetNCAFile(nsp->GetProgramTitleID(), FileSys::ContentRecordType::Program), 0,
+            std::nullopt,
+            nsp->GetNCAFile(FileSys::GetUpdateTitleID(nsp->GetProgramTitleID()),
+                            FileSys::ContentRecordType::Program));
+    }
+}
+
+void AppLoader_NSP::PrepareForLaunch(Core::System& system) {
+    if (secondary_loader) {
+        PrepareChild(*secondary_loader, system);
     }
 }
 
@@ -140,10 +147,13 @@ AppLoader_NSP::LoadResult AppLoader_NSP::Load(Kernel::KProcess& process, Core::S
     }
 
     if (nsp->IsExtractedType()) {
-        system.GetFileSystemController().RegisterProcess(
-            process.GetProcessId(), {},
-            std::make_shared<FileSys::RomFSFactory>(*this, system.GetContentProvider(),
-                                                    system.GetFileSystemController()));
+        auto& fs = system.GetFileSystemController();
+        auto storage = std::make_shared<FileSys::RomFSFactory>(*secondary_loader,
+                                                               system.GetContentProvider(), fs);
+        if (fs.RegisterProcess(process.GetProcessId(), process.GetProgramId(), std::move(storage))
+                .IsError()) {
+            return {ResultStatus::ErrorNotInitialized, {}};
+        }
     }
 
     FileSys::VirtualFile update_raw;
@@ -229,7 +239,10 @@ ResultStatus AppLoader_NSP::ReadProgramMetadata(FileSys::ProgramMetadata& out) {
 }
 
 ResultStatus AppLoader_NSP::ReadProgramId(u64& out_program_id) {
-    out_program_id = nsp->GetProgramTitleID();
+    FileSys::ProgramMetadata metadata;
+    out_program_id = ReadProgramMetadata(metadata) == ResultStatus::Success
+                         ? metadata.GetTitleID()
+                         : nsp->GetProgramTitleID();
     if (out_program_id == 0) {
         return ResultStatus::ErrorNotInitialized;
     }

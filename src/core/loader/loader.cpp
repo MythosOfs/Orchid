@@ -4,21 +4,23 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <concepts>
 #include <memory>
 #include <optional>
 #include <ostream>
 #include <string>
-#include <concepts>
-#include <algorithm>
 #include "common/concepts.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
 #include "common/string_util.h"
 #include "core/core.h"
 #include "core/file_sys/card_image.h"
-#include "core/file_sys/control_metadata.h"
 #include "core/file_sys/common_funcs.h"
 #include "core/file_sys/content_archive.h"
+#include "core/file_sys/control_metadata.h"
+#include "core/file_sys/patch_manager.h"
+#include "core/file_sys/program_metadata.h"
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/submission_package.h"
 #include "core/hle/kernel/k_process.h"
@@ -50,27 +52,29 @@ struct IndexedProgram {
     FileSys::VirtualFile file;
     u64 program_id;
     bool update_only;
+    std::optional<u32> version;
 };
 
-std::optional<IndexedProgram> ResolveIndexedProgram(Core::System& system, u64 program_id,
+std::optional<IndexedProgram> ResolveIndexedProgram(Core::System& system, u64 target_id,
                                                     std::size_t program_index) {
-    if (program_index == 0 || program_id == 0) {
+    if (target_id == 0) {
         return std::nullopt;
     }
 
-    const auto target_id = FileSys::GetBaseTitleIDWithProgramIndex(program_id, program_index);
     const auto& provider = system.GetContentProvider();
 
     if (auto base = provider.GetEntryRaw(target_id, FileSys::ContentRecordType::Program)) {
         LOG_INFO(Loader, "Program index {} resolved to {:016X}", program_index, target_id);
-        return IndexedProgram{std::move(base), target_id, false};
+        return IndexedProgram{std::move(base), target_id, false, {}};
     }
 
     const auto update_id = FileSys::GetUpdateTitleID(target_id);
-    if (auto update = provider.GetEntryRaw(update_id, FileSys::ContentRecordType::Program)) {
+    FileSys::PatchManager patches{target_id, system.GetFileSystemController(), provider};
+    auto update = patches.SelectUpdate(FileSys::ContentRecordType::Program);
+    if (update.file) {
         LOG_INFO(Loader, "Program index {} has no base program, loading it from update {:016X}",
                  program_index, update_id);
-        return IndexedProgram{std::move(update), target_id, true};
+        return IndexedProgram{std::move(update.file), target_id, true, update.version};
     }
 
     LOG_WARNING(Loader, "No program NCA for {:016X} (index {}), falling back to the container",
@@ -174,25 +178,8 @@ bool IsBootableGameContainer(FileSys::VirtualFile file, FileType type, u64 progr
         if (nup.GetStatus() != ResultStatus::Success) {
             return false;
         }
-        const auto has_usable_exefs = [&nup](std::size_t index) {
-            const auto exefs = nup.GetExeFSDir(index);
-            return exefs != nullptr && exefs->GetFile("main") != nullptr &&
-                   exefs->GetFile("main.npdm") != nullptr;
-        };
-        // A base package boots normally; a standalone update (no base) carries
-        // a complete patched tree and boots on its own (SPEC section 4.1.2).
-        if (const auto base = nup.FindBasePackage();
-            base.has_value() && nup.GetExeFSDir(*base) != nullptr) {
-            const auto update = nup.FindEnabledUpdatePackage();
-            return has_usable_exefs(update && nup.GetExeFSDir(*update) != nullptr
-                                        ? *update
-                                        : *base);
-        }
-        if (const auto update = nup.FindBestUpdatePackage();
-            update.has_value() && nup.GetExeFSDir(*update) != nullptr) {
-            return has_usable_exefs(*update);
-        }
-        return false;
+        const auto boot = SelectNupBootProgram(nup, std::nullopt);
+        return boot.exefs && boot.exefs->GetFile("main") && boot.exefs->GetFile("main.npdm");
     }
 
     if (type == FileType::NX) {
@@ -374,6 +361,39 @@ std::ostream& operator<<(std::ostream& os, ResultStatus status) {
 AppLoader::AppLoader(FileSys::VirtualFile file_) : file(std::move(file_)) {}
 AppLoader::~AppLoader() = default;
 
+bool AppLoader::IsSwitch2Program() {
+    FileSys::ProgramMetadata metadata;
+    return ReadProgramMetadata(metadata) == ResultStatus::Success && metadata.IsSwitch2();
+}
+
+std::vector<FileSys::Patch> AppLoader::ReadPatches(const FileSys::PatchManager& patches) {
+    FileSys::VirtualFile update;
+    ReadUpdateRaw(update);
+    auto rows = patches.GetPatches(
+        std::move(update), container_catalog.empty() ? ReadEmbeddedPatches() : container_catalog);
+    for (auto& row : rows) {
+        if (row.source == FileSys::PatchSource::External &&
+            row.type == FileSys::PatchType::Update) {
+            row.enabled = UsesExternalUpdate(row.numeric_version);
+            row.required_for_start = required_external_update == row.numeric_version;
+        }
+    }
+    return rows;
+}
+
+void AppLoader::PrepareChild(AppLoader& child, Core::System& system) {
+    child.PrepareForLaunch(system);
+    used_external_update = child.used_external_update;
+    required_external_update = child.required_external_update;
+}
+
+void AppLoader::UseContainerCatalog(std::vector<FileSys::Patch> catalog) {
+    for (auto& row : catalog)
+        row.enabled = false;
+    required_external_update.reset();
+    container_catalog = std::move(catalog);
+}
+
 ResultStatus AppLoader::ReadDisplayVersion(std::string& version) {
     FileSys::NACP control;
     if (const ResultStatus result = ReadControlData(control); result != ResultStatus::Success) {
@@ -393,7 +413,9 @@ ResultStatus AppLoader::ReadDisplayVersion(std::string& version) {
  */
 static std::unique_ptr<AppLoader> GetFileLoader(Core::System& system, FileSys::VirtualFile file,
                                                 FileType type, u64 program_id,
-                                                std::size_t program_index) {
+                                                std::size_t program_index,
+                                                std::optional<std::size_t> switched_index,
+                                                u64 target_program_id) {
     switch (type) {
     // NX NSO file format.
     case FileType::NSO:
@@ -446,16 +468,30 @@ static std::unique_ptr<AppLoader> GetFileLoader(Core::System& system, FileSys::V
 
     // NUP (NX Package) container format.
     case FileType::NUP:
-        return std::make_unique<AppLoader_NUP>(std::move(file));
+        return std::make_unique<AppLoader_NUP>(std::move(file), switched_index, target_program_id);
 
     // NX game archive.
     case FileType::NX:
-        return std::make_unique<AppLoader_NX>(system, std::move(file), program_id,
-                                              program_index);
+        return std::make_unique<AppLoader_NX>(system, std::move(file), program_id, program_index);
 
     // NX deconstructed ROM directory.
-    case FileType::DeconstructedRomDirectory:
-        return std::make_unique<AppLoader_DeconstructedRomDirectory>(std::move(file));
+    case FileType::DeconstructedRomDirectory: {
+        bool base_romfs_only = false;
+        if (switched_index) {
+            if (auto other = FindLooseProgramMain(file, *switched_index, &base_romfs_only,
+                                                  target_program_id)) {
+                LOG_INFO(Loader, "Program index {} boots {}", *switched_index,
+                         other->GetFullPath());
+                file = std::move(other);
+            } else {
+                LOG_ERROR(Loader, "Loose directory has no program index {}",
+                          *switched_index);
+                return nullptr;
+            }
+        }
+        return std::make_unique<AppLoader_DeconstructedRomDirectory>(std::move(file), false,
+                                                                      base_romfs_only);
+    }
 
     default:
         return nullptr;
@@ -463,16 +499,33 @@ static std::unique_ptr<AppLoader> GetFileLoader(Core::System& system, FileSys::V
 }
 
 std::unique_ptr<AppLoader> GetLoader(Core::System& system, FileSys::VirtualFile file,
-                                     u64 program_id, std::size_t program_index) {
+                                     u64 program_id, std::size_t program_index,
+                                     std::optional<std::size_t> switched_index,
+                                     u64 target_program_id) {
+    return ResolveProgramTarget(system, std::move(file), program_id,
+                                switched_index.value_or(program_index),
+                                switched_index ? std::optional{target_program_id} : std::nullopt);
+}
+
+std::unique_ptr<AppLoader> ResolveProgramTarget(Core::System& system, FileSys::VirtualFile file,
+                                                u64 running_id, std::size_t index,
+                                                std::optional<u64> requested_id) {
     if (!file) {
         return nullptr;
     }
-
-    if (const auto indexed = ResolveIndexedProgram(system, program_id, program_index)) {
-        return std::make_unique<AppLoader_NCA>(
-            indexed->file, indexed->update_only ? indexed->program_id : 0);
+    const u64 target_id = requested_id.value_or(0);
+    if (requested_id &&
+        (index > 0xff || (target_id && target_id - FileSys::GetBaseTitleID(target_id) != index))) {
+        return nullptr;
     }
-
+    u64 lookup_id = running_id;
+    std::size_t lookup_index = index;
+    if (requested_id)
+        lookup_id = FileSys::GetBaseTitleID(running_id);
+    if (target_id != 0) {
+        lookup_id = target_id;
+        lookup_index = 0;
+    }
     FileType type = IdentifyFile(file);
     const FileType filename_type = GuessFromFilename(file->GetName());
 
@@ -494,7 +547,93 @@ std::unique_ptr<AppLoader> GetLoader(Core::System& system, FileSys::VirtualFile 
 
     LOG_DEBUG(Loader, "Loading file {} as {}...", file->GetName(), GetFileTypeString(type));
 
-    return GetFileLoader(system, std::move(file), type, program_id, program_index);
+    auto loader = GetFileLoader(system, std::move(file), type, lookup_id, lookup_index,
+                                requested_id ? std::optional{index} : std::nullopt, target_id);
+    if (loader)
+        loader->PrepareForLaunch(system);
+    u64 provider_id = target_id;
+    if (!provider_id && running_id) {
+        provider_id = FileSys::GetBaseTitleIDWithProgramIndex(running_id, index);
+    }
+    if (requested_id && loader) {
+        u64 local_id{};
+        if (loader->ReadProgramId(local_id) == ResultStatus::Success) {
+            const auto local_index = local_id - FileSys::GetBaseTitleID(local_id);
+            if (local_index != index || (target_id && target_id != local_id)) {
+                loader.reset();
+            } else {
+                provider_id = local_id;
+            }
+        }
+    }
+    if (requested_id || index != 0) {
+        if (const auto indexed = ResolveIndexedProgram(system, provider_id, index)) {
+            auto installed = std::make_unique<AppLoader_NCA>(
+                indexed->file, indexed->update_only ? indexed->program_id : 0, indexed->version);
+            installed->PrepareForLaunch(system);
+            if (!requested_id) {
+                return installed;
+            }
+            u64 installed_id{};
+            if (installed->ReadProgramId(installed_id) == ResultStatus::Success &&
+                installed_id == provider_id && installed->MatchesPackageId(provider_id)) {
+                FileSys::ProgramMetadata metadata;
+                if (installed->ReadProgramMetadata(metadata) == ResultStatus::Success &&
+                    metadata.GetTitleID() == provider_id) {
+                    if (loader && loader->GetFileType() != FileType::NCA &&
+                        loader->ReadProgramMetadata(metadata) == ResultStatus::Success)
+                        installed->UseContainerCatalog(loader->ReadEmbeddedPatches());
+                    return installed;
+                }
+            }
+        }
+    }
+    return loader;
+}
+
+std::string ProgramLaunch::MissingRequiredPackage() const {
+    for (const auto& row : patches) {
+        if (!row.required_for_start)
+            continue;
+        if (row.explicitly_disabled) {
+            const char* source = row.source == FileSys::PatchSource::External ? "ExternalUpdate"
+                                 : row.edition_update                         ? "Edition"
+                                                                              : "EmbeddedUpdate";
+            return fmt::format("{}@{} ({:016X})", source, row.numeric_version, row.title_id);
+        }
+    }
+    return {};
+}
+
+std::shared_ptr<ProgramLaunch> PrepareProgramLaunch(Core::System& system, FileSys::VirtualFile file,
+                                                    u64 running_id, std::size_t index,
+                                                    std::optional<u64> requested_id) {
+    auto loader = ResolveProgramTarget(system, file, running_id, index, requested_id);
+    if (!loader)
+        return {};
+    u64 id{};
+    if (loader->ReadProgramId(id) != ResultStatus::Success && requested_id)
+        return {};
+    if (requested_id) {
+        FileSys::ProgramMetadata metadata;
+        if (loader->ReadProgramMetadata(metadata) != ResultStatus::Success ||
+            metadata.GetTitleID() != id)
+            return {};
+    }
+    const bool switch2 = loader->IsSwitch2Program();
+    FileSys::PatchManager manager{id, system.GetFileSystemController(),
+                                  system.GetContentProvider()};
+    auto patches = loader->ReadPatches(manager);
+    return std::make_shared<ProgramLaunch>(std::move(file), std::move(loader), id, switch2,
+                                           std::move(patches), LaunchCatalog::Read(system, id));
+}
+
+LaunchCatalog LaunchCatalog::Read(Core::System& system, u64 id) {
+    const auto& storage = system.GetContentProviderUnion();
+    FileSys::PatchManager patches{id, system.GetFileSystemController(), storage};
+    constexpr auto program = FileSys::ContentRecordType::Program;
+    return {patches.GetGameVersion().value_or(0), storage.GetSlotForEntry(id, program),
+            storage.GetSlotForEntry(FileSys::GetUpdateTitleID(id), program)};
 }
 
 std::optional<FileSys::VirtualFile> ReadUninstalledRomFS(AppLoader& loader) {

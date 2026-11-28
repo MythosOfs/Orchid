@@ -27,6 +27,7 @@ class EmuWindow;
 
 namespace FileSys {
 class NACP;
+struct Patch;
 class ContentProvider;
 class ContentProviderUnion;
 enum class ContentProviderUnionSlot;
@@ -43,6 +44,7 @@ class KScheduler;
 
 namespace Loader {
 class AppLoader;
+struct ProgramLaunch;
 enum class ResultStatus : u16;
 } // namespace Loader
 
@@ -338,6 +340,8 @@ public:
     /// Gets the name of the current game
     [[nodiscard]] Loader::ResultStatus GetGameName(std::string& out) const;
 
+    [[nodiscard]] std::vector<FileSys::Patch> GetApplicationPatches(FileSys::VirtualFile file,
+                                                                    u64 id);
     [[nodiscard]] Loader::AppLoader& GetAppLoader();
     [[nodiscard]] const Loader::AppLoader& GetAppLoader() const;
 
@@ -416,7 +420,8 @@ public:
 
     /// Type used for the frontend to designate a callback for System to re-launch the application
     /// using a specified program index.
-    using ExecuteProgramCallback = std::function<void(std::size_t)>;
+    using ExecuteProgramCallback =
+        std::function<void(std::size_t, std::shared_ptr<Loader::ProgramLaunch>)>;
 
     /**
      * Registers a callback from the frontend for System to re-launch the application using a
@@ -429,13 +434,15 @@ public:
      * Instructs the frontend to re-launch the application using the specified program_index.
      * @param program_index Specifies the index within the application of the program to launch.
      */
-    void ExecuteProgram(std::size_t program_index);
+    void ExecuteProgram(std::size_t program_index,
+                        std::shared_ptr<Loader::ProgramLaunch> launch = {});
 
     [[nodiscard]] std::vector<std::vector<u8>>& GetUserChannel();
     [[nodiscard]] std::vector<std::vector<u8>>& GetGeneralChannel();
     void PushGeneralChannelData(std::vector<u8>&& data);
     bool TryPopGeneralChannel(std::vector<u8>& out_data);
     [[nodiscard]] Service::Event& GetGeneralChannelEvent();
+    [[nodiscard]] const std::string& GetMissingProgramPackage() const;
     [[nodiscard]] const std::string& GetCurrentApplicationFilePath() const;
 
     /// Type used for the frontend to designate a callback for System to exit the application.

@@ -63,7 +63,7 @@ Loader::ResultStatus NSP::GetProgramStatus() const {
 
 u64 NSP::GetProgramTitleID() const {
     if (IsExtractedType()) {
-        return GetExtractedTitleID() + program_index;
+        return GetExtractedTitleID();
     }
 
     auto program_id = expected_program_id;
@@ -78,6 +78,11 @@ u64 NSP::GetProgramTitleID() const {
     program_id = program_id + program_index;
     if (program_status.find(program_id) != program_status.end()) {
         return program_id;
+    }
+    for (const auto& entry : program_status) {
+        if (SameTitleOnAnyPlatform(entry.first, program_id)) {
+            return entry.first;
+        }
     }
 
     const auto ids = GetProgramTitleIDs();

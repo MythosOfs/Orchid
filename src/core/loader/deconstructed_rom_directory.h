@@ -28,6 +28,10 @@ std::vector<std::pair<u64, FileSys::VirtualDir>> FindLooseAOC(
 std::vector<std::pair<u64, FileSys::VirtualDir>> FindLooseSiblingPrograms(
     const FileSys::VirtualDir& exefs_dir, u64 program_id);
 
+FileSys::VirtualFile FindLooseProgramMain(const FileSys::VirtualFile& main,
+                                          std::size_t program_index,
+                                          bool* base_romfs_only = nullptr, u64 target_id = 0);
+
 /**
  * This class loads a "deconstructed ROM directory", which are the typical format we see for Switch
  * game dumps. The path should be a "main" NSO, which must be in a directory that contains the other
@@ -36,7 +40,9 @@ std::vector<std::pair<u64, FileSys::VirtualDir>> FindLooseSiblingPrograms(
  */
 class AppLoader_DeconstructedRomDirectory final : public AppLoader {
 public:
-    explicit AppLoader_DeconstructedRomDirectory(FileSys::VirtualFile main_file, bool override_update_ = false);
+    explicit AppLoader_DeconstructedRomDirectory(FileSys::VirtualFile main_file,
+                                                 bool override_update_ = false,
+                                                 bool base_romfs_only_ = false);
     // Overload to accept exefs directory. Must contain 'main' and 'main.npdm'
     explicit AppLoader_DeconstructedRomDirectory(FileSys::VirtualDir directory, bool override_update_ = false);
 
@@ -54,6 +60,7 @@ public:
         return IdentifyType(file);
     }
 
+    void PrepareForLaunch(Core::System& system) override;
     LoadResult Load(Kernel::KProcess& process, Core::System& system) override;
 
     ResultStatus ReadRomFS(FileSys::VirtualFile& out_dir) override;
@@ -83,6 +90,7 @@ private:
     std::string romfs_version;            ///< "1.8.0" from the RomFS's Product.180 tables, if any
     u64 title_id{};
     bool override_update;
+    bool base_romfs_only{};
 
     Modules modules;
 };

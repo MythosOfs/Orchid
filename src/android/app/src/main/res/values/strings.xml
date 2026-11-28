@@ -1886,4 +1886,9 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
     <string name="add_folders">Add Folder</string>
     <string name="percent">%1$d%%</string>
 
+    <string name="loader_enable_required_package">Enable %1$s in Add-ons to start this game.</string>
+    <string name="addon_required_to_start">Required to start</string>
+    <string name="addon_in_use">In use</string>
+    <string name="addon_embedded_name">%1$s (embedded)</string>
+    <string name="addon_external_name">%1$s (external)</string>
 </resources>

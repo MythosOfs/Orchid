@@ -485,8 +485,8 @@ void Initialize(JavaVM* vm, JNIEnv *env) {
     env->DeleteLocalRef(game_dir_class);
 
     // Initialize methods
-    s_exit_emulation_activity =
-        env->GetStaticMethodID(s_native_library_class, "exitEmulationActivity", "(I)V");
+    s_exit_emulation_activity = env->GetStaticMethodID(
+        s_native_library_class, "exitEmulationActivity", "(ILjava/lang/String;)V");
     s_disk_cache_load_progress =
         env->GetStaticMethodID(s_disk_cache_progress_class, "loadProgress", "(III)V");
     s_copy_to_storage = env->GetStaticMethodID(s_native_library_class, "copyFileToStorage",
@@ -552,7 +552,7 @@ void Initialize(JavaVM* vm, JNIEnv *env) {
     s_patch_class = reinterpret_cast<jclass>(env->NewGlobalRef(patch_class));
     s_patch_constructor = env->GetMethodID(
         patch_class, "<init>",
-        "(ZLjava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;JI)V");
+        "(ZLjava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;JIZZZ)V");
     s_patch_enabled_field = env->GetFieldID(patch_class, "enabled", "Z");
     s_patch_name_field = env->GetFieldID(patch_class, "name", "Ljava/lang/String;");
     s_patch_version_field = env->GetFieldID(patch_class, "version", "Ljava/lang/String;");

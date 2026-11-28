@@ -31,6 +31,15 @@ AppLoader_XCI::AppLoader_XCI(FileSys::VirtualFile file_,
         return;
     }
 
+    if (const auto secure = xci->GetSecurePartitionNSP()) {
+        const auto packed =
+            secure->GetNCAFile(FileSys::GetUpdateTitleID(secure->GetProgramTitleID()),
+                               FileSys::ContentRecordType::Program);
+        if (packed)
+            nca_loader =
+                std::make_unique<AppLoader_NCA>(xci->GetProgramNCAFile(), 0, std::nullopt, packed);
+    }
+
     const auto control_nca = xci->GetNCAByType(FileSys::NCAContentType::Control);
     if (control_nca == nullptr || control_nca->GetStatus() != ResultStatus::Success) {
         return;
@@ -38,8 +47,14 @@ AppLoader_XCI::AppLoader_XCI(FileSys::VirtualFile file_,
 
     std::tie(nacp_file, icon_file) = [this, &content_provider, &control_nca, &fsc] {
         const FileSys::PatchManager pm{xci->GetProgramTitleID(), fsc, content_provider};
-        return pm.ParseControlNCA(*control_nca);
+        return pm.ParseControlNCA(*control_nca, &used_control_update);
     }();
+}
+
+void AppLoader_XCI::PrepareForLaunch(Core::System& system) {
+    if (nca_loader) {
+        PrepareChild(*nca_loader, system);
+    }
 }
 
 AppLoader_XCI::~AppLoader_XCI() = default;

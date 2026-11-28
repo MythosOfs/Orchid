@@ -86,6 +86,7 @@ private:
         Out<s32> out_entries,
         OutArray<ApplicationPlayStatistics, BufferAttr_HipcMapAlias> out_play_statistics,
         Common::UUID user_id, InArray<u64, BufferAttr_HipcMapAlias> application_ids);
+    Result RequestProgramSwitch(std::size_t index, u64 target_id);
     Result ExecuteProgram(ProgramSpecifyKind kind, u64 value);
     Result ClearUserChannel();
     Result UnpopToUserChannel(SharedPointer<IStorage> storage);

@@ -13,60 +13,72 @@
 #include <iterator>
 #include <list>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include <fmt/format.h>
 #include <openssl/evp.h>
 
-#include "common/settings.h"
 #include "common/cpu_features.h"
 #include "common/fs/path_util.h"
-#include "core/launch_timestamp_cache.h"
-#include "core/hle/kernel/k_readable_event.h"
-#include "core/hle/kernel/k_scheduler.h"
+#include "common/hex_util.h"
 #include "common/scope_exit.h"
-#include "core/core_timing.h"
+#include "common/settings.h"
 #include "core/core.h"
+#include "core/core_timing.h"
 #include "core/file_sys/common_funcs.h"
+#include "core/file_sys/content_archive.h"
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/fssystem/fssystem_nca_header.h"
+#include "core/file_sys/nca_metadata.h"
 #include "core/file_sys/nup_container.h"
 #include "core/file_sys/nup_writer.h"
+#include "core/file_sys/nx_content.h"
 #include "core/file_sys/patch_manager.h"
 #include "core/file_sys/program_metadata.h"
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/romfs.h"
+#include "core/file_sys/submission_package.h"
 #include "core/file_sys/vfs/vfs_real.h"
 #include "core/file_sys/vfs/vfs_vector.h"
-#include "core/loader/nup.h"
-#include "core/memory/cheat_engine.h"
-#include "core/loader/nx.h"
 #include "core/hle/kernel/k_process.h"
+#include "core/hle/kernel/k_readable_event.h"
+#include "core/hle/kernel/k_scheduler.h"
 #include "core/hle/kernel/k_thread.h"
-#include "core/hle/kernel/svc.h"
-#include "core/memory.h"
 #include "core/hle/kernel/kernel.h"
+#include "core/hle/kernel/svc.h"
+#include "core/hle/kernel/svc_results.h"
 #include "core/hle/service/acc/acc.h"
-#include "core/hle/service/aoc/addon_content_manager.h"
-#include "core/hle/service/am/applet_manager.h"
+#include "core/hle/service/am/am_results.h"
 #include "core/hle/service/am/applet.h"
+#include "core/hle/service/am/applet_manager.h"
 #include "core/hle/service/am/event_observer.h"
-#include "core/hle/service/am/window_system.h"
+#include "core/hle/service/am/process_creation.h"
 #include "core/hle/service/am/service/application_accessor.h"
 #include "core/hle/service/am/service/application_creator.h"
-#include "core/hle/kernel/svc_results.h"
-#include "core/hle/service/glue/arp.h"
 #include "core/hle/service/am/service/application_functions.h"
-#include "core/hle/service/hle_ipc.h"
-#include "core/hle/service/server_manager.h"
-#include "core/hle/service/am/process_creation.h"
+#include "core/hle/service/am/window_system.h"
+#include "core/hle/service/aoc/addon_content_manager.h"
 #include "core/hle/service/filesystem/filesystem.h"
 #include "core/hle/service/filesystem/romfs_controller.h"
+#include "core/hle/service/glue/arp.h"
 #include "core/hle/service/glue/glue_manager.h"
+#include "core/hle/service/hle_ipc.h"
 #include "core/hle/service/ns/read_only_application_control_data_interface.h"
 #include "core/hle/service/os/process.h"
+#include "core/hle/service/server_manager.h"
+#include "core/launch_timestamp_cache.h"
+#include "core/loader/deconstructed_rom_directory.h"
+#include "core/loader/nca.h"
+#include "core/loader/nup.h"
+#include "core/loader/nx.h"
+#include "core/memory.h"
+#include "core/memory/cheat_engine.h"
 #include "tests/core/system_test_context.h"
+#ifdef QT_GUI_LIB
+#include "qt_common/embedded_addon.h"
+#endif
 
 namespace {
 
@@ -262,6 +274,30 @@ std::string BootNpdm(u64 program_id, bool switch2) {
     return npdm;
 }
 
+std::string RunnableNso() {
+    std::string nso(0x10C, '\0');
+    nso.replace(0, 4, "NSO0");
+    for (u32 segment = 0; segment < 3; ++segment) {
+        SetLe(nso, 0x10 + segment * 0x10, 0x100 + segment * 4, 4);
+        SetLe(nso, 0x14 + segment * 0x10, segment * 0x1000, 4);
+        SetLe(nso, 0x18 + segment * 0x10, 4, 4);
+    }
+    SetLe(nso, 0x100, 0x14000000, 4);
+    return nso;
+}
+
+std::string RunnableNpdm(u64 id, bool native, u32 stack = 0x4000) {
+    auto npdm = BootNpdm(id, native);
+    SetLe(npdm, 0xC, 7, 1);
+    SetLe(npdm, 0xE, 44, 1);
+    SetLe(npdm, 0x1C, stack, 4);
+    const auto shift = native ? 0x100 : 0;
+    SetLe(npdm, 0x43C + shift, 8, 4);
+    SetLe(npdm, 0x460 + shift, 0x30043F7, 4);
+    SetLe(npdm, 0x464 + shift, (64U << 16) | 0x7FFF, 4);
+    return npdm;
+}
+
 class CountingNupFile final : public FileSys::VectorVfsFile {
 public:
     using VectorVfsFile::VectorVfsFile;
@@ -283,6 +319,141 @@ Loader::ResultStatus StatusAfterPatch(std::string nup, Patch&& patch) {
     std::copy(hash.begin(), hash.end(), nup.begin() + 0x18);
     const auto data = std::vector<u8>(nup.begin(), nup.end());
     return NupContainer{std::make_shared<FileSys::VectorVfsFile>(data, "bad.nup")}.GetStatus();
+}
+
+}
+
+namespace {
+
+struct HandPackage {
+    u64 title_id;
+    u8 kind;
+    u32 version;
+    std::string exefs;
+    std::string romfs;
+    std::map<std::string, std::string> files;
+};
+
+std::string BuildHandNup(const std::vector<HandPackage>& packages) {
+    struct Dir {
+        std::string name;
+        std::vector<std::size_t> dirs;
+        std::vector<std::size_t> files;
+    };
+    std::vector<Dir> all(packages.size());
+    std::vector<std::pair<std::string, std::string>> files;
+    std::vector<std::map<std::string, std::size_t>> paths(packages.size());
+    for (std::size_t p = 0; p < packages.size(); ++p) {
+        for (const auto& [path, content] : packages[p].files) {
+            std::size_t dir = p;
+            std::string prefix;
+            std::size_t start = 0;
+            for (std::size_t slash; (slash = path.find('/', start)) != std::string::npos;
+                 start = slash + 1) {
+                const auto name = path.substr(start, slash - start);
+                prefix += (prefix.empty() ? "" : "/") + name;
+                auto& known = paths[p][prefix];
+                if (known == 0) {
+                    all.push_back({name, {}, {}});
+                    known = all.size() - 1;
+                    all[dir].dirs.push_back(known);
+                }
+                dir = known;
+            }
+            files.emplace_back(path.substr(start), content);
+            all[dir].files.push_back(files.size() - 1);
+        }
+    }
+
+    std::string pool;
+    std::vector<std::pair<u32, u32>> dir_names(all.size()), file_names(files.size());
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        dir_names[i] = {static_cast<u32>(pool.size()), static_cast<u32>(all[i].name.size())};
+        pool += all[i].name;
+    }
+    for (std::size_t i = 0; i < files.size(); ++i) {
+        file_names[i] = {static_cast<u32>(pool.size()), static_cast<u32>(files[i].first.size())};
+        pool += files[i].first;
+    }
+    std::vector<u32> children;
+    std::vector<std::pair<u32, u32>> ranges(all.size());
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        ranges[i].first = static_cast<u32>(children.size());
+        for (const auto dir : all[i].dirs) {
+            children.push_back(static_cast<u32>(dir));
+        }
+        for (const auto file : all[i].files) {
+            children.push_back(static_cast<u32>(all.size() + file));
+        }
+        ranges[i].second = static_cast<u32>(children.size()) - ranges[i].first;
+    }
+
+    const u64 records = 0x30 + packages.size() * 0x40 + all.size() * 0x18 + files.size() * 0x50;
+    const u64 pool_offset = records + children.size() * 4;
+    std::string toc(pool_offset + pool.size(), '\0');
+    const u64 blob = (0x80 + toc.size() + 0xF) & ~u64{0xF};
+    std::string data;
+    std::vector<u64> extents;
+    for (const auto& file : files) {
+        extents.push_back(file.second.empty() ? 0 : blob + data.size());
+        data += file.second;
+        data.resize((data.size() + 0xF) & ~std::size_t{0xF}, '\0');
+    }
+
+    toc.replace(0, 4, "TOC\x01");
+    SetLe(toc, 0x04, packages.size(), 4);
+    SetLe(toc, 0x08, all.size(), 8);
+    SetLe(toc, 0x10, files.size(), 8);
+    SetLe(toc, 0x18, pool_offset, 8);
+    SetLe(toc, 0x20, pool.size(), 8);
+    for (std::size_t p = 0; p < packages.size(); ++p) {
+        const auto pointer = [&](const std::string& path) -> u64 {
+            const auto it = paths[p].find(path);
+            return path.empty() || it == paths[p].end() ? 0xFFFFFFFF : it->second;
+        };
+        const u64 at = 0x30 + p * 0x40;
+        SetLe(toc, at, packages[p].title_id, 8);
+        SetLe(toc, at + 0x08, p, 4);
+        SetLe(toc, at + 0x0C, pointer(packages[p].exefs), 4);
+        SetLe(toc, at + 0x10, pointer(packages[p].romfs), 4);
+        SetLe(toc, at + 0x14, packages[p].version, 4);
+        toc[at + 0x18] = static_cast<char>(packages[p].kind);
+    }
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        const u64 at = 0x30 + packages.size() * 0x40 + i * 0x18;
+        SetLe(toc, at, dir_names[i].first, 4);
+        SetLe(toc, at + 4, dir_names[i].second, 4);
+        SetLe(toc, at + 8, ranges[i].first, 4);
+        SetLe(toc, at + 12, ranges[i].second, 4);
+    }
+    for (std::size_t i = 0; i < files.size(); ++i) {
+        const u64 at = 0x30 + packages.size() * 0x40 + all.size() * 0x18 + i * 0x50;
+        const auto& content = files[i].second;
+        SetLe(toc, at, file_names[i].first, 4);
+        SetLe(toc, at + 4, file_names[i].second, 4);
+        SetLe(toc, at + 0x08, content.size(), 8);
+        SetLe(toc, at + 0x10, extents[i], 8);
+        SetLe(toc, at + 0x18, content.size(), 8);
+        const auto hash = Sha256(content);
+        std::copy(hash.begin(), hash.end(), toc.begin() + static_cast<std::ptrdiff_t>(at + 0x20));
+    }
+    for (std::size_t i = 0; i < children.size(); ++i) {
+        SetLe(toc, records + i * 4, children[i], 4);
+    }
+    toc.replace(pool_offset, pool.size(), pool);
+
+    std::string out(blob, '\0');
+    out.replace(0, 4, "NUP\x01");
+    SetLe(out, 0x04, 0x80, 2);
+    SetLe(out, 0x08, 0x80, 8);
+    SetLe(out, 0x10, toc.size(), 8);
+    const auto toc_hash = Sha256(toc);
+    std::copy(toc_hash.begin(), toc_hash.end(), out.begin() + 0x18);
+    SetLe(out, 0x38, blob, 8);
+    SetLe(out, 0x40, blob + data.size(), 8);
+    SetLe(out, 0x48, packages.size(), 4);
+    out.replace(0x80, toc.size(), toc);
+    return out + data;
 }
 
 } // namespace
@@ -876,6 +1047,154 @@ TEST_CASE("NUP packs the preferred edition program with its family DLC", "[nup]"
     REQUIRE(restored.GetRawBytes() == edition_bytes);
 }
 
+TEST_CASE("NUP writer boots consolidated program1 and retains the Switch 1 update ExeFS",
+          "[nup]") {
+    constexpr u64 Switch1 = 0x010015100B514000ULL;
+    constexpr u64 Edition = 0x040015100B514001ULL;
+    constexpr std::string_view LegacyName = "Wonder (Switch 1)";
+    constexpr std::string_view EditionName = "Super Mario Bros. Wonder - Nintendo Switch 2 Edition";
+    TempDir t;
+    const auto root = t.path / "Wonder";
+    const auto put_title = [](const fs::path& path, std::string_view name) {
+        FileSys::NACP control;
+        std::copy(name.begin(), name.end(),
+                  control.raw.language_entries.language_entries[0].application_name.begin());
+        const auto bytes = control.GetRawBytes();
+        Put(path, std::string_view{reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+    };
+    Put(root / "base/exefs/main", "Switch 1 base main");
+    Put(root / "base/exefs/main.npdm", Npdm(Switch1));
+    Put(root / "base/romfs/base.bin", "base data");
+    put_title(root / "base/control/control.nacp", LegacyName);
+
+    fs::path update = root / "updates/327680";
+    fs::path prefix = "program1";
+    SECTION("direct update") {}
+    SECTION("direct upgrade") {
+        update = root / "upgrade/327680";
+    }
+    SECTION("wrapped upgrade") {
+        update = root / "upgrade/327680";
+        prefix = "program/program1";
+    }
+    Put(update / "exefs/main", "Switch 1 update main");
+    Put(update / "exefs/main.npdm", NativeNpdm(Switch1));
+    Put(update / "romfs/update.bin", "Switch 1 update data");
+    put_title(update / "control/control.nacp", "Legacy update");
+    Put(update / prefix / "exefs/main", "Switch 2 edition main");
+    Put(update / prefix / "exefs/main.npdm", NativeNpdm(Edition));
+    Put(update / prefix / "romfs/System/RegionLangMask.txt", "edition romfs");
+    put_title(update / prefix / "control/Acd_1/control.nacp", EditionName);
+
+    const auto probed = FileSys::Nup::ProbeMetadata(root);
+    CHECK(probed.title_name == EditionName);
+
+    const auto archive = t.path / "Wonder.nup";
+    REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+    FileSys::RealVfsFilesystem real;
+    NupContainer nup{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+    REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+    const auto base = nup.FindBasePackage();
+    const auto selected_update = nup.FindEnabledUpdatePackage();
+    REQUIRE(base);
+    REQUIRE(selected_update);
+    CHECK(nup.GetPackages()[*base].title_id == Switch1);
+    CHECK(nup.GetPackages()[*selected_update].title_id == Edition);
+
+    const auto edition = Loader::SelectNupBootProgram(nup, std::nullopt);
+    REQUIRE(edition.exefs);
+    CHECK(Read(edition.exefs->GetFile("main")) == "Switch 2 edition main");
+    REQUIRE(edition.edition_romfs);
+    CHECK(edition.edition_romfs->GetFileRelative("System/RegionLangMask.txt"));
+    REQUIRE(nup.GetLegacyExeFSDir(*selected_update));
+    CHECK(Read(nup.GetLegacyExeFSDir(*selected_update)->GetFile("main")) ==
+          "Switch 1 update main");
+
+    const auto switch1 = Loader::SelectNupBootProgram(nup, 0);
+    REQUIRE(switch1.exefs);
+    CHECK(Read(switch1.exefs->GetFile("main")) == "Switch 1 update main");
+    CHECK(switch1.switch1_program);
+    CHECK_FALSE(switch1.base_romfs_only);
+    CHECK(switch1.edition_romfs == nullptr);
+    Loader::AppLoader_NUP edition_loader{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+    u64 program_id{};
+    REQUIRE(edition_loader.ReadProgramId(program_id) == Loader::ResultStatus::Success);
+    CHECK(program_id == Edition);
+    std::string title;
+    REQUIRE(edition_loader.ReadTitle(title) == Loader::ResultStatus::Success);
+    CHECK(title == EditionName);
+
+    Loader::AppLoader_NUP loader{real.OpenFile(archive.string(), FileSys::OpenMode::Read), 0};
+    REQUIRE(loader.ReadProgramId(program_id) == Loader::ResultStatus::Success);
+    CHECK(program_id == Switch1);
+    FileSys::NACP legacy_control;
+    REQUIRE(loader.ReadControlData(legacy_control) == Loader::ResultStatus::Success);
+    CHECK(legacy_control.GetApplicationName() == "Legacy update");
+    REQUIRE(loader.ReadTitle(title) == Loader::ResultStatus::Success);
+    CHECK(title == "Legacy update");
+    REQUIRE_FALSE(nup.GetPackages()[*base].nacp.empty());
+    const FileSys::NACP base_control{
+        std::make_shared<FileSys::VectorVfsFile>(nup.GetPackages()[*base].nacp, "control.nacp")};
+    CHECK(base_control.GetApplicationName() == LegacyName);
+    FileSys::VirtualFile romfs;
+    REQUIRE(loader.ReadRomFS(romfs) == Loader::ResultStatus::Success);
+    const auto tree = FileSys::ExtractRomFS(romfs);
+    REQUIRE(tree);
+    CHECK(tree->GetFile("base.bin"));
+    CHECK(tree->GetFile("update.bin"));
+    CHECK_FALSE(tree->GetFileRelative("System/RegionLangMask.txt"));
+}
+
+TEST_CASE("A wrapped upgrade keeps its executable and layered data beside a separate legacy update",
+          "[nup][edition-parity]") {
+    TempDir t;
+    constexpr u64 edition = TitleId + 1;
+    const auto legacy = FileSys::WithPlatformOf(TitleId, 0x0100000000000000ULL);
+    const auto root = t.path / "Game";
+    Put(root / "base/exefs/main", "base");
+    Put(root / "base/exefs/main.npdm", BootNpdm(legacy, false));
+    Put(root / "base/romfs/base", "base");
+    const auto upgrade = root / "upgrade/65536/program/program1";
+    Put(upgrade / "exefs/main", "native");
+    Put(upgrade / "exefs/main.npdm", BootNpdm(edition, true));
+    Put(upgrade / "romfs/shared", "native");
+    std::string version;
+    SECTION("equal version numbers") {
+        version = "65536";
+    }
+    SECTION("a newer legacy update") {
+        version = "131072";
+    }
+    const auto update = root / "updates" / version;
+    Put(update / "exefs/main", "legacy");
+    Put(update / "exefs/main.npdm", BootNpdm(legacy, false));
+    Put(update / "romfs/shared", "legacy");
+    Put(update / "romfs/update", "update");
+
+    const auto archive = t.path / "Parity.nup";
+    REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+    FileSys::RealVfsFilesystem real;
+    auto file = real.OpenFile(archive.string(), FileSys::OpenMode::Read);
+    for (auto index : {std::optional<std::size_t>{}, std::optional<std::size_t>{0}}) {
+        Loader::AppLoader_NUP loader{file, index};
+        u64 id{};
+        REQUIRE(loader.ReadProgramId(id) == Loader::ResultStatus::Success);
+        CHECK(id == (index ? legacy : edition));
+        FileSys::VirtualFile image;
+        REQUIRE(loader.ReadRomFS(image) == Loader::ResultStatus::Success);
+        const auto dir = FileSys::ExtractRomFS(image);
+        REQUIRE(dir);
+        CHECK(dir->GetFile("base"));
+        CHECK(dir->GetFile("update"));
+        REQUIRE(dir->GetFile("shared"));
+        CHECK(Read(dir->GetFile("shared")) == (index ? "legacy" : "native"));
+    }
+    const auto extracted = t.path / "unpacked";
+    REQUIRE(FileSys::Nup::ExtractNup(archive, extracted) == FileSys::Nup::PackResult::Success);
+    CHECK(fs::exists(extracted / "upgrade/65536/program/program1/exefs/main"));
+    CHECK(fs::exists(extracted / "updates" / version / "exefs/main"));
+}
+
 TEST_CASE("NUP falls back from incomplete edition programs", "[nup]") {
     TempDir t;
     const auto root = t.path / "Game";
@@ -910,6 +1229,35 @@ TEST_CASE("NUP falls back from incomplete edition programs", "[nup]") {
         REQUIRE(Read(nup.GetExeFSDir(*update)->GetFile("main")) == "update 2 main");
         REQUIRE(FileSys::Nup::DumpRootFromMain(root / "Base/ExeFS/main") == root);
     }
+}
+
+TEST_CASE("NUP writer does not promote an incomplete consolidated program1 ExeFS", "[nup]") {
+    constexpr u64 Switch1 = 0x010015100B514000ULL;
+    TempDir t;
+    const auto root = t.path / "Wonder";
+    Put(root / "base/exefs/main", "Switch 1 base main");
+    Put(root / "base/exefs/main.npdm", Npdm(Switch1));
+    Put(root / "base/romfs/base.bin", "base data");
+
+    const auto update = root / "updates/327680";
+    Put(update / "exefs/main", "Switch 1 update main");
+    Put(update / "exefs/main.npdm", NativeNpdm(Switch1));
+    Put(update / "romfs/update.bin", "Switch 1 update data");
+    Put(update / "program1/exefs/main", "incomplete edition main");
+    Put(update / "program1/romfs/System/RegionLangMask.txt", "orphan edition romfs");
+
+    const auto archive = t.path / "Wonder-incomplete.nup";
+    REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+    FileSys::RealVfsFilesystem real;
+    NupContainer nup{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+    REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+    const auto update_index = nup.FindEnabledUpdatePackage();
+    REQUIRE(update_index);
+    CHECK(nup.GetPackages()[*update_index].title_id == Switch1);
+    REQUIRE(nup.GetExeFSDir(*update_index));
+    CHECK(Read(nup.GetExeFSDir(*update_index)->GetFile("main")) == "Switch 1 update main");
+    CHECK(nup.GetEditionRomFSDir(*update_index) == nullptr);
+    CHECK(nup.GetLegacyExeFSDir(*update_index) == nullptr);
 }
 
 TEST_CASE("NUP boots program1 from a standalone legacy update", "[nup][nup-program1]") {
@@ -975,6 +1323,12 @@ TEST_CASE("NUP boots program1 from a standalone legacy update", "[nup][nup-progr
         FileSys::NACP restored;
         REQUIRE(loader.ReadControlData(restored) == Loader::ResultStatus::Success);
         REQUIRE(restored.GetDLCBaseTitleId() == legacy_id + 0x1000);
+        Loader::AppLoader_NUP legacy_loader{file, 0};
+        REQUIRE(legacy_loader.ReadProgramId(program_id) == Loader::ResultStatus::Success);
+        CHECK(program_id == legacy_id);
+        FileSys::VirtualFile legacy_romfs;
+        REQUIRE(legacy_loader.ReadRomFS(legacy_romfs) == Loader::ResultStatus::Success);
+        REQUIRE(Read(FileSys::ExtractRomFS(legacy_romfs)->GetFile("shared")) == "legacy data");
     }
 
     FileSys::VirtualFile romfs;
@@ -1629,6 +1983,315 @@ TEST_CASE("NUP reports Switch 2 Editions", "[nup]") {
     REQUIRE(editions(t.path / "plain.nup").empty());
 }
 
+TEST_CASE("NUP serves a Switch 2 Edition program1 RomFS and its nested upgrade pack",
+          "[nup]") {
+    constexpr u64 Edition = 0x040015100B514001ULL;
+    constexpr u64 UpgradePack = 0x010015100B515001ULL;
+    TempDir t;
+    FileSys::RealVfsFilesystem real;
+
+    SECTION("PackDump flattens the upgrade pack and records its RomFS") {
+        const auto root = t.path / "Wonder";
+        Put(root / "base/exefs/main", "nx main");
+        Put(root / "base/exefs/main.npdm", Npdm(Edition));
+        Put(root / "base/romfs/base.bin", "base");
+        const auto pack = root / "dlc/010015100B515001/0";
+        Put(pack / "base/program/0/romfs/old.bin", "old");
+        Put(pack / "updates/131072/program/0/romfs/System/HeapSize/Ounce.byml", "heap");
+        const auto archive = t.path / "Wonder.nup";
+        REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+
+        NupContainer nup{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+        REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+        const auto addons = nup.GetAddonRomFS(Edition);
+        REQUIRE(addons.size() == 1);
+        CHECK(addons.front().first == 0x040015100B515001ULL);
+        CHECK(addons.front().second->GetFileRelative("System/HeapSize/Ounce.byml"));
+    }
+
+    SECTION("a NupStudio archive keeps program1 and the nested upgrade pack") {
+        const auto archive = t.path / "Wonder.nup";
+        {
+            std::ofstream(archive, std::ios::binary) << BuildHandNup({
+                {Edition,
+                 0,
+                 0,
+                 "exefs",
+                 "romfs",
+                 {{"exefs/main", "nx main"},
+                  {"exefs/main.npdm", Npdm(Edition)},
+                  {"romfs/System/AddressTable", "nx"},
+                  {"romfs/base.bin", "base"}}},
+                {Edition,
+                 1,
+                 327680,
+                 "program1/exefs",
+                 "romfs",
+                 {{"exefs/main", "legacy update"},
+                  {"exefs/main.npdm", BootNpdm(0x010015100B514000ULL, false)},
+                  {"romfs/System/AddressTable", "nx update"},
+                  {"romfs/update.bin", "update"},
+                  {"program1/exefs/main", "native main"},
+                  {"program1/exefs/main.npdm", Npdm(Edition)},
+                  {"program1/romfs/System/RegionLangMask.txt", "mask"}}},
+                {UpgradePack,
+                 2,
+                 0,
+                 "",
+                 "",
+                 {{"base/program/0/romfs/old.bin", "old"},
+                  {"updates/65536/program/0/romfs/stale.bin", "stale"},
+                  {"updates/131072/program/0/romfs/System/HeapSize/Ounce.byml", "heap"},
+                  {"updates/notes/program/0/romfs/ignored.bin", "not a version"}}},
+            });
+        }
+        NupContainer nup{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+        REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+
+        const auto addons = nup.GetAddonRomFS(Edition);
+        REQUIRE(addons.size() == 1);
+        const auto& addon = addons.front().second;
+        CHECK(addon->GetFileRelative("System/HeapSize/Ounce.byml"));
+        CHECK_FALSE(addon->GetFile("old.bin"));
+        CHECK_FALSE(addon->GetFile("stale.bin"));
+        CHECK_FALSE(addon->GetFile("ignored.bin"));
+
+        const auto own = nup.GetEditionRomFSDir(1);
+        REQUIRE(own);
+        CHECK(own->GetFileRelative("System/RegionLangMask.txt"));
+        CHECK_FALSE(own->GetFileRelative("System/AddressTable"));
+        CHECK(nup.GetEditionRomFSDir(0) == nullptr);
+        CHECK(nup.GetEditionRomFSDir(2) == nullptr);
+        CHECK(nup.GetEditionRomFSDir(3) == nullptr);
+
+        Loader::AppLoader_NUP loader{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+        FileSys::VirtualFile romfs;
+        REQUIRE(loader.ReadRomFS(romfs) == Loader::ResultStatus::Success);
+        const auto tree = FileSys::ExtractRomFS(romfs);
+        REQUIRE(tree);
+        CHECK(tree->GetFileRelative("System/RegionLangMask.txt"));
+        CHECK_FALSE(tree->GetFileRelative("System/AddressTable"));
+        CHECK_FALSE(tree->GetFile("base.bin"));
+    }
+
+    SECTION("an add-on falls back to its base program and a plain program keeps merged data") {
+        const auto archive = t.path / "Plain.nup";
+        {
+            std::ofstream(archive, std::ios::binary) << BuildHandNup({
+                {Edition, 0, 0, "exefs", "romfs",
+                 {{"exefs/main", "main"},
+                  {"exefs/main.npdm", Npdm(Edition)},
+                  {"romfs/base.bin", "base"}}},
+                {Edition, 1, 65536, "exefs", "romfs",
+                 {{"exefs/main", "update main"},
+                  {"exefs/main.npdm", Npdm(Edition)},
+                  {"romfs/update.bin", "update"},
+                  {"program1/romfs/unused.bin", "not booted"}}},
+                {UpgradePack, 2, 0, "", "", {{"base/program/0/romfs/old.bin", "old"}}},
+            });
+        }
+        NupContainer nup{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+        REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+        const auto addons = nup.GetAddonRomFS(Edition);
+        REQUIRE(addons.size() == 1);
+        CHECK(addons.front().second->GetFile("old.bin"));
+        CHECK(nup.GetEditionRomFSDir(1) == nullptr);
+
+        Loader::AppLoader_NUP loader{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+        FileSys::VirtualFile romfs;
+        REQUIRE(loader.ReadRomFS(romfs) == Loader::ResultStatus::Success);
+        const auto tree = FileSys::ExtractRomFS(romfs);
+        REQUIRE(tree);
+        CHECK(tree->GetFile("base.bin"));
+        CHECK(tree->GetFile("update.bin"));
+    }
+}
+TEST_CASE("NUP ExecuteProgram into index 0 boots the Switch 1 program of an edition", "[nup]") {
+    constexpr u64 Edition = 0x040015100B514001ULL;
+    constexpr u64 Switch1 = 0x010015100B514000ULL;
+    TempDir t;
+    FileSys::RealVfsFilesystem real;
+    const auto build = [&](bool legacy_exefs, bool edition_romfs = true) {
+        std::map<std::string, std::string> update{
+            {"romfs/System/AddressTable", "nx update"},
+            {"romfs/update.bin", "update"},
+            {"program1/exefs/main", "native main"},
+            {"program1/exefs/main.npdm", Npdm(Edition)}};
+        if (edition_romfs) {
+            update["program1/romfs/System/RegionLangMask.txt"] = "mask";
+        }
+        if (legacy_exefs) {
+            update["exefs/main"] = "nx update main";
+            update["exefs/main.npdm"] = NativeNpdm(Switch1);
+        }
+        const auto archive = t.path / (legacy_exefs ? "Legacy.nup" : "NoLegacy.nup");
+        std::ofstream(archive, std::ios::binary) << BuildHandNup({
+            {Edition, 0, 0, "exefs", "romfs",
+             {{"exefs/main", "nx main"},
+              {"exefs/main.npdm", Npdm(Switch1)},
+              {"romfs/System/AddressTable", "nx"},
+              {"romfs/base.bin", "base"}}},
+            {Edition, 1, 327680, "program1/exefs", "romfs", update},
+        });
+        return archive;
+    };
+    const auto romfs_of = [](Loader::AppLoader_NUP& loader) {
+        FileSys::VirtualFile romfs;
+        REQUIRE(loader.ReadRomFS(romfs) == Loader::ResultStatus::Success);
+        auto tree = FileSys::ExtractRomFS(romfs);
+        REQUIRE(tree);
+        return tree;
+    };
+
+    SECTION("the update's legacy ExeFS with the merged data") {
+        const auto archive = build(true);
+        NupContainer nup{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+        REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+        CHECK(nup.GetLegacyExeFSDir(0) == nullptr);
+        REQUIRE(nup.GetLegacyExeFSDir(1));
+
+        for (const auto index : {std::optional<std::size_t>{}, std::optional<std::size_t>{1}}) {
+            const auto edition = Loader::SelectNupBootProgram(nup, index);
+            REQUIRE(edition.exefs);
+            CHECK(Read(edition.exefs->GetFile("main")) == "native main");
+            CHECK(edition.edition_romfs);
+            CHECK_FALSE(edition.switch1_program);
+        }
+        const auto switch1 = Loader::SelectNupBootProgram(nup, 0);
+        REQUIRE(switch1.exefs);
+        CHECK(Read(switch1.exefs->GetFile("main")) == "nx update main");
+        CHECK(switch1.switch1_program);
+        CHECK_FALSE(switch1.base_romfs_only);
+        CHECK(switch1.edition_romfs == nullptr);
+
+        Loader::AppLoader_NUP loader{real.OpenFile(archive.string(), FileSys::OpenMode::Read), 0};
+        u64 program_id{};
+        REQUIRE(loader.ReadProgramId(program_id) == Loader::ResultStatus::Success);
+        CHECK(program_id == Switch1);
+        const auto tree = romfs_of(loader);
+        CHECK(tree->GetFile("base.bin"));
+        CHECK(tree->GetFile("update.bin"));
+        CHECK(tree->GetFileRelative("System/AddressTable"));
+        CHECK_FALSE(tree->GetFileRelative("System/RegionLangMask.txt"));
+    }
+
+    SECTION("without it the base program runs with the base data only") {
+        const auto archive = build(false);
+        NupContainer nup{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+        REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+        CHECK(nup.GetLegacyExeFSDir(1) == nullptr);
+        const auto switch1 = Loader::SelectNupBootProgram(nup, 0);
+        REQUIRE(switch1.exefs);
+        CHECK(Read(switch1.exefs->GetFile("main")) == "nx main");
+        CHECK(switch1.switch1_program);
+        CHECK(switch1.base_romfs_only);
+
+        Loader::AppLoader_NUP loader{real.OpenFile(archive.string(), FileSys::OpenMode::Read), 0};
+        u64 program_id{};
+        REQUIRE(loader.ReadProgramId(program_id) == Loader::ResultStatus::Success);
+        CHECK(program_id == 0x040015100B514000ULL);
+        const auto tree = romfs_of(loader);
+        CHECK(tree->GetFile("base.bin"));
+        CHECK_FALSE(tree->GetFile("update.bin"));
+    }
+
+    SECTION("edition data overlays base and update when there is no adjacent legacy ExeFS") {
+        auto archive = build(false);
+        Loader::AppLoader_NUP loader{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+        const auto tree = romfs_of(loader);
+        CHECK(tree->GetFileRelative("System/RegionLangMask.txt"));
+        CHECK(tree->GetFile("update.bin"));
+        CHECK(tree->GetFile("base.bin"));
+    }
+
+    SECTION("each numbered base boots with its own metadata and RomFS") {
+        const auto archive = t.path / "Numbered.nup";
+        std::ofstream(archive, std::ios::binary) << BuildHandNup({
+            {Edition,
+             0,
+             0,
+             "exefs",
+             "romfs",
+             {{"exefs/main", "one"},
+              {"exefs/main.npdm", BootNpdm(Edition, true)},
+              {"romfs/one", "one"}}},
+            {Edition + 1,
+             0,
+             0,
+             "exefs",
+             "romfs",
+             {{"exefs/main", "two"},
+              {"exefs/main.npdm", BootNpdm(Edition + 1, true)},
+              {"romfs/two", "two"}}},
+        });
+        auto file = real.OpenFile(archive.string(), FileSys::OpenMode::Read);
+        Loader::AppLoader_NUP loader{file, 2};
+        u64 id{};
+        REQUIRE(loader.ReadProgramId(id) == Loader::ResultStatus::Success);
+        CHECK(id == Edition + 1);
+        const auto tree = romfs_of(loader);
+        CHECK(tree->GetFile("two"));
+        CHECK_FALSE(tree->GetFile("one"));
+        for (const std::size_t absent : {0, 3}) {
+            Loader::AppLoader_NUP missing{file, absent};
+            CHECK(missing.ReadProgramId(id) != Loader::ResultStatus::Success);
+        }
+    }
+
+    SECTION("program index zero still selects the legacy ExeFS without an edition RomFS") {
+        const auto archive = build(true, false);
+        NupContainer nup{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+        REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+        CHECK(nup.IsEditionProgram(1));
+        CHECK(nup.GetEditionRomFSDir(1) == nullptr);
+        const auto edition = Loader::SelectNupBootProgram(nup, std::nullopt);
+        CHECK(edition.edition_program);
+        REQUIRE(edition.exefs);
+        CHECK(Read(edition.exefs->GetFile("main")) == "native main");
+
+        const auto switch1 = Loader::SelectNupBootProgram(nup, 0);
+        REQUIRE(switch1.exefs);
+        CHECK(Read(switch1.exefs->GetFile("main")) == "nx update main");
+        CHECK(switch1.switch1_program);
+        CHECK_FALSE(switch1.base_romfs_only);
+    }
+
+    SECTION("program index zero falls back to the base ExeFS without an edition RomFS") {
+        const auto archive = build(false, false);
+        NupContainer nup{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+        REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+        CHECK(nup.IsEditionProgram(1));
+        CHECK(nup.GetEditionRomFSDir(1) == nullptr);
+
+        const auto switch1 = Loader::SelectNupBootProgram(nup, 0);
+        REQUIRE(switch1.exefs);
+        CHECK(Read(switch1.exefs->GetFile("main")) == "nx main");
+        CHECK(switch1.switch1_program);
+        CHECK(switch1.base_romfs_only);
+
+        Loader::AppLoader_NUP loader{real.OpenFile(archive.string(), FileSys::OpenMode::Read), 0};
+        FileSys::VirtualFile romfs;
+        REQUIRE(loader.ReadRomFS(romfs) == Loader::ResultStatus::Success);
+        const auto tree = FileSys::ExtractRomFS(romfs);
+        REQUIRE(tree);
+        CHECK(tree->GetFile("base.bin"));
+        CHECK_FALSE(tree->GetFile("update.bin"));
+    }
+
+    SECTION("a program that is not an edition ignores the switch") {
+        const auto archive = t.path / "Plain.nup";
+        std::ofstream(archive, std::ios::binary) << BuildHandNup({
+            {Switch1, 0, 0, "exefs", "romfs",
+             {{"exefs/main", "main"}, {"exefs/main.npdm", Npdm(Switch1)}, {"romfs/a", "a"}}},
+        });
+        NupContainer nup{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+        const auto boot = Loader::SelectNupBootProgram(nup, 0);
+        REQUIRE(boot.exefs);
+        CHECK(Read(boot.exefs->GetFile("main")) == "main");
+        CHECK_FALSE(boot.switch1_program);
+    }
+}
+
 namespace {
 // Reports a fixed file type and RomFS result, for the RomFS dump source selection.
 class FixedRomFSLoader final : public Loader::AppLoader {
@@ -1651,6 +2314,41 @@ private:
     Loader::FileType type;
     Loader::ResultStatus status;
 };
+
+FileSys::VirtualFile ControlNca(u64 id, std::string_view version,
+                                std::string nacp_name = "control.nacp") {
+    FileSys::NACP nacp;
+    nacp.raw.user_account_switch_lock = true;
+    std::copy(version.begin(), version.end(), nacp.raw.version_string.begin());
+    auto directory =
+        std::make_shared<FileSys::VectorVfsDirectory>(std::vector<FileSys::VirtualFile>{
+            std::make_shared<FileSys::VectorVfsFile>(nacp.GetRawBytes(), std::move(nacp_name))});
+    const auto romfs = FileSys::CreateRomFS(directory)->ReadAllBytes();
+
+    FileSys::NcaHeader header{};
+    header.magic = FileSys::NcaHeader::MagicDecrypted;
+    header.content_type = FileSys::NcaHeader::ContentType::Control;
+    header.program_id = id;
+    header.sdk_addon_version = 0x000C0000;
+    header.fs_info[0].start_sector = 6;
+    header.fs_info[0].end_sector = 6 + static_cast<u32>((0x1000 + romfs.size() + 0x1FF) / 0x200);
+    FileSys::NcaFsHeader fs{};
+    fs.version = 2;
+    fs.fs_type = FileSys::NcaFsHeader::FsType::RomFs;
+    fs.hash_type = FileSys::NcaFsHeader::HashType::HierarchicalSha256Hash;
+    fs.encryption_type = FileSys::NcaFsHeader::EncryptionType::None;
+    auto& sha = fs.hash_data.hierarchical_sha256_data;
+    sha.hash_block_size = 0x1000;
+    sha.hash_layer_count = 2;
+    sha.hash_layer_region[0].size = 0x20;
+    sha.hash_layer_region[1].offset = 0x1000;
+    sha.hash_layer_region[1].size = romfs.size();
+    std::vector<u8> nca(std::size_t{header.fs_info[0].end_sector} * 0x200);
+    std::memcpy(nca.data(), &header, sizeof(header));
+    std::memcpy(nca.data() + sizeof(header), &fs, sizeof(fs));
+    std::memcpy(nca.data() + 0x1C00, romfs.data(), romfs.size());
+    return std::make_shared<FileSys::VectorVfsFile>(std::move(nca), "control.nca");
+}
 } // namespace
 
 TEST_CASE("NUP RomFS dumps come from the loader with the enabled update merged", "[nup]") {
@@ -1735,6 +2433,19 @@ TEST_CASE("NUP boots the program that matches its base", "[nup][boot-inputs]") {
     u64 program_id{};
     REQUIRE(loader.ReadProgramId(program_id) == Loader::ResultStatus::Success);
     CHECK(program_id == edition_program);
+    for (const std::size_t index : {0, 1, 2}) {
+        CAPTURE(index, base_switch2, base_exefs);
+        Loader::AppLoader_NUP selected{vfs.OpenFile(archive.string(), FileSys::OpenMode::Read),
+                                       index};
+        if (index == 2 || (!base_exefs && index == 0)) {
+            CHECK(selected.ReadProgramId(program_id) != Loader::ResultStatus::Success);
+            continue;
+        }
+        REQUIRE(selected.ReadProgramMetadata(metadata) == Loader::ResultStatus::Success);
+        CHECK(metadata.GetTitleID() == (index == 1 ? edition_program : legacy_program));
+        REQUIRE(selected.ReadProgramId(program_id) == Loader::ResultStatus::Success);
+        CHECK(program_id == metadata.GetTitleID());
+    }
 }
 
 TEST_CASE("PackDump preserves control metadata owned by an update", "[nup][nup-update-control]") {
@@ -1958,24 +2669,9 @@ TEST_CASE("Home Menu launch ownership survives child and same-title relaunch", "
     constexpr u64 child_id = 0x0400000000001003ULL;
     constexpr u64 legacy_id = 0x0100ABCD00018000ULL;
     constexpr u64 addon_id = TitleId + 0x1001;
-    std::string nso(0x10C, '\0');
-    nso.replace(0, 4, "NSO0");
-    for (u32 segment = 0; segment < 3; ++segment) {
-        SetLe(nso, 0x10 + segment * 0x10, 0x100 + segment * 4, 4);
-        SetLe(nso, 0x14 + segment * 0x10, segment * 0x1000, 4);
-        SetLe(nso, 0x18 + segment * 0x10, 4, 4);
-    }
-    SetLe(nso, 0x100, 0x14000000, 4);
-    const auto write_program = [&](const fs::path& path, u64 id, bool native,
-                                   u32 stack = 0x4000) {
-        auto npdm = BootNpdm(id, native);
-        SetLe(npdm, 0xC, 7, 1);
-        SetLe(npdm, 0xE, 44, 1);
-        SetLe(npdm, 0x1C, stack, 4);
-        const auto shift = native ? 0x100 : 0;
-        SetLe(npdm, 0x43C + shift, 8, 4);
-        SetLe(npdm, 0x460 + shift, 0x30043F7, 4);
-        SetLe(npdm, 0x464 + shift, (64U << 16) | 0x7FFF, 4);
+    const auto nso = RunnableNso();
+    const auto write_program = [&](const fs::path& path, u64 id, bool native, u32 stack = 0x4000) {
+        const auto npdm = RunnableNpdm(id, native, stack);
         Put(path / "exefs/main.npdm", npdm);
         Put(path / "exefs/main", nso);
         Put(path / "romfs/file", "romfs");
@@ -2004,7 +2700,7 @@ TEST_CASE("Home Menu launch ownership survives child and same-title relaunch", "
     write_program(t.path / "Legacy", legacy_id, false);
     constexpr u64 failed_id = TitleId + 0x4000;
     write_program(t.path / "Failed", failed_id, true, 0xFFFFF000);
-    constexpr u64 loose_id = TitleId + 0x2000;
+    constexpr u64 loose_id = TitleId + 0x2001;
     write_program(t.path / "Loose", loose_id, true);
     write_control(t.path / "Loose/control/Acd_1/control.nacp", false, 0, "3.0.0");
     Put(t.path / "Loose/control/Acd_1/icon_AmericanEnglish.dat", "loose-icon");
@@ -2276,38 +2972,8 @@ TEST_CASE("Home Menu launch ownership survives child and same-title relaunch", "
     };
 
     const auto add_installed_control = [&](u64 id, std::string_view version) {
-        FileSys::NACP nacp;
-        nacp.raw.user_account_switch_lock = true;
-        std::copy(version.begin(), version.end(), nacp.raw.version_string.begin());
-        auto directory = std::make_shared<FileSys::VectorVfsDirectory>(
-            std::vector<FileSys::VirtualFile>{std::make_shared<FileSys::VectorVfsFile>(
-                nacp.GetRawBytes(), "control.nacp")});
-        const auto romfs = FileSys::CreateRomFS(directory)->ReadAllBytes();
-
-        FileSys::NcaHeader header{};
-        header.magic = FileSys::NcaHeader::MagicDecrypted;
-        header.content_type = FileSys::NcaHeader::ContentType::Control;
-        header.program_id = id;
-        header.sdk_addon_version = 0x000C0000;
-        header.fs_info[0].start_sector = 6;
-        header.fs_info[0].end_sector = 6 + static_cast<u32>((0x1000 + romfs.size() + 0x1FF) / 0x200);
-        FileSys::NcaFsHeader fs{};
-        fs.version = 2;
-        fs.fs_type = FileSys::NcaFsHeader::FsType::RomFs;
-        fs.hash_type = FileSys::NcaFsHeader::HashType::HierarchicalSha256Hash;
-        fs.encryption_type = FileSys::NcaFsHeader::EncryptionType::None;
-        auto& sha = fs.hash_data.hierarchical_sha256_data;
-        sha.hash_block_size = 0x1000;
-        sha.hash_layer_count = 2;
-        sha.hash_layer_region[0].size = 0x20;
-        sha.hash_layer_region[1].offset = 0x1000;
-        sha.hash_layer_region[1].size = romfs.size();
-        std::vector<u8> nca(std::size_t{header.fs_info[0].end_sector} * 0x200);
-        std::memcpy(nca.data(), &header, sizeof(header));
-        std::memcpy(nca.data() + sizeof(header), &fs, sizeof(fs));
-        std::memcpy(nca.data() + 0x1C00, romfs.data(), romfs.size());
-        installed.AddEntry(FileSys::TitleType::Application, FileSys::ContentRecordType::Control,
-                           id, std::make_shared<FileSys::VectorVfsFile>(std::move(nca), "control.nca"));
+        installed.AddEntry(FileSys::TitleType::Application, FileSys::ContentRecordType::Control, id,
+                           ControlNca(id, version));
     };
 
     add_installed_control(loose_id, "9.0.0");
@@ -2321,6 +2987,42 @@ TEST_CASE("Home Menu launch ownership survives child and same-title relaunch", "
     const auto loose_raw = system.GetProcessControlData(loose_applet->aruid.pid);
     REQUIRE(loose_raw);
     CHECK(loose_raw->GetVersionString() == "3.0.0");
+    loose_applet->launch_file = positive_loose;
+    REQUIRE(loose_applet->process->Run());
+    SCOPE_EXIT {
+        finish_guest_threads(*loose_applet->process);
+    };
+    std::optional<std::pair<std::size_t, u64>> loose_callback;
+    system.RegisterExecuteProgramCallback(
+        [&](std::size_t index, auto target) { loose_callback.emplace(index, target->id); });
+    system.GetUserChannel() = {{0x42}};
+    loose_applet->user_channel_launch_parameter = {{0x99}};
+    const std::vector<std::vector<u8>> live_channel{{0x42}};
+    for (const auto command : {12U, 120U}) {
+        const auto target = FileSys::GetBaseTitleIDWithProgramIndex(loose_id, 2);
+        const auto kind = static_cast<u64>(ProgramSpecifyKind::ExecuteProgram);
+        REQUIRE(call_accessor(loose_functions, command, nullptr, command == 12 ? target : kind,
+                              2) == ResultApplicationRecordNotFound.raw);
+        CHECK_FALSE(loose_callback);
+        CHECK(system.GetUserChannel() == live_channel);
+        CHECK(loose_applet->process->IsRunning());
+        CHECK(kernel.GetProcessByProcessId(loose_applet->aruid.pid).GetPointerUnsafe() ==
+              loose_applet->process->GetHandle());
+    }
+    REQUIRE(call_accessor(loose_functions, 123) == ResultSuccess.raw);
+    for (const auto command : {12U, 120U}) {
+        loose_callback.reset();
+        REQUIRE(call_accessor(
+                    loose_functions, command, nullptr,
+                    command == 12 ? 0 : static_cast<u64>(ProgramSpecifyKind::RestartProgram)) ==
+                ResultSuccess.raw);
+        REQUIRE(loose_callback);
+        CHECK(loose_callback->first == 1);
+        CHECK(loose_callback->second == loose_id);
+        CHECK(system.GetUserChannel() == loose_applet->user_channel_launch_parameter);
+    }
+    system.RegisterExecuteProgramCallback({});
+    finish_guest_threads(*loose_applet->process);
     loose_applet->process->Finalize();
 
     {
@@ -2523,7 +3225,8 @@ TEST_CASE("Home Menu launch ownership survives child and same-title relaunch", "
     CHECK_FALSE(create(source.file, TitleId, source.slot));
     CHECK(system.GetProcessControlData(pid));
     std::optional<std::size_t> dispatched_index;
-    system.RegisterExecuteProgramCallback([&](std::size_t index) { dispatched_index = index; });
+    system.RegisterExecuteProgramCallback(
+        [&](std::size_t index, auto) { dispatched_index = index; });
     const auto restart_command = static_cast<u64>(ProgramSpecifyKind::RestartProgram);
     const auto execute_command = static_cast<u64>(ProgramSpecifyKind::ExecuteProgram);
     system.GetUserChannel() = {{0x42}};
@@ -2623,9 +3326,6 @@ TEST_CASE("Home Menu launch ownership survives child and same-title relaunch", "
     CHECK(call_accessor(*native_loose_access, 25) == ResultSuccess.raw);
     CHECK(filesystem.ListProcessBootContent(legacy_pid,
                                             FileSys::ContentRecordType::Data).empty());
-    REQUIRE(call_accessor(loose_functions, 120, nullptr, execute_command, 2) == ResultSuccess.raw);
-    REQUIRE(dispatched_index);
-    CHECK(*dispatched_index == 2);
     system.RegisterExecuteProgramCallback({});
 
     {
@@ -2684,5 +3384,2734 @@ TEST_CASE("Home Menu launch ownership survives child and same-title relaunch", "
             }
             CHECK(call_accessor(*observed_accessor, 30) == completed_result.raw);
         }
+    }
+}
+
+namespace {
+
+FileSys::VirtualFile ProgramNca(u64 header_id, std::optional<u64> code_id, u32 stack = 0x4000) {
+    FileSys::NcaHeader header{};
+    header.magic = FileSys::NcaHeader::MagicDecrypted;
+    header.content_type = FileSys::NcaHeader::ContentType::Program;
+    header.program_id = header_id;
+    header.sdk_addon_version = 0x000C0000;
+    std::vector<u8> bytes(0xc00);
+    if (code_id) {
+        auto npdm = RunnableNpdm(*code_id, *code_id >> 56 == 4, stack);
+        const auto nso = RunnableNso();
+        const std::string names{"main\0main.npdm\0", 15};
+        std::string pfs(0x40, '\0');
+        pfs.replace(0, 4, "PFS0");
+        SetLe(pfs, 4, 2, 4);
+        SetLe(pfs, 8, names.size(), 4);
+        SetLe(pfs, 0x18, nso.size(), 8);
+        SetLe(pfs, 0x28, nso.size(), 8);
+        SetLe(pfs, 0x30, npdm.size(), 8);
+        SetLe(pfs, 0x38, 5, 4);
+        pfs += names + nso + npdm;
+        header.fs_info[0].start_sector = 6;
+        header.fs_info[0].end_sector = (0x1C00 + pfs.size() + 0x1ff) / 0x200;
+        bytes.resize(size_t{header.fs_info[0].end_sector} * 0x200);
+        FileSys::NcaFsHeader fs{};
+        fs.version = 2;
+        fs.fs_type = FileSys::NcaFsHeader::FsType::PartitionFs;
+        fs.hash_type = FileSys::NcaFsHeader::HashType::HierarchicalSha256Hash;
+        fs.encryption_type = FileSys::NcaFsHeader::EncryptionType::None;
+        auto& sha = fs.hash_data.hierarchical_sha256_data;
+        sha.hash_block_size = 0x1000;
+        sha.hash_layer_count = 2;
+        sha.hash_layer_region[0].size = 0x20;
+        sha.hash_layer_region[1].offset = 0x1000;
+        sha.hash_layer_region[1].size = pfs.size();
+        std::memcpy(bytes.data() + sizeof(header), &fs, sizeof(fs));
+        std::memcpy(bytes.data() + 0x1C00, pfs.data(), pfs.size());
+    }
+    std::memcpy(bytes.data(), &header, sizeof(header));
+    return std::make_shared<FileSys::VectorVfsFile>(std::move(bytes), "program.nca");
+}
+
+enum class UpdateContents { None, Data, Program };
+enum class EditionLayout { Flat, Numbered, Direct, Wrapped };
+constexpr u64 MatrixLegacy = 0x0100ABCD00010000ULL;
+constexpr u64 MatrixEdition = TitleId + 1;
+
+struct EditionCase {
+    bool native_base;
+    UpdateContents legacy;
+    UpdateContents edition;
+    EditionLayout layout;
+    bool equal_version;
+    unsigned controls;
+
+    bool sibling;
+
+    u32 LegacyVersion() const {
+        return equal_version ? 65536 : 131072;
+    }
+};
+
+struct ExpectedProgram {
+    u64 id;
+    std::string code;
+    std::string control;
+    std::map<std::string, std::string> files;
+    std::map<std::string, std::string> legacy_files;
+};
+
+std::optional<ExpectedProgram> EditionOracle(const EditionCase& c, bool allow_edition,
+                                             bool allow_legacy, std::optional<size_t> requested) {
+    const bool edition_code = allow_edition && c.edition == UpdateContents::Program;
+    const bool legacy_code = allow_legacy && c.legacy == UpdateContents::Program;
+    const bool native = requested.value_or(edition_code || c.native_base) == 1;
+    if (requested.value_or(0) > 1 || (native && !edition_code && !c.native_base) ||
+        (!native && !legacy_code && !(allow_edition && c.sibling) && c.native_base)) {
+        return {};
+    }
+    const bool adjacent = allow_edition && c.sibling;
+    const bool edition_data = native && allow_edition && c.edition != UpdateContents::None;
+    const bool legacy_data = (allow_legacy && c.legacy != UpdateContents::None) || adjacent;
+    ExpectedProgram expected{native ? MatrixEdition : MatrixLegacy,
+                             native ? (edition_code ? "native" : "base")
+                                    : (legacy_code || adjacent ? "legacy" : "base"),
+                             c.controls & 1 ? "base" : ""};
+    if (native && edition_data && (c.controls & 4)) {
+        expected.control = "native";
+    } else if (!native && legacy_data && (c.controls & 2)) {
+        expected.control = "legacy";
+    }
+    expected.legacy_files = {{"base", "base"}, {"shared", "base"}};
+    if (legacy_data) {
+        expected.legacy_files["legacy"] = "legacy";
+        expected.legacy_files["shared"] = "legacy";
+    }
+    if (!(native && adjacent)) {
+        expected.files = expected.legacy_files;
+    }
+    if (edition_data) {
+        expected.files["native"] = "native";
+        expected.files["shared"] = "native";
+    }
+    return expected;
+}
+
+void WriteMatrixContent(const fs::path& path, std::string name, bool program, bool control,
+                        u64 id) {
+    Put(path / "romfs" / name, name);
+    Put(path / "romfs/shared", name);
+    if (program) {
+        Put(path / "exefs/main", name);
+        Put(path / "exefs/main.npdm", BootNpdm(id, (id >> 56) == 4));
+    }
+    if (control) {
+        FileSys::NACP nacp;
+        auto& entry = nacp.raw.language_entries.language_entries[0];
+        std::copy(name.begin(), name.end(), entry.application_name.begin());
+        nacp.raw.save_data_owner_id = 0xCAFE0000 + static_cast<u8>(name.front());
+        const auto bytes = nacp.GetRawBytes();
+        Put(path / "control.nacp", {reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+    }
+}
+
+void WriteMatrixDump(const fs::path& root, const EditionCase& c) {
+    WriteMatrixContent(root / "base", "base", true, c.controls & 1,
+                       c.native_base ? MatrixEdition : MatrixLegacy);
+    if (c.legacy != UpdateContents::None) {
+        WriteMatrixContent(root / "updates" / std::to_string(c.LegacyVersion()), "legacy",
+                           c.legacy == UpdateContents::Program, c.controls & 2, MatrixLegacy);
+    }
+    if (c.edition != UpdateContents::None) {
+        const auto upgrade = root / "upgrade/65536";
+        const auto flat = !c.equal_version && c.edition == UpdateContents::Program
+                              ? root / "updates/65536"
+                              : upgrade;
+        const std::array<fs::path, 4> paths = {flat, upgrade / "program/1", upgrade / "program1",
+                                               upgrade / "program/program1"};
+        WriteMatrixContent(paths[static_cast<size_t>(c.layout)], "native",
+                           c.edition == UpdateContents::Program, c.controls & 4, MatrixEdition);
+        if (c.sibling) {
+            WriteMatrixContent(upgrade / "program/0", "legacy", true, c.controls & 2, MatrixLegacy);
+        }
+    }
+}
+
+}
+
+namespace {
+
+FileSys::VirtualFile PartitionNca(u64 id, FileSys::NcaHeader::ContentType type,
+                                  const std::vector<std::pair<std::string, std::string>>& files,
+                                  std::string name) {
+    std::string pfs(0x10 + 0x18 * files.size(), '\0');
+    std::string names, data;
+    pfs.replace(0, 4, "PFS0");
+    SetLe(pfs, 4, files.size(), 4);
+    for (size_t i = 0; i < files.size(); ++i) {
+        SetLe(pfs, 0x10 + 0x18 * i, data.size(), 8);
+        SetLe(pfs, 0x18 + 0x18 * i, files[i].second.size(), 8);
+        SetLe(pfs, 0x20 + 0x18 * i, names.size(), 4);
+        names += files[i].first + '\0';
+        data += files[i].second;
+    }
+    SetLe(pfs, 8, names.size(), 4);
+    pfs += names + data;
+    FileSys::NcaHeader header{};
+    header.magic = FileSys::NcaHeader::MagicDecrypted;
+    header.content_type = type;
+    header.program_id = id;
+    header.sdk_addon_version = 0x000C0000;
+    header.fs_info[0].start_sector = 6;
+    header.fs_info[0].end_sector = (0x1C00 + pfs.size() + 0x1ff) / 0x200;
+    std::vector<u8> bytes(size_t{header.fs_info[0].end_sector} * 0x200);
+    FileSys::NcaFsHeader fs{};
+    fs.version = 2;
+    fs.fs_type = FileSys::NcaFsHeader::FsType::PartitionFs;
+    fs.hash_type = FileSys::NcaFsHeader::HashType::HierarchicalSha256Hash;
+    fs.encryption_type = FileSys::NcaFsHeader::EncryptionType::None;
+    auto& sha = fs.hash_data.hierarchical_sha256_data;
+    sha.hash_block_size = 0x1000;
+    sha.hash_layer_count = 2;
+    sha.hash_layer_region[0].size = 0x20;
+    sha.hash_layer_region[1].offset = 0x1000;
+    sha.hash_layer_region[1].size = pfs.size();
+    std::memcpy(bytes.data(), &header, sizeof(header));
+    std::memcpy(bytes.data() + sizeof(header), &fs, sizeof(fs));
+    std::memcpy(bytes.data() + 0x1C00, pfs.data(), pfs.size());
+    return std::make_shared<FileSys::VectorVfsFile>(std::move(bytes), std::move(name));
+}
+
+FileSys::VirtualFile ProgramNsp(const std::vector<u64>& ids) {
+    std::vector<FileSys::VirtualFile> files;
+    for (size_t index = 0; index < ids.size(); ++index) {
+        FileSys::CNMTHeader header{};
+        header.title_id = ids[index];
+        header.type = FileSys::TitleType::Application;
+        header.table_offset = sizeof(FileSys::OptionalHeader);
+        header.number_content_entries = 1;
+        FileSys::ContentRecord record{};
+        record.nca_id.fill(static_cast<u8>(0x31 + index));
+        record.type = FileSys::ContentRecordType::Program;
+        const auto meta = FileSys::CNMT{header, {}, {record}, {}}.Serialize();
+        files.push_back(PartitionNca(ids[index], FileSys::NcaHeader::ContentType::Meta,
+                                     {{"Application.cnmt", {meta.begin(), meta.end()}}},
+                                     fmt::format("meta{}.cnmt.nca", index)));
+        files.push_back(std::make_shared<FileSys::VectorVfsFile>(
+            ProgramNca(ids[index], ids[index])->ReadAllBytes(),
+            Common::HexToString(record.nca_id, false) + ".nca"));
+    }
+    return FileSys::BuildPartitionFile("programs.nsp", files);
+}
+
+using SwitchView =
+    std::tuple<u64, bool, std::string, u64, u32, Loader::ResultStatus, std::vector<u8>,
+               Loader::ResultStatus, std::map<std::string, std::string>,
+               std::vector<std::tuple<std::string, u32, bool>>>;
+
+std::string StreamedSha256(const FileSys::VirtualFile& file) {
+    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> context{EVP_MD_CTX_new(),
+                                                                    EVP_MD_CTX_free};
+    REQUIRE(EVP_DigestInit_ex(context.get(), EVP_sha256(), nullptr) == 1);
+    std::vector<u8> block(1 << 20);
+    for (size_t offset = 0; offset < file->GetSize();) {
+        const size_t read = file->Read(block.data(), block.size(), offset);
+        REQUIRE(read > 0);
+        REQUIRE(EVP_DigestUpdate(context.get(), block.data(), read) == 1);
+        offset += read;
+    }
+    std::array<u8, 32> digest{};
+    unsigned int length{};
+    REQUIRE(EVP_DigestFinal_ex(context.get(), digest.data(), &length) == 1);
+    return Common::HexToString(digest, false);
+}
+
+void HashTree(const FileSys::VirtualDir& dir, const std::string& prefix,
+              std::map<std::string, std::string>& out) {
+    if (dir == nullptr)
+        return;
+    for (const auto& file : dir->GetFiles())
+        out[prefix + file->GetName()] = StreamedSha256(file);
+    for (const auto& sub : dir->GetSubdirectories())
+        HashTree(sub, prefix + sub->GetName() + "/", out);
+}
+
+std::optional<SwitchView> ViewOfSwitch(const std::shared_ptr<Loader::ProgramLaunch>& launch,
+                                       bool contents = true) {
+    if (!launch)
+        return std::nullopt;
+    auto& loader = *launch->loader;
+    FileSys::ProgramMetadata meta;
+    const bool npdm = loader.ReadProgramMetadata(meta) == Loader::ResultStatus::Success;
+    FileSys::NACP control;
+    const auto control_status = loader.ReadControlData(control);
+    FileSys::VirtualFile data;
+    const auto rom_status = loader.ReadRomFS(data);
+    std::vector<std::tuple<std::string, u32, bool>> rows;
+    for (const auto& patch : launch->patches)
+        rows.emplace_back(patch.name, patch.numeric_version, patch.enabled);
+    return SwitchView{launch->id,
+                      launch->switch2,
+                      loader.GetFile() ? loader.GetFile()->GetFullPath() : std::string{},
+                      npdm ? meta.GetTitleID() : 0,
+                      npdm ? meta.GetMainThreadStackSize() : 0,
+                      control_status,
+                      control.GetRawBytes(),
+                      rom_status,
+                      [&] {
+                          std::map<std::string, std::string> tree;
+                          if (data && contents)
+                              tree = PackedTree(FileSys::ExtractRomFS(data));
+                          else if (data)
+                              HashTree(FileSys::ExtractRomFS(data), "", tree);
+                          return tree;
+                      }(),
+                      rows};
+}
+
+}
+
+TEST_CASE("Packed edition programs follow the selection matrix", "[nup][edition-matrix]") {
+    ScopedSystemTestContext environment;
+    Core::System system;
+    system.Initialize();
+    auto& kernel = system.Kernel();
+    Kernel::KThread bootstrap{kernel};
+    REQUIRE(Kernel::KThread::InitializeDummyThread(system, &bootstrap, nullptr).IsSuccess());
+    kernel.SetCurrentEmuThread(&bootstrap);
+    kernel.Initialize();
+    SCOPE_EXIT {
+        system.CoreTiming().ClearPendingEvents();
+        kernel.Shutdown();
+        kernel.SetCurrentEmuThread(nullptr);
+        kernel.UnregisterKernelObject(&bootstrap);
+    };
+    auto* process = Kernel::KProcess::Create(kernel);
+    REQUIRE(process
+                ->Initialize(kernel, Kernel::Svc::CreateProcessParameter{},
+                             kernel.GetSystemResourceLimit(), false)
+                .IsSuccess());
+    Kernel::KProcess::Register(kernel, process);
+    kernel.AppendNewProcess(process);
+    SCOPE_EXIT {
+        kernel.RemoveProcess(process);
+        process->Close(kernel);
+    };
+    Kernel::KThread client{kernel};
+    Kernel::KAutoObject::Create(&client);
+    REQUIRE(Kernel::KThread::InitializeDummyThread(system, &client, process).IsSuccess());
+    SCOPE_EXIT {
+        process->UnregisterThread(kernel, &client);
+        process->Close(kernel);
+        kernel.UnregisterKernelObject(&client);
+    };
+    std::optional<std::jthread> server_thread;
+    Service::ServerManager server{system};
+    server_thread.emplace(
+        kernel.RunOnHostCoreProcess("edition-matrix", [&] { server.LoopProcess(); }));
+    auto manager = std::make_shared<Service::SessionRequestManager>(kernel, server);
+    auto applet = std::make_shared<Service::AM::Applet>(
+        system, std::make_unique<Service::Process>(system), true);
+    Service::AM::IApplicationFunctions am{system, applet};
+    std::optional<size_t> dispatched;
+    u64 dispatched_id{};
+    std::shared_ptr<Loader::ProgramLaunch> dispatched_launch;
+    system.RegisterExecuteProgramCallback([&](size_t index, auto launch) {
+        dispatched = index;
+        dispatched_id = launch->id;
+        dispatched_launch = launch;
+    });
+    const auto send = [&](u32 command, u64 kind, u64 value) {
+        dispatched.reset();
+        std::array<u32_le, IPC::COMMAND_BUFFER_LENGTH> words{};
+        IPC::CommandHeader header{};
+        header.type.Assign(IPC::CommandType::Request);
+        header.data_size.Assign(10);
+        std::memcpy(words.data(), &header, sizeof(header));
+        words[4] = Common::MakeMagic('S', 'F', 'C', 'I');
+        words[6] = command;
+        std::memcpy(words.data() + 8, &kind, sizeof(kind));
+        std::memcpy(words.data() + 10, &value, sizeof(value));
+        Service::HLERequestContext request{kernel, process->GetMemory(), nullptr, &client};
+        request.SetSessionRequestManager(manager);
+        REQUIRE(request.PopulateFromIncomingCommandBuffer(words.data()).IsSuccess());
+        am.InvokeRequest(request);
+        return static_cast<u32>(request.CommandBuffer()[6]);
+    };
+    const auto ipc = [&](u32 command, u64 kind, u64 value) {
+        REQUIRE(send(command, kind, value) == ResultSuccess.raw);
+        REQUIRE(dispatched);
+        return *dispatched;
+    };
+
+    applet->program_id = MatrixLegacy;
+    CHECK(send(12, TitleId + 0x2000, 0) != ResultSuccess.raw);
+    CHECK_FALSE(dispatched);
+    const std::vector<std::vector<u8>> live_channel{{0x51}};
+    applet->user_channel_launch_parameter = {{0xA1}};
+    const auto reject = [&](u32 command, u64 kind, u64 value) {
+        system.GetUserChannel() = live_channel;
+        REQUIRE(send(command, kind, value) == Service::AM::ResultApplicationRecordNotFound.raw);
+        CHECK_FALSE(dispatched);
+        CHECK(system.GetUserChannel() == live_channel);
+        CHECK(client.GetOwnerProcess() == process);
+        CHECK(kernel.GetProcessByProcessId(process->GetProcessId()).GetPointerUnsafe() == process);
+    };
+
+    {
+        const auto npdm = BootNpdm(MatrixLegacy, false);
+        applet->launch_file = FileSys::BuildPartitionFile(
+            "single.nsp", {std::make_shared<FileSys::VectorVfsFile>(std::vector<u8>{1}, "main"),
+                           std::make_shared<FileSys::VectorVfsFile>(
+                               std::vector<u8>(npdm.begin(), npdm.end()), "main.npdm")});
+        reject(12, MatrixLegacy + 2, 0);
+        reject(120, static_cast<u64>(Service::AM::ProgramSpecifyKind::ExecuteProgram), 2);
+        REQUIRE(send(123, 0, 0) == ResultSuccess.raw);
+    }
+    {
+        FileSys::ManualContentProvider manual;
+        system.RegisterContentProvider(FileSys::ContentProviderUnionSlot::FrontendManual, &manual);
+        SCOPE_EXIT {
+            system.RegisterContentProvider(FileSys::ContentProviderUnionSlot::FrontendManual,
+                                           nullptr);
+        };
+        const auto base = ProgramNca(TitleId, {});
+        manual.AddEntry(FileSys::TitleType::Application, FileSys::ContentRecordType::Program,
+                        TitleId, base);
+        manual.AddEntryWithVersion(FileSys::TitleType::Update, FileSys::ContentRecordType::Program,
+                                   FileSys::GetUpdateTitleID(TitleId), 65536, "1.0.0",
+                                   ProgramNca(FileSys::GetUpdateTitleID(TitleId), TitleId));
+        auto& settings = Settings::values.disabled_addons;
+        const auto saved = settings;
+        SCOPE_EXIT {
+            settings = saved;
+        };
+        settings[MatrixLegacy] = {"ExternalUpdate@65536"};
+        applet->launch_file = base;
+        applet->program_id = TitleId;
+        reject(12, TitleId, 0);
+        reject(120, static_cast<u64>(Service::AM::ProgramSpecifyKind::RestartProgram), 0);
+        REQUIRE(send(123, 0, 0) == ResultSuccess.raw);
+        applet->program_id = MatrixLegacy;
+    }
+    if (const auto* manifest = std::getenv("ORCHID_SWITCH_ROUND_TRIPS")) {
+        std::ifstream archives(manifest);
+        REQUIRE(archives);
+        size_t count = 0;
+        const auto execute = static_cast<u64>(Service::AM::ProgramSpecifyKind::ExecuteProgram);
+        for (std::string path; std::getline(archives, path);) {
+            CAPTURE(path);
+            applet->launch_file = Core::GetGameFileFromPath(system.GetFilesystem(), path);
+            REQUIRE(applet->launch_file);
+            const auto cold = Loader::PrepareProgramLaunch(system, applet->launch_file, 0, 0, {});
+            REQUIRE(cold);
+            const size_t home = cold->id & 0xFF;
+            REQUIRE(home < 2);
+            std::array<std::optional<SwitchView>, 2> seen;
+            seen[home] = ViewOfSwitch(cold, false);
+            applet->program_id = cold->id;
+            const size_t other = 1 - home;
+            const bool has_other =
+                bool(Loader::PrepareProgramLaunch(system, applet->launch_file, cold->id, other, 0));
+            if (!has_other)
+                reject(120, execute, other);
+            fmt::print("round trip {} cold {:016X} other program {}\n", path, cold->id, has_other);
+            for (const size_t index : has_other ? std::vector<size_t>{other, home, other}
+                                                : std::vector<size_t>{home, home}) {
+                CAPTURE(index, applet->program_id);
+                REQUIRE(ipc(120, execute, index) == index);
+                REQUIRE(dispatched_launch);
+                CHECK((dispatched_id & 0xFF) == index);
+                auto view = ViewOfSwitch(dispatched_launch, false);
+                if (seen[index])
+                    CHECK(view == seen[index]);
+                seen[index] = std::move(view);
+                auto* created = Kernel::KProcess::Create(kernel);
+                REQUIRE(created);
+                SCOPE_EXIT {
+                    created->Close(kernel);
+                };
+                const auto [loaded, thread] = dispatched_launch->loader->Load(*created, system);
+                REQUIRE(loaded == Loader::ResultStatus::Success);
+                system.GetFileSystemController().UnregisterProcess(created->GetProcessId());
+                CHECK(created->GetProgramId() == dispatched_id);
+                fmt::print("round trip {} index {} id {:016X} switch2 {}\n", path, index,
+                           dispatched_id, dispatched_launch->switch2);
+                applet->program_id = dispatched_id;
+            }
+            ++count;
+        }
+        REQUIRE(count > 0);
+        return;
+    }
+    if (const auto* manifest = std::getenv("ORCHID_MISSING_INDEX_CASES")) {
+        std::ifstream cases(manifest);
+        REQUIRE(cases);
+        size_t count = 0;
+        unsigned index{};
+        std::string path;
+        while (cases >> index && std::getline(cases >> std::ws, path)) {
+            CAPTURE(path, index);
+            applet->launch_file = Core::GetGameFileFromPath(system.GetFilesystem(), path);
+            REQUIRE(applet->launch_file);
+            const auto fresh = Loader::GetLoader(system, applet->launch_file);
+            REQUIRE(fresh);
+            REQUIRE(fresh->ReadProgramId(applet->program_id) == Loader::ResultStatus::Success);
+            reject(120, static_cast<u64>(Service::AM::ProgramSpecifyKind::ExecuteProgram), index);
+            reject(12, FileSys::GetBaseTitleIDWithProgramIndex(applet->program_id, index), 0);
+            REQUIRE(send(123, 0, 0) == ResultSuccess.raw);
+            ++count;
+        }
+        REQUIRE(count > 0);
+        return;
+    }
+
+    {
+        TempDir tmp;
+        const auto root = tmp.path / "Guest";
+        WriteMatrixContent(root / "base", "base", true, false, MatrixLegacy);
+        WriteMatrixContent(root / "upgrade/65536/program1", "edition", true, true, MatrixEdition);
+        const auto archive = tmp.path / "guest.nup";
+        REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+        applet->launch_file = Core::GetGameFileFromPath(system.GetFilesystem(), archive.string());
+        const auto execute = static_cast<u64>(Service::AM::ProgramSpecifyKind::ExecuteProgram);
+        reject(120, execute, 2);
+        reject(12, MatrixLegacy + 2, 0);
+        REQUIRE(send(123, 0, 0) == ResultSuccess.raw);
+        REQUIRE(ipc(120, execute, 1) == 1);
+        CHECK(dispatched_id == MatrixEdition);
+        REQUIRE(ipc(12, MatrixEdition, 0) == 1);
+        CHECK(dispatched_id == MatrixEdition);
+        CHECK(system.GetUserChannel() == applet->user_channel_launch_parameter);
+    }
+    applet->launch_file.reset();
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    auto& fs_controller = system.GetFileSystemController();
+    auto& settings = Settings::values.disabled_addons;
+    const auto saved = settings;
+    SCOPE_EXIT {
+        settings = saved;
+    };
+    size_t archives = 0, launches = 0;
+    const auto run = [&](const EditionCase& c) {
+        CAPTURE(c.native_base, int(c.legacy), int(c.edition), int(c.layout), c.equal_version,
+                c.controls);
+        dispatched_launch.reset();
+        const auto root = tmp.path / "Matrix";
+        const auto archive = tmp.path / "game.nup";
+        WriteMatrixDump(root, c);
+        REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+        ++archives;
+        const auto file = vfs.OpenFile(archive.string(), FileSys::OpenMode::Read);
+        applet->launch_file = file;
+        for (const bool allow_edition : {false, true}) {
+            for (const bool allow_legacy : {false, true}) {
+                CAPTURE(allow_edition, allow_legacy);
+                auto& disabled = settings[c.native_base ? MatrixEdition : MatrixLegacy];
+                disabled.clear();
+                if (!allow_edition)
+                    disabled.push_back("Edition@65536");
+                if (!allow_legacy && c.legacy != UpdateContents::None)
+                    disabled.push_back(fmt::format("EmbeddedUpdate@{}", c.LegacyVersion()));
+                Loader::AppLoader_NUP initial{file};
+                u64 initial_id{};
+                REQUIRE(initial.ReadProgramId(initial_id) == Loader::ResultStatus::Success);
+                applet->program_id = initial_id;
+                const auto patches = initial.ReadEmbeddedPatches();
+                FileSys::PatchManager manager{initial_id, fs_controller,
+                                              system.GetContentProvider()};
+                const auto rows = manager.GetPatches(nullptr, patches);
+                std::map<std::pair<std::string, u32>, bool> actual_rows, expected_rows;
+                for (const auto& row : rows) {
+                    if (row.type == FileSys::PatchType::Update) {
+                        actual_rows[{row.name, row.numeric_version}] = row.enabled;
+                    }
+                }
+                if (c.edition != UpdateContents::None)
+                    expected_rows[{"Switch 2 Edition", 65536}] =
+                        allow_edition &&
+                        (c.native_base || c.edition == UpdateContents::Program || c.sibling);
+                if (c.legacy != UpdateContents::None)
+                    expected_rows[{"Update", c.LegacyVersion()}] = allow_legacy;
+                CHECK(actual_rows == expected_rows);
+                const auto fixed_editions =
+                    std::ranges::count(rows, FileSys::PatchType::Edition, &FileSys::Patch::type);
+                CHECK(fixed_editions == (c.native_base && c.edition == UpdateContents::None));
+                for (int index : {-1, 0, 1, 2}) {
+                    CAPTURE(index);
+                    ++launches;
+                    std::optional<size_t> requested;
+                    if (index >= 0)
+                        requested = static_cast<size_t>(index);
+                    const auto expected = EditionOracle(c, allow_edition, allow_legacy, requested);
+                    if (requested) {
+                        applet->program_id = initial_id;
+                        const auto execute =
+                            static_cast<u64>(Service::AM::ProgramSpecifyKind::ExecuteProgram);
+                        if (expected) {
+                            REQUIRE(ipc(120, execute, index) == *requested);
+                            CHECK(dispatched_id == expected->id);
+                            CHECK(system.GetUserChannel() == applet->user_channel_launch_parameter);
+                        } else {
+                            reject(120, execute, index);
+                            reject(12, FileSys::GetBaseTitleIDWithProgramIndex(initial_id, index),
+                                   0);
+                            REQUIRE(ipc(12, 0, 0) == (initial_id & 0xFF));
+                            CHECK(dispatched_id == initial_id);
+                        }
+                    }
+                    Loader::AppLoader_NUP loader{file, requested};
+                    u64 id{};
+                    if (!expected) {
+                        CHECK(loader.ReadProgramId(id) != Loader::ResultStatus::Success);
+                        continue;
+                    }
+                    const auto status = loader.ReadProgramId(id);
+                    CHECK(status == Loader::ResultStatus::Success);
+                    if (status != Loader::ResultStatus::Success)
+                        continue;
+                    CHECK(id == expected->id);
+                    NupContainer nup{file};
+                    const auto boot = Loader::SelectNupBootProgram(nup, requested);
+                    REQUIRE(boot.exefs);
+                    CHECK(Read(boot.exefs->GetFile("main")) == expected->code);
+                    FileSys::VirtualFile romfs;
+                    REQUIRE(loader.ReadRomFS(romfs) == Loader::ResultStatus::Success);
+                    CHECK(PackedTree(FileSys::ExtractRomFS(romfs)) == expected->files);
+                    FileSys::NACP control;
+                    if (loader.ReadControlData(control) == Loader::ResultStatus::Success) {
+                        const auto name = control.GetApplicationName();
+                        CAPTURE(name, expected->control);
+                        if (!expected->control.empty()) {
+                            CHECK(control.GetTitleId() ==
+                                  0xCAFE0000 + static_cast<u8>(expected->control.front()));
+                        }
+                        CHECK((!expected->control.empty()
+                                   ? expected->control == name
+                                   : name != "native" && name != "legacy" && name != "base"));
+                    } else {
+                        CHECK(expected->control.empty());
+                    }
+                    if (id == MatrixEdition && allow_edition && c.edition != UpdateContents::None) {
+                        constexpr u64 pid = 0xC0FFEE;
+                        REQUIRE(loader.RegisterProcessRomFS(system, pid).IsSuccess());
+                        SCOPE_EXIT {
+                            fs_controller.UnregisterProcess(pid);
+                        };
+                        u64 registered_id{};
+                        std::shared_ptr<Service::FileSystem::SaveDataController> saves;
+                        std::shared_ptr<Service::FileSystem::RomFsController> factory;
+                        REQUIRE(fs_controller.OpenProcess(&registered_id, &saves, &factory, pid)
+                                    .IsSuccess());
+                        auto storage = factory->OpenPatchedRomFSWithProgramIndex(
+                            id, 0, FileSys::ContentRecordType::Program);
+                        CHECK(storage);
+                        if (storage)
+                            CHECK(PackedTree(FileSys::ExtractRomFS(storage)) ==
+                                  expected->legacy_files);
+                    }
+                    applet->program_id = id;
+                    for (auto command : {12U, 120U}) {
+                        const auto restart = ipc(
+                            command,
+                            command == 12
+                                ? 0
+                                : static_cast<u64>(Service::AM::ProgramSpecifyKind::RestartProgram),
+                            0);
+                        CHECK(restart == (id & 0xFF));
+                        CHECK(dispatched_id == id);
+                        Loader::AppLoader_NUP restarted{file, restart, dispatched_id};
+                        u64 restarted_id{};
+                        REQUIRE(restarted.ReadProgramId(restarted_id) ==
+                                Loader::ResultStatus::Success);
+                        CHECK(restarted_id == expected->id);
+                        FileSys::VirtualFile restarted_romfs;
+                        REQUIRE(restarted.ReadRomFS(restarted_romfs) ==
+                                Loader::ResultStatus::Success);
+                        CHECK(PackedTree(FileSys::ExtractRomFS(restarted_romfs)) ==
+                              expected->files);
+                        FileSys::NACP restarted_control;
+                        if (restarted.ReadControlData(restarted_control) ==
+                            Loader::ResultStatus::Success)
+                            CHECK(restarted_control.GetRawBytes() == control.GetRawBytes());
+                        else
+                            CHECK(expected->control.empty());
+                    }
+                }
+                disabled.clear();
+            }
+        }
+        applet->launch_file.reset();
+        fs::remove_all(root);
+        fs::remove(archive);
+    };
+    constexpr std::array contents{UpdateContents::None, UpdateContents::Data,
+                                  UpdateContents::Program};
+    for (bool native_base : {false, true})
+        for (auto legacy : contents)
+            for (auto edition : contents)
+                for (auto layout : {EditionLayout::Flat, EditionLayout::Numbered,
+                                    EditionLayout::Direct, EditionLayout::Wrapped})
+                    for (bool equal : {false, true})
+                        for (unsigned controls = 0; controls < 8; ++controls) {
+                            run({native_base, legacy, edition, layout, equal, controls, false});
+                            if (layout == EditionLayout::Wrapped &&
+                                edition == UpdateContents::Program) {
+                                run({native_base, legacy, edition, layout, equal, controls, true});
+                            }
+                        }
+    CHECK(archives == 1248);
+    CHECK(launches == 19968);
+
+    const auto numbered = tmp.path / "Numbered";
+    for (unsigned n = 0; n < 3; ++n) {
+        const auto dir = numbered / "upgrade/65536/program" / std::to_string(n);
+        WriteMatrixContent(dir, std::to_string(n), true, true, n ? TitleId + n : MatrixLegacy);
+    }
+    const auto archive = tmp.path / "numbered.nup";
+    REQUIRE(FileSys::Nup::PackDump(numbered, archive) == FileSys::Nup::PackResult::Success);
+    auto file = vfs.OpenFile(archive.string(), FileSys::OpenMode::Read);
+    applet->launch_file = file;
+    applet->program_id = MatrixLegacy;
+    for (unsigned index = 0; index < 3; ++index) {
+        CAPTURE(index);
+        auto target =
+            ipc(120, static_cast<u64>(Service::AM::ProgramSpecifyKind::ExecuteProgram), index);
+        Loader::AppLoader_NUP switched{file, target};
+        u64 id{};
+        REQUIRE(switched.ReadProgramId(id) == Loader::ResultStatus::Success);
+        CHECK(id == (index ? TitleId + index : MatrixLegacy));
+        applet->program_id = id;
+        for (auto command : {12U, 120U}) {
+            auto value = command == 12
+                             ? 0
+                             : static_cast<u64>(Service::AM::ProgramSpecifyKind::RestartProgram);
+            Loader::AppLoader_NUP restarted{file, ipc(command, value, 0)};
+            u64 restarted_id{};
+            REQUIRE(restarted.ReadProgramId(restarted_id) == Loader::ResultStatus::Success);
+            CHECK(restarted_id == id);
+            FileSys::VirtualFile image;
+            REQUIRE(restarted.ReadRomFS(image) == Loader::ResultStatus::Success);
+            CHECK(Read(FileSys::ExtractRomFS(image)->GetFile("shared")) == std::to_string(index));
+        }
+    }
+    const auto flat = tmp.path / "Flat";
+    WriteMatrixContent(flat / "base", "legacy", true, true, MatrixLegacy);
+    WriteMatrixContent(flat / "updates/65536", "native", true, true, TitleId);
+    const auto flat_archive = tmp.path / "flat.nup";
+    REQUIRE(FileSys::Nup::PackDump(flat, flat_archive) == FileSys::Nup::PackResult::Success);
+    auto flat_file = vfs.OpenFile(flat_archive.string(), FileSys::OpenMode::Read);
+    applet->launch_file = flat_file;
+    Loader::AppLoader_NUP flat_loader{flat_file, 0, TitleId};
+    u64 flat_id{};
+    REQUIRE(flat_loader.ReadProgramId(flat_id) == Loader::ResultStatus::Success);
+    CHECK(flat_id == TitleId);
+    for (const auto running : {TitleId, MatrixLegacy}) {
+        applet->program_id = running;
+        for (const auto command : {12U, 120U}) {
+            const auto index = ipc(
+                command,
+                command == 12 ? 0
+                              : static_cast<u64>(Service::AM::ProgramSpecifyKind::RestartProgram),
+                0);
+            CHECK(dispatched_id == running);
+            const auto loader =
+                Loader::GetLoader(system, flat_file, running, index, index, dispatched_id);
+            REQUIRE(loader);
+            REQUIRE(loader->ReadProgramId(flat_id) == Loader::ResultStatus::Success);
+            CHECK(flat_id == running);
+        }
+        const auto other = running == TitleId ? MatrixLegacy : TitleId;
+        const auto other_index = ipc(12, other, 0);
+        REQUIRE(dispatched_id == other);
+        Loader::AppLoader_NUP other_platform{flat_file, other_index, dispatched_id};
+        REQUIRE(other_platform.ReadProgramId(flat_id) == Loader::ResultStatus::Success);
+        CHECK(flat_id == other);
+        const auto index =
+            ipc(120, static_cast<u64>(Service::AM::ProgramSpecifyKind::ExecuteProgram), 0);
+        CHECK(dispatched_id == MatrixLegacy);
+        Loader::AppLoader_NUP switched{flat_file, index, dispatched_id};
+        REQUIRE(switched.ReadProgramId(flat_id) == Loader::ResultStatus::Success);
+        CHECK(flat_id == MatrixLegacy);
+    }
+    REQUIRE(flat_loader.ReadProgramId(flat_id) == Loader::ResultStatus::Success);
+    constexpr u64 pid = 0xC0FFEE;
+    REQUIRE(flat_loader.RegisterProcessRomFS(system, pid).IsSuccess());
+    SCOPE_EXIT {
+        fs_controller.UnregisterProcess(pid);
+    };
+    std::shared_ptr<Service::FileSystem::SaveDataController> saves;
+    std::shared_ptr<Service::FileSystem::RomFsController> storage;
+    REQUIRE(fs_controller.OpenProcess(&flat_id, &saves, &storage, pid).IsSuccess());
+    auto own =
+        storage->OpenPatchedRomFSWithProgramIndex(flat_id, 0, FileSys::ContentRecordType::Program);
+    if (!own)
+        own = storage->OpenRomFSCurrentProcess();
+    REQUIRE(own);
+    CHECK(Read(FileSys::ExtractRomFS(own)->GetFile("shared")) == "native");
+    settings[MatrixLegacy] = {"Update@65536"};
+    Loader::AppLoader_NUP previous_setting{flat_file};
+    REQUIRE(previous_setting.ReadProgramId(flat_id) == Loader::ResultStatus::Success);
+    CHECK(flat_id == MatrixLegacy);
+    settings[MatrixLegacy].clear();
+    settings[TitleId] = {"Edition@65536"};
+    Loader::AppLoader_NUP flat_setting{flat_file};
+    REQUIRE(flat_setting.ReadProgramId(flat_id) == Loader::ResultStatus::Success);
+    CHECK(flat_id == MatrixLegacy);
+    settings[TitleId].clear();
+
+    for (const bool wrapped : {false, true}) {
+        CAPTURE(wrapped);
+        const auto root = tmp.path / (wrapped ? "StandaloneWrapped" : "StandaloneDirect");
+        const auto version = root / "upgrade/65536";
+        WriteMatrixContent(wrapped ? version / "program/0" : version, "legacy", true, true,
+                           MatrixLegacy);
+        WriteMatrixContent(wrapped ? version / "program/program1" : version / "program1", "native",
+                           true, true, MatrixEdition);
+        const auto path = root.parent_path() / (root.filename().string() + ".nup");
+        REQUIRE(FileSys::Nup::PackDump(root, path) == FileSys::Nup::PackResult::Success);
+        auto bundled = vfs.OpenFile(path.string(), FileSys::OpenMode::Read);
+        for (int index : {-1, 0, 1}) {
+            CAPTURE(index);
+            std::optional<size_t> requested;
+            if (index >= 0)
+                requested = index;
+            Loader::AppLoader_NUP loader{bundled, requested};
+            u64 id{};
+            auto status = loader.ReadProgramId(id);
+            CHECK(status == Loader::ResultStatus::Success);
+            if (status != Loader::ResultStatus::Success)
+                continue;
+            const auto name = index == 0 ? "legacy" : "native";
+            CHECK(id == (index == 0 ? MatrixLegacy : MatrixEdition));
+            FileSys::VirtualFile image;
+            status = loader.ReadRomFS(image);
+            CHECK(status == Loader::ResultStatus::Success);
+            if (image)
+                CHECK(Read(FileSys::ExtractRomFS(image)->GetFile("shared")) == name);
+            FileSys::NACP control;
+            REQUIRE(loader.ReadControlData(control) == Loader::ResultStatus::Success);
+            CHECK(control.GetApplicationName() == name);
+        }
+    }
+}
+
+namespace {
+FileSys::VirtualFile PackEditionFixture(const fs::path& root, FileSys::RealVfsFilesystem& vfs) {
+    const auto archive = root.parent_path() / (root.filename().string() + ".nup");
+    fs::remove(archive);
+    std::string error;
+    const auto result = FileSys::Nup::PackDump(root, archive, {}, {}, nullptr, &error);
+    INFO(error);
+    REQUIRE(result == FileSys::Nup::PackResult::Success);
+    return vfs.OpenFile(archive.string(), FileSys::OpenMode::Read);
+}
+
+void WriteControl(const fs::path& path, u64 owner) {
+    FileSys::NACP control;
+    control.raw.save_data_owner_id = owner;
+    const auto raw = control.GetRawBytes();
+    Put(path, {reinterpret_cast<const char*>(raw.data()), raw.size()});
+}
+
+FileSys::VirtualFile VersionedEdition(const fs::path& root, FileSys::RealVfsFilesystem& vfs) {
+    WriteMatrixContent(root / "base", "base", true, true, MatrixLegacy);
+    WriteMatrixContent(root / "upgrade/65536/program1", "code", true, true, MatrixEdition);
+    WriteMatrixContent(root / "upgrade/131072/program1", "data", false, false, MatrixEdition);
+    WriteMatrixContent(root / "updates/0", "ordinary", false, false, MatrixLegacy);
+    return PackEditionFixture(root, vfs);
+}
+}
+
+TEST_CASE("Edition siblings and root data are located independently", "[nup][edition-layouts]") {
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    ScopedSystemTestContext environment;
+    Core::System system;
+    system.Initialize();
+    auto& fs_controller = system.GetFileSystemController();
+    for (const auto native_dir : {"program1", "program/program1", "program/1"}) {
+        for (const auto sibling : {"absent", "root", "program/0"}) {
+            for (const bool root_data : {false, true}) {
+                for (const bool ordinary : {false, true}) {
+                    CAPTURE(native_dir, sibling, root_data, ordinary);
+                    const auto root = tmp.path / "Dump";
+                    const auto version = root / "upgrade/65536";
+                    const auto native = version / native_dir;
+                    Put(native / "exefs/main", "native");
+                    Put(native / "exefs/main.npdm", BootNpdm(MatrixEdition, true));
+                    Put(native / "romfs/native-only", "native");
+                    Put(native / "romfs/order", "native");
+                    const bool has_sibling = std::string_view{sibling} != "absent";
+                    if (has_sibling) {
+                        const auto path =
+                            std::string_view{sibling} == "root" ? version : version / sibling;
+                        Put(path / "exefs/main", "legacy");
+                        Put(path / "exefs/main.npdm", BootNpdm(MatrixLegacy, false));
+                    }
+                    if (ordinary) {
+                        Put(root / "updates/32768/romfs/ordinary-only", "ordinary");
+                        Put(root / "updates/32768/romfs/order", "ordinary");
+                    }
+                    if (root_data) {
+                        Put(version / "romfs/wrapper-only", "wrapper");
+                        Put(version / "romfs/order", "wrapper");
+                    }
+                    const auto file = PackEditionFixture(root, vfs);
+                    Loader::AppLoader_NUP loader{file, 1};
+                    u64 id{};
+                    CHECK(loader.ReadProgramId(id) == Loader::ResultStatus::Success);
+                    CHECK(id == MatrixEdition);
+                    Loader::AppLoader_NUP zero{file, 0};
+                    if (has_sibling) {
+                        CHECK(zero.ReadProgramId(id) == Loader::ResultStatus::Success);
+                        CHECK(id == MatrixLegacy);
+                    } else {
+                        CHECK(zero.ReadProgramId(id) != Loader::ResultStatus::Success);
+                    }
+                    FileSys::VirtualFile rom;
+                    REQUIRE(loader.ReadRomFS(rom) == Loader::ResultStatus::Success);
+                    const auto files = PackedTree(FileSys::ExtractRomFS(rom));
+                    CHECK(files.at("native-only") == "native");
+                    CHECK(files.at("order") == "native");
+                    CHECK(files.contains("ordinary-only") == ordinary);
+                    CHECK(files.contains("wrapper-only") == root_data);
+                    if (ordinary || root_data) {
+                        constexpr u64 pid = 0xD1FF;
+                        REQUIRE(loader.RegisterProcessRomFS(system, pid).IsSuccess());
+                        SCOPE_EXIT {
+                            fs_controller.UnregisterProcess(pid);
+                        };
+                        std::shared_ptr<Service::FileSystem::SaveDataController> saves;
+                        std::shared_ptr<Service::FileSystem::RomFsController> controller;
+                        u64 registered_id{};
+                        REQUIRE(fs_controller.OpenProcess(&registered_id, &saves, &controller, pid)
+                                    .IsSuccess());
+                        auto legacy = controller->OpenPatchedRomFSWithProgramIndex(
+                            MatrixEdition, 0, FileSys::ContentRecordType::Program);
+                        REQUIRE(legacy);
+                        const auto lower = PackedTree(FileSys::ExtractRomFS(legacy));
+                        CHECK(lower.contains("ordinary-only") == ordinary);
+                        CHECK(lower.contains("wrapper-only") == root_data);
+                        CHECK_FALSE(lower.contains("native-only"));
+                        CHECK(lower.at("order") == (root_data ? "wrapper" : "ordinary"));
+                    }
+                    fs::remove_all(root);
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("A restart identifies the platform when both programs have index zero",
+          "[nup][edition-collision]") {
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    const auto root = tmp.path / "Galaxy";
+    WriteMatrixContent(root / "base", "legacy", true, true, MatrixLegacy);
+    WriteMatrixContent(root / "updates/65536", "native", true, true, TitleId);
+    const auto file = PackEditionFixture(root, vfs);
+    for (auto index : {std::optional<size_t>{}, std::optional<size_t>{0}}) {
+        for (const u64 target : {u64{0}, MatrixLegacy, TitleId}) {
+            CAPTURE(index, target);
+            Loader::AppLoader_NUP loader{file, index, target};
+            u64 id{};
+            REQUIRE(loader.ReadProgramId(id) == Loader::ResultStatus::Success);
+            const auto expected = index && target == TitleId ? TitleId : MatrixLegacy;
+            CHECK(id == expected);
+            FileSys::ProgramMetadata metadata;
+            REQUIRE(loader.ReadProgramMetadata(metadata) == Loader::ResultStatus::Success);
+            CHECK(metadata.GetTitleID() == expected);
+            CHECK(metadata.IsSwitch2() == (expected == TitleId));
+        }
+    }
+    Loader::AppLoader_NUP unavailable{file, 0, TitleId + 0x2000};
+    u64 missing_id{};
+    CHECK(unavailable.ReadProgramId(missing_id) != Loader::ResultStatus::Success);
+}
+
+TEST_CASE("A metadata-free executable update owns the saves of an empty base",
+          "[nup][edition-empty-base]") {
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    const auto root = tmp.path / "Pokopia";
+    Put(root / "base/romfs/base", "base");
+    fs::create_directories(root / "base/exefs");
+    WriteMatrixContent(root / "updates/65536", "update", true, false, TitleId);
+    SECTION("empty ExeFS directory") {}
+    SECTION("incomplete ExeFS with only rtld") {
+        Put(root / "base/exefs/rtld", "rtld");
+    }
+    const auto file = PackEditionFixture(root, vfs);
+    Loader::AppLoader_NUP loader{file};
+    FileSys::NACP control;
+    REQUIRE(loader.ReadControlData(control) == Loader::ResultStatus::Success);
+    CHECK(control.GetTitleId() == TitleId);
+}
+
+TEST_CASE("Edition control belongs to its own version directory", "[nup][edition-sidecar]") {
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    for (const bool base : {false, true}) {
+        for (const bool local : {false, true}) {
+            const auto root = tmp.path / "Control";
+            const auto version = root / "upgrade/65536";
+            WriteMatrixContent(base ? root / "base" : version, "legacy", true, true, MatrixLegacy);
+            WriteMatrixContent(version / "program1", "native", true, false, MatrixEdition);
+            WriteControl(root / "upgrade/32768/control/Acd_1/control.nacp", 0xBAD);
+            if (local)
+                WriteControl(version / "control/Acd_1/control.nacp", 0x12345678);
+            Loader::AppLoader_NUP loader{PackEditionFixture(root, vfs), 1};
+            FileSys::NACP control;
+            REQUIRE(loader.ReadControlData(control) == Loader::ResultStatus::Success);
+            CHECK(control.GetTitleId() == (local ? 0x12345678ULL : 0xCAFE006CULL));
+            fs::remove_all(root);
+        }
+    }
+}
+
+TEST_CASE("The package patch bit does not classify an executable as an edition",
+          "[nup][edition-patch-id]") {
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    const auto root = tmp.path / "Ocarina";
+    WriteMatrixContent(root / "base", "base", true, true, TitleId);
+    WriteMatrixContent(root / "updates/131072", "update", true, true, TitleId);
+    const auto file = PackEditionFixture(root, vfs);
+    auto bytes = file->ReadAllBytes();
+    const auto toc = u64{0x80};
+    const auto toc_size = Le(std::string(bytes.begin(), bytes.end()), 0x10, 8);
+    const u64_le patch_id = TitleId + 0x800;
+    std::memcpy(bytes.data() + toc + 0x30 + 0x40, &patch_id, sizeof(patch_id));
+    const auto digest = Sha256({reinterpret_cast<const char*>(bytes.data() + toc), toc_size});
+    std::copy(digest.begin(), digest.end(), bytes.begin() + 0x18);
+    Loader::AppLoader_NUP loader{std::make_shared<FileSys::VectorVfsFile>(bytes, "ocarina.nup")};
+    u64 id{};
+    REQUIRE(loader.ReadProgramId(id) == Loader::ResultStatus::Success);
+    CHECK(id == TitleId);
+    const auto rows = loader.ReadEmbeddedPatches();
+    REQUIRE(rows.size() == 1);
+    CHECK(rows.front().name == "Update");
+    CHECK_FALSE(rows.front().edition_update);
+    CHECK(rows.front().numeric_version == 131072);
+}
+
+TEST_CASE("Versioned addon settings survive a platform switch", "[nup][edition-settings]") {
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    const auto file = VersionedEdition(tmp.path / "Settings", vfs);
+    auto& settings = Settings::values.disabled_addons;
+    const auto saved = settings;
+    SCOPE_EXIT {
+        settings = saved;
+    };
+    const std::vector<std::string> managed{"Edition@65536", "Edition@131072", "EmbeddedUpdate@0"};
+    const auto read = [&] {
+        Loader::AppLoader_NUP loader{file};
+        u64 id{};
+        REQUIRE(loader.ReadProgramId(id) == Loader::ResultStatus::Success);
+        return std::pair{id, loader.ReadEmbeddedPatches()};
+    };
+    for (const auto alias : {MatrixLegacy, MatrixLegacy + 1, TitleId, MatrixEdition}) {
+        for (const auto key : {"Edition@65536", "Update@65536"}) {
+            CAPTURE(alias, key);
+            settings.clear();
+            settings[alias] = {key};
+            CHECK(read().first == MatrixLegacy);
+            FileSys::StoreAddonSelection(MatrixLegacy, {}, managed);
+            auto [active, rows] = read();
+            CHECK(active == MatrixEdition);
+            for (const auto& row : rows) {
+                CHECK(row.enabled);
+                CHECK_FALSE(row.explicitly_disabled);
+            }
+            FileSys::StoreAddonSelection(active, {"Edition@65536", "EmbeddedUpdate@0"}, managed);
+            auto [inactive, disabled] = read();
+            CHECK(inactive == MatrixLegacy);
+            for (const auto& row : disabled) {
+                const bool off = row.numeric_version != 131072;
+                CHECK(row.explicitly_disabled == off);
+                CHECK_FALSE(row.enabled);
+            }
+            std::vector<std::string> expected{"Edition@65536", "EmbeddedUpdate@0"};
+            if (std::string_view{key} == "Update@65536") {
+                expected.insert(expected.begin() + 2, "EmbeddedUpdate@65536");
+                expected.push_back("ExternalUpdate@65536");
+            }
+            CHECK(settings[MatrixLegacy] == expected);
+            FileSys::StoreAddonSelection(inactive, {}, managed);
+            CHECK(read().first == MatrixEdition);
+        }
+    }
+}
+
+#ifdef QT_GUI_LIB
+TEST_CASE("Qt embedded addon checkboxes round trip through the loader", "[nup][edition-qt]") {
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    const auto file = VersionedEdition(tmp.path / "Qt", vfs);
+    auto& settings = Settings::values.disabled_addons;
+    const auto saved = settings;
+    SCOPE_EXIT {
+        settings = saved;
+    };
+    for (const auto alias : {MatrixLegacy, MatrixLegacy + 1, TitleId, MatrixEdition}) {
+        settings.clear();
+        settings[alias] = {"Update@65536"};
+        const auto save = [&](const std::string& toggle) {
+            Loader::AppLoader_NUP loader{file};
+            u64 id{};
+            REQUIRE(loader.ReadProgramId(id) == Loader::ResultStatus::Success);
+            std::vector<std::string> keys, disabled;
+            for (const auto& patch : loader.ReadEmbeddedPatches()) {
+                QStandardItem item;
+                QtCommon::SetVersionedUpdate(item, patch);
+                if (!toggle.empty() &&
+                    item.data(QtCommon::VersionedUpdateKey).toString().toStdString() == toggle) {
+                    item.setCheckState(item.checkState() == Qt::Checked ? Qt::Unchecked
+                                                                        : Qt::Checked);
+                }
+                REQUIRE(QtCommon::ReadVersionedUpdate(item, keys, disabled));
+            }
+            FileSys::StoreAddonSelection(id, disabled, keys);
+            return id;
+        };
+        CHECK(save("") == MatrixLegacy);
+        CHECK(save("Edition@65536") == MatrixLegacy);
+        CHECK(save("") == MatrixEdition);
+        CHECK(save("EmbeddedUpdate@0") == MatrixEdition);
+        CHECK(settings[MatrixLegacy] == std::vector<std::string>{"EmbeddedUpdate@0",
+                                                                 "EmbeddedUpdate@65536",
+                                                                 "ExternalUpdate@65536"});
+        CHECK(save("Edition@65536") == MatrixEdition);
+        CHECK(save("Edition@65536") == MatrixLegacy);
+        CHECK(save("") == MatrixEdition);
+    }
+}
+#endif
+
+TEST_CASE("Kotlin addon round trip native storage", "[.kotlin-addon-storage]") {
+    const auto* directory = std::getenv("ORCHID_ADDON_TEST_IO");
+    REQUIRE(directory);
+    const fs::path io{directory};
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    const auto file = VersionedEdition(tmp.path / "Kotlin", vfs);
+    auto& settings = Settings::values.disabled_addons;
+    const auto saved = settings;
+    SCOPE_EXIT {
+        settings = saved;
+    };
+    settings.clear();
+    std::ifstream input(io / "request");
+    REQUIRE(input);
+    std::string verb, key;
+    u64 id{}, apply_id{};
+    std::vector<std::string> disabled, managed;
+    while (input >> verb) {
+        if (verb == "bucket") {
+            input >> id >> key;
+            settings[id].push_back(key);
+        } else if (verb == "apply") {
+            input >> apply_id;
+        } else if (verb == "disabled") {
+            input >> key;
+            disabled.push_back(key);
+        } else {
+            REQUIRE(verb == "managed");
+            input >> key;
+            managed.push_back(key);
+        }
+    }
+    if (apply_id) {
+        FileSys::StoreAddonSelection(apply_id, disabled, managed);
+    }
+    Loader::AppLoader_NUP loader{file};
+    REQUIRE(loader.ReadProgramId(id) == Loader::ResultStatus::Success);
+    std::ofstream output(io / "response");
+    output << "id " << id << '\n';
+    for (const auto& row : loader.ReadEmbeddedPatches()) {
+        output << "patch " << row.numeric_version << ' ' << row.edition_update << ' ' << row.enabled
+               << ' ' << row.explicitly_disabled << '\n';
+    }
+    for (const auto& [bucket, keys] : settings)
+        for (const auto& value : keys)
+            output << "bucket " << bucket << ' ' << value << '\n';
+    REQUIRE(output.good());
+}
+
+TEST_CASE("A flat loose native executable can reopen its own program index",
+          "[nup][loose_directory][edition-flat-loose]") {
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    for (const auto folder : {"base", "flat"}) {
+        auto root = tmp.path / folder;
+        WriteMatrixContent(root, "native", true, true, MatrixEdition);
+        auto file = vfs.OpenFile((root / "exefs/main").string(), FileSys::OpenMode::Read);
+        REQUIRE_FALSE(Loader::FindLooseProgramMain(file, 0));
+        auto native = Loader::FindLooseProgramMain(file, 1);
+        REQUIRE(native);
+        CHECK(Read(native) == "native");
+        CHECK_FALSE(Loader::FindLooseProgramMain(file, 2));
+    }
+}
+
+TEST_CASE("Standalone numeric edition retains the root legacy executable",
+          "[nup][edition-root-code]") {
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    const auto root = tmp.path / "Standalone";
+    const auto version = root / "upgrade/65536";
+    WriteMatrixContent(version, "legacy", true, true, MatrixLegacy);
+    WriteMatrixContent(version / "program/1", "native", true, true, MatrixEdition);
+    const auto file = PackEditionFixture(root, vfs);
+    for (size_t index : {0, 1}) {
+        CAPTURE(index);
+        Loader::AppLoader_NUP loader{file, index};
+        u64 id{};
+        CHECK(loader.ReadProgramId(id) == Loader::ResultStatus::Success);
+        CHECK(id == (index == 0 ? MatrixLegacy : MatrixEdition));
+    }
+}
+
+TEST_CASE("Each checked code and data version survives saving the displayed choice",
+          "[nup][edition-active-versions]") {
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    const auto root = tmp.path / "Versions";
+    const auto file = VersionedEdition(root, vfs);
+    Loader::AppLoader_NUP loader{file};
+    for (const auto& patch : loader.ReadEmbeddedPatches()) {
+        CAPTURE(patch.name, patch.numeric_version);
+        CHECK(patch.enabled);
+    }
+    Loader::AppLoader_NUP one{file, 1};
+    u64 id{};
+    REQUIRE(one.ReadProgramId(id) == Loader::ResultStatus::Success);
+    CHECK(id == MatrixEdition);
+    FileSys::VirtualFile image;
+    REQUIRE(one.ReadRomFS(image) == Loader::ResultStatus::Success);
+    CHECK(PackedTree(FileSys::ExtractRomFS(image)).at("shared") == "data");
+}
+
+TEST_CASE("Full program identity selects the executable through public lookup",
+          "[nup][r5][r5-target]") {
+    ScopedSystemTestContext environment;
+    Core::System system;
+    system.Initialize();
+    struct TrackingProvider final : FileSys::ManualContentProvider {
+        mutable std::vector<u64> lookups;
+        FileSys::VirtualFile GetEntryRaw(u64 id, FileSys::ContentRecordType type) const override {
+            if (type == FileSys::ContentRecordType::Program)
+                lookups.push_back(id);
+            return ManualContentProvider::GetEntryRaw(id, type);
+        }
+    } provider;
+    system.RegisterContentProvider(FileSys::ContentProviderUnionSlot::FrontendManual, &provider);
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    const auto root = tmp.path / "Targets";
+    WriteMatrixContent(root / "base", "legacy", true, true, MatrixLegacy);
+    SECTION("flat loose programs share index zero") {
+        WriteMatrixContent(root / "updates/65536", "native", true, true, TitleId);
+        const auto main =
+            vfs.OpenFile((root / "base/exefs/main").string(), FileSys::OpenMode::Read);
+        for (const auto target : {TitleId, MatrixLegacy}) {
+            const auto loader = Loader::GetLoader(system, main, MatrixLegacy, 0, 0, target);
+            REQUIRE(loader);
+            u64 id{};
+            REQUIRE(loader->ReadProgramId(id) == Loader::ResultStatus::Success);
+            CHECK(id == target);
+            FileSys::ProgramMetadata metadata;
+            REQUIRE(loader->ReadProgramMetadata(metadata) == Loader::ResultStatus::Success);
+            CHECK(metadata.IsSwitch2() == (target == TitleId));
+        }
+    }
+    SECTION("an old-platform provider entry cannot shadow local native code") {
+        WriteMatrixContent(root / "upgrade/65536/program1", "native", true, true, MatrixEdition);
+        const auto file = PackEditionFixture(root, vfs);
+        const auto install = [&](u64 key, u64 header_id, std::optional<u64> code_id) {
+            provider.AddEntry(FileSys::TitleType::Application, FileSys::ContentRecordType::Program,
+                              key, ProgramNca(header_id, code_id));
+        };
+        install(MatrixLegacy + 1, MatrixLegacy + 1, MatrixLegacy + 1);
+        const auto expect = [&](u64 hint, Loader::FileType type) {
+            provider.lookups.clear();
+            const auto loader = Loader::GetLoader(system, file, MatrixLegacy, 1, 1, hint);
+            REQUIRE(loader);
+            CHECK(loader->GetFileType() == type);
+            u64 id{};
+            REQUIRE(loader->ReadProgramId(id) == Loader::ResultStatus::Success);
+            CHECK(id == MatrixEdition);
+            FileSys::ProgramMetadata metadata;
+            REQUIRE(loader->ReadProgramMetadata(metadata) == Loader::ResultStatus::Success);
+            CHECK(metadata.GetTitleID() == MatrixEdition);
+            CHECK(metadata.IsSwitch2());
+            CHECK(std::ranges::find(provider.lookups, MatrixEdition) != provider.lookups.end());
+            CHECK(std::ranges::find(provider.lookups, MatrixLegacy + 1) == provider.lookups.end());
+        };
+        for (auto hint : {u64{0}, MatrixEdition}) {
+            expect(hint, Loader::FileType::NUP);
+        }
+        const auto old =
+            provider.GetEntryRaw(MatrixLegacy + 1, FileSys::ContentRecordType::Program);
+        REQUIRE(old);
+        CHECK_FALSE(Loader::GetLoader(system, old, MatrixLegacy, 1, 1, MatrixEdition));
+        CHECK_FALSE(Loader::GetLoader(system, old, MatrixLegacy, 0, 0, TitleId));
+        CHECK_FALSE(Loader::GetLoader(system, file, MatrixLegacy, 1, 1, TitleId));
+        CHECK_FALSE(Loader::GetLoader(system, file, MatrixLegacy, 256, 256));
+        install(MatrixEdition, MatrixLegacy + 1, MatrixEdition);
+        expect(MatrixEdition, Loader::FileType::NUP);
+        install(MatrixEdition, MatrixEdition, MatrixLegacy + 1);
+        expect(MatrixEdition, Loader::FileType::NUP);
+        install(MatrixEdition, MatrixEdition, std::nullopt);
+        expect(MatrixEdition, Loader::FileType::NUP);
+        install(FileSys::GetUpdateTitleID(MatrixEdition), MatrixEdition, MatrixEdition);
+        expect(MatrixEdition, Loader::FileType::NCA);
+        install(MatrixEdition, MatrixEdition, MatrixEdition);
+        expect(0, Loader::FileType::NCA);
+        expect(MatrixEdition, Loader::FileType::NCA);
+    }
+}
+
+TEST_CASE("Native index zero retains the selected control and volume", "[nup][r5][r5-zero]") {
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    const auto root = tmp.path / "Zero";
+    for (const bool native_base : {false, true}) {
+        CAPTURE(native_base);
+        const auto upgrade = native_base ? root / "upgrade/65536/program1" : root / "updates/65536";
+        WriteMatrixContent(root / "base", "base", true, true, native_base ? TitleId : MatrixLegacy);
+        WriteMatrixContent(upgrade, "edition", !native_base, true, TitleId);
+        WriteControl(root / "base/control.nacp", 0x1111);
+        WriteControl(upgrade / "control.nacp", 0x2222);
+        const auto file = PackEditionFixture(root, vfs);
+        for (const auto target : {TitleId, native_base ? TitleId : MatrixLegacy}) {
+            Loader::AppLoader_NUP loader{file, 0, target};
+            u64 id{};
+            REQUIRE(loader.ReadProgramId(id) == Loader::ResultStatus::Success);
+            CHECK(id == target);
+            FileSys::NACP control;
+            REQUIRE(loader.ReadControlData(control) == Loader::ResultStatus::Success);
+            CHECK(control.GetTitleId() == (id == TitleId ? 0x2222 : 0x1111));
+            FileSys::VirtualFile romfs;
+            REQUIRE(loader.ReadRomFS(romfs) == Loader::ResultStatus::Success);
+            const auto tree = PackedTree(FileSys::ExtractRomFS(romfs));
+            CHECK(tree.contains("edition") == (id == TitleId));
+            if (native_base) {
+                Loader::AppLoader_NUP fresh{file};
+                REQUIRE(fresh.ReadRomFS(romfs) == Loader::ResultStatus::Success);
+                CHECK(PackedTree(FileSys::ExtractRomFS(romfs)) == tree);
+                FileSys::NACP original;
+                REQUIRE(fresh.ReadControlData(original) == Loader::ResultStatus::Success);
+                CHECK(control.GetRawBytes() == original.GetRawBytes());
+            }
+        }
+        fs::remove_all(root);
+    }
+}
+
+TEST_CASE("Standalone programs above one survive without program zero", "[nup][r5][r5-two]") {
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    const auto root = tmp.path / "Standalone";
+    const auto wrapper = root / "upgrade/65536/program";
+    WriteMatrixContent(wrapper / "1", "one", true, true, MatrixEdition);
+    WriteMatrixContent(wrapper / "2", "two", true, true, TitleId + 2);
+    u64 second_id = TitleId + 2;
+    bool standalone = false;
+    SECTION("no program zero") {
+        standalone = true;
+    }
+    SECTION("numbered legacy code above zero has its own identity and control") {
+        standalone = true;
+        second_id = MatrixLegacy + 2;
+        WriteMatrixContent(wrapper / "2", "two", true, true, second_id);
+        WriteControl(wrapper / "2/control.nacp", 0x3333);
+    }
+    SECTION("additional loose base") {
+        WriteMatrixContent(root / "base", "legacy", true, true, MatrixLegacy);
+    }
+    SECTION("legacy code at version root") {
+        WriteMatrixContent(root / "upgrade/65536", "legacy", true, true, MatrixLegacy);
+    }
+    SECTION("ordinary update data stays outside a secondary base volume") {
+        const auto name = tmp.path / "NumberedWithUpdate.nup";
+        std::ofstream(name, std::ios::binary) << BuildHandNup({
+            {MatrixEdition,
+             0,
+             0,
+             "exefs",
+             "romfs",
+             {{"exefs/main", "one"},
+              {"exefs/main.npdm", BootNpdm(MatrixEdition, true)},
+              {"romfs/one", "one"}}},
+            {MatrixLegacy + 2,
+             0,
+             0,
+             "exefs",
+             "romfs",
+             {{"exefs/main", "two"},
+              {"exefs/main.npdm", BootNpdm(MatrixLegacy + 2, false)},
+              {"romfs/two", "two"}}},
+            {MatrixLegacy, 1, 131072, "", "romfs", {{"romfs/ordinary", "ordinary"}}},
+        });
+        const auto file = vfs.OpenFile(name.string(), FileSys::OpenMode::Read);
+        Loader::AppLoader_NUP secondary{file, 2};
+        FileSys::VirtualFile image;
+        REQUIRE(secondary.ReadRomFS(image) == Loader::ResultStatus::Success);
+        CHECK(PackedTree(FileSys::ExtractRomFS(image)) ==
+              std::map<std::string, std::string>{{"two", "two"}});
+        const auto rows = secondary.ReadEmbeddedPatches();
+        const auto ordinary = std::ranges::find(rows, 131072u, &FileSys::Patch::numeric_version);
+        REQUIRE(ordinary != rows.end());
+        CHECK_FALSE(ordinary->enabled);
+        return;
+    }
+    const auto file = PackEditionFixture(root, vfs);
+    NupContainer archive{file};
+    if (standalone)
+        CHECK(archive.GetPackages().size() == 2);
+    for (size_t index : {1, 2}) {
+        Loader::AppLoader_NUP loader{file, index};
+        u64 id{};
+        REQUIRE(loader.ReadProgramId(id) == Loader::ResultStatus::Success);
+        CHECK(id == (index == 1 ? MatrixEdition : second_id));
+        const auto selected = Loader::SelectNupBootProgram(archive, index, id);
+        CHECK_FALSE(selected.switch1_program);
+        if (index == 2 && standalone)
+            CHECK(selected.base_romfs_only);
+        if (index == 2 && second_id == MatrixLegacy + 2) {
+            FileSys::NACP control;
+            REQUIRE(loader.ReadControlData(control) == Loader::ResultStatus::Success);
+            CHECK(control.GetTitleId() == 0x3333);
+        }
+        FileSys::VirtualFile romfs;
+        REQUIRE(loader.ReadRomFS(romfs) == Loader::ResultStatus::Success);
+        const auto tree = PackedTree(FileSys::ExtractRomFS(romfs));
+        CHECK(tree.at("shared") == (index == 1 ? "one" : "two"));
+        if (index == 2)
+            CHECK_FALSE(tree.contains("ordinary"));
+    }
+}
+
+#ifdef QT_GUI_LIB
+namespace {
+constexpr unsigned AddonBit(unsigned kind, unsigned version) {
+    return 1U << (kind * 2 + version);
+}
+
+std::string MatrixUpdateKey(unsigned position) {
+    const std::array<std::string_view, 3> prefixes{"EmbeddedUpdate", "Edition", "ExternalUpdate"};
+    return fmt::format("{}@{}", prefixes[position / 2], 65536 * (1 + position % 2));
+}
+
+unsigned ExpectedActiveUpdates(unsigned allowed) {
+    unsigned result = 0;
+    for (unsigned kind = 0; kind < 3; ++kind) {
+        const auto low = AddonBit(kind, 0), high = AddonBit(kind, 1);
+        result |= (allowed & high) ? high : (allowed & low);
+    }
+    if (!(allowed & AddonBit(1, 0)))
+        result &= ~(AddonBit(1, 0) | AddonBit(1, 1));
+    return result | (allowed & AddonBit(1, 0));
+}
+
+struct AddonView {
+    u64 id{};
+    unsigned present{}, allowed{}, active{};
+    std::array<QStandardItem, 6> items;
+};
+}
+
+TEST_CASE("Version permissions round trip across sources versions and title buckets",
+          "[nup][r5][r5-addon-property]") {
+    ScopedSystemTestContext environment;
+    Core::System system;
+    system.Initialize();
+    FileSys::ManualContentProvider manual;
+    system.RegisterContentProvider(FileSys::ContentProviderUnionSlot::FrontendManual, &manual);
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    auto& settings = Settings::values.disabled_addons;
+    const auto saved = settings;
+    SCOPE_EXIT {
+        settings = saved;
+    };
+    std::ofstream kotlin;
+    if (const auto* output = std::getenv("ORCHID_ADDON_MATRIX"))
+        kotlin.open(output);
+    const std::array<u64, 4> buckets{MatrixLegacy, TitleId, MatrixEdition, MatrixLegacy + 1};
+    for (unsigned present = 0; present < 64; ++present) {
+        CAPTURE(present);
+        const auto root = tmp.path / std::to_string(present);
+        WriteMatrixContent(root / "base", "base", true, true, MatrixLegacy);
+        manual.ClearAllEntries();
+        for (unsigned n = 0; n < 2; ++n) {
+            const unsigned version = 65536 * (n + 1);
+            const auto folder = std::to_string(version);
+            if (present & AddonBit(0, n))
+                WriteMatrixContent(root / "updates" / folder, "ordinary", false, false,
+                                   MatrixLegacy);
+            if (present & AddonBit(1, n))
+                WriteMatrixContent(root / "upgrade" / folder / "program1", "edition", n == 0, true,
+                                   MatrixEdition);
+            if (present & AddonBit(2, n)) {
+                for (const auto id : {MatrixLegacy, MatrixEdition}) {
+                    manual.AddEntryWithVersion(FileSys::TitleType::Update,
+                                               FileSys::ContentRecordType::Program,
+                                               FileSys::GetUpdateTitleID(id), version, folder,
+                                               std::make_shared<FileSys::VectorVfsFile>(
+                                                   std::vector<u8>{}, "external.nca"));
+                }
+            }
+        }
+        const auto file = PackEditionFixture(root, vfs);
+        const auto read = [&](AddonView& view) {
+            Loader::AppLoader_NUP loader{file};
+            REQUIRE(loader.ReadProgramId(view.id) == Loader::ResultStatus::Success);
+            FileSys::PatchManager manager{view.id, system.GetFileSystemController(),
+                                          system.GetContentProvider()};
+            for (const auto& patch : manager.GetPatches(nullptr, loader.ReadEmbeddedPatches())) {
+                if (patch.type != FileSys::PatchType::Update)
+                    continue;
+                const unsigned kind = patch.source == FileSys::PatchSource::External ? 2
+                                      : patch.edition_update                         ? 1
+                                                                                     : 0;
+                const unsigned n = patch.numeric_version / 65536 - 1;
+                REQUIRE(n < 2);
+                const unsigned position = kind * 2 + n, bit = 1U << position;
+                REQUIRE_FALSE(view.present & bit);
+                view.present |= bit;
+                auto& item = view.items[position];
+                QtCommon::SetVersionedUpdate(item, patch);
+                CHECK(item.data(QtCommon::VersionedUpdateKey).toString().toStdString() ==
+                      MatrixUpdateKey(position));
+                if (item.checkState() == Qt::Checked)
+                    view.allowed |= bit;
+                if (patch.enabled)
+                    view.active |= bit;
+            }
+        };
+        const auto save = [&](AddonView& view, unsigned desired) {
+            std::vector<std::string> managed, disabled;
+            for (unsigned i = 0; i < 6; ++i) {
+                if (!(view.present & (1U << i)))
+                    continue;
+                auto& item = view.items[i];
+                item.setCheckState((desired & (1U << i)) ? Qt::Checked : Qt::Unchecked);
+                REQUIRE(QtCommon::ReadVersionedUpdate(item, managed, disabled));
+            }
+            FileSys::StoreAddonSelection(view.id, disabled, managed);
+        };
+        for (unsigned off = present;; off = (off - 1) & present) {
+            for (unsigned low_buckets = 0; low_buckets < 16; ++low_buckets) {
+                for (unsigned high_buckets = 0; high_buckets < 16; ++high_buckets) {
+                    CAPTURE(off, low_buckets, high_buckets);
+                    settings.clear();
+                    for (unsigned i = 0; i < 6; ++i) {
+                        if (off & (1U << i))
+                            settings[buckets[i % 4]].push_back(MatrixUpdateKey(i));
+                    }
+                    unsigned allowed = present & ~off;
+                    for (unsigned n = 0; n < 2; ++n) {
+                        const auto bucket_mask = n ? high_buckets : low_buckets;
+                        if (!bucket_mask)
+                            continue;
+                        for (size_t b = 0; b < buckets.size(); ++b) {
+                            if (bucket_mask & (1U << b))
+                                settings[buckets[b]].push_back(
+                                    fmt::format("Update@{}", 65536 * (n + 1)));
+                        }
+                        allowed &= ~AddonBit(2, n);
+                        allowed &= ~(AddonBit(0, n) | AddonBit(1, n));
+                    }
+                    const auto original = settings;
+                    AddonView before;
+                    read(before);
+                    REQUIRE(before.present == present);
+                    REQUIRE(before.allowed == allowed);
+                    REQUIRE(before.active == ExpectedActiveUpdates(allowed));
+                    for (int toggle = -2; toggle < 6; ++toggle) {
+                        if (toggle >= 0 && !(present & (1U << toggle)))
+                            continue;
+                        const auto desired = toggle == -2   ? 0U
+                                             : toggle == -1 ? allowed
+                                                            : allowed ^ (1U << toggle);
+                        CAPTURE(toggle, desired);
+                        settings = original;
+                        save(before, desired);
+                        const auto canonical = settings;
+                        AddonView after;
+                        read(after);
+                        REQUIRE(after.present == present);
+                        REQUIRE(after.allowed == desired);
+                        REQUIRE(after.active == ExpectedActiveUpdates(desired));
+                        REQUIRE(after.id ==
+                                ((desired & AddonBit(1, 0)) ? MatrixEdition : MatrixLegacy));
+                        save(after, desired);
+                        CHECK(settings == canonical);
+                        if (kotlin.is_open())
+                            kotlin << present << ' ' << before.allowed << ' ' << before.active
+                                   << ' ' << toggle << ' ' << after.allowed << ' ' << after.active
+                                   << '\n';
+                    }
+                }
+            }
+            if (off == 0)
+                break;
+        }
+    }
+}
+TEST_CASE("A unique executable update is locked in the add-on model", "[nup][r5][r5-required]") {
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    const auto root = tmp.path / "Standalone";
+    Put(root / "base/romfs/base", "base");
+    fs::create_directories(root / "base/exefs");
+    WriteMatrixContent(root / "updates/65536", "code", true, true, TitleId);
+    const auto file = PackEditionFixture(root, vfs);
+    auto& settings = Settings::values.disabled_addons;
+    const auto saved = settings;
+    SCOPE_EXIT {
+        settings = saved;
+    };
+    settings.clear();
+    Loader::AppLoader_NUP loader{file};
+    const auto rows = loader.ReadEmbeddedPatches();
+    REQUIRE(rows.size() == 1);
+    const auto& row = rows.front();
+    u64 id{};
+    REQUIRE(loader.ReadProgramId(id) == Loader::ResultStatus::Success);
+    CHECK(id == TitleId);
+    CHECK_FALSE(row.explicitly_disabled);
+    CHECK(row.required_for_start);
+    QStandardItem item;
+    QtCommon::SetVersionedUpdate(item, row);
+    CHECK_FALSE(item.isEnabled());
+    CHECK(item.text().contains(QStringLiteral("Required to start")));
+    CHECK(item.checkState() == Qt::Checked);
+    item.setCheckState(Qt::Unchecked);
+    std::vector<std::string> managed, disabled;
+    REQUIRE(QtCommon::ReadVersionedUpdate(item, managed, disabled));
+    CHECK(disabled.empty());
+}
+#endif
+
+#ifdef QT_GUI_LIB
+TEST_CASE("Unchecking every ordinary update disables the older fallback", "[nup][r5][r5-all-off]") {
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    const auto root = tmp.path / "Metroid";
+    WriteMatrixContent(root / "base", "base", true, true, MatrixLegacy);
+    WriteMatrixContent(root / "updates/65536", "older", true, true, MatrixLegacy);
+    WriteMatrixContent(root / "updates/131072", "newer", true, true, MatrixLegacy);
+    const auto file = PackEditionFixture(root, vfs);
+    const auto saved = Settings::values.disabled_addons;
+    SCOPE_EXIT {
+        Settings::values.disabled_addons = saved;
+    };
+    std::vector<std::string> managed, disabled;
+    Loader::AppLoader_NUP initial{file};
+    for (const auto& patch : initial.ReadEmbeddedPatches()) {
+        QStandardItem item;
+        QtCommon::SetVersionedUpdate(item, patch);
+        CHECK(item.checkState() == Qt::Checked);
+        CHECK(patch.enabled == (patch.numeric_version == 131072));
+        CHECK(item.text().contains(QStringLiteral("In use")) == patch.enabled);
+        item.setCheckState(Qt::Unchecked);
+        REQUIRE(QtCommon::ReadVersionedUpdate(item, managed, disabled));
+    }
+    FileSys::StoreAddonSelection(MatrixLegacy, disabled, managed);
+    Loader::AppLoader_NUP reload{file};
+    const auto rows = reload.ReadEmbeddedPatches();
+    REQUIRE(rows.size() == 2);
+    CHECK(std::ranges::none_of(rows, &FileSys::Patch::enabled));
+    FileSys::VirtualFile romfs;
+    REQUIRE(reload.ReadRomFS(romfs) == Loader::ResultStatus::Success);
+    CHECK(PackedTree(FileSys::ExtractRomFS(romfs)).at("shared") == "base");
+}
+
+TEST_CASE("A manual update and an edition retain independent permissions",
+          "[nup][r5][r5-sources]") {
+    ScopedSystemTestContext environment;
+    Core::System system;
+    system.Initialize();
+    FileSys::ManualContentProvider manual;
+    system.RegisterContentProvider(FileSys::ContentProviderUnionSlot::FrontendManual, &manual);
+    manual.AddEntryWithVersion(
+        FileSys::TitleType::Update, FileSys::ContentRecordType::Program,
+        FileSys::GetUpdateTitleID(MatrixEdition), 65536, "1",
+        std::make_shared<FileSys::VectorVfsFile>(std::vector<u8>{}, "external.nca"));
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    const auto root = tmp.path / "Collision";
+    WriteMatrixContent(root / "base", "base", true, true, MatrixLegacy);
+    WriteMatrixContent(root / "upgrade/65536/program1", "native", true, true, MatrixEdition);
+    const auto file = PackEditionFixture(root, vfs);
+    auto& settings = Settings::values.disabled_addons;
+    const auto saved = settings;
+    SCOPE_EXIT {
+        settings = saved;
+    };
+    SECTION("An intermediate embedded alias applies to both embedded sources only") {
+        settings.clear();
+        settings[MatrixEdition] = {"LegacyEmbeddedUpdate@65536"};
+        CHECK(FileSys::IsUpdateDisabled(MatrixLegacy, "EmbeddedUpdate", 65536));
+        CHECK(FileSys::IsUpdateDisabled(MatrixLegacy, "Edition", 65536));
+        CHECK_FALSE(FileSys::IsUpdateDisabled(MatrixLegacy, "ExternalUpdate", 65536));
+        FileSys::StoreAddonSelection(MatrixLegacy, {}, {});
+        const std::vector<std::string> expected{"Edition@65536", "EmbeddedUpdate@65536"};
+        CHECK(settings[MatrixLegacy] == expected);
+    }
+    SECTION("saving only external permissions retains the unlisted embedded source") {
+        settings.clear();
+        settings[MatrixEdition] = {"Update@65536"};
+        FileSys::StoreAddonSelection(MatrixLegacy, {"ExternalUpdate@65536"},
+                                     {"ExternalUpdate@65536"});
+        Loader::AppLoader_NUP hidden{file};
+        u64 id{};
+        REQUIRE(hidden.ReadProgramId(id) == Loader::ResultStatus::Success);
+        CHECK(id == MatrixLegacy);
+        const auto all_sources = tmp.path / "AllSources";
+        fs::copy(root, all_sources, fs::copy_options::recursive);
+        WriteMatrixContent(all_sources / "updates/65536", "update", true, true, MatrixLegacy);
+        const auto complete = PackEditionFixture(all_sources, vfs);
+        Loader::AppLoader_NUP both{complete};
+        REQUIRE(both.ReadProgramId(id) == Loader::ResultStatus::Success);
+        CHECK(id == MatrixLegacy);
+        auto embedded = both.ReadEmbeddedPatches();
+        for (const auto& patch : embedded)
+            CHECK(patch.explicitly_disabled);
+        const auto ordinary = std::ranges::find(embedded, false, &FileSys::Patch::edition_update);
+        REQUIRE(ordinary != embedded.end());
+        const auto repeated = *ordinary;
+        embedded.push_back(repeated);
+        FileSys::PatchManager manager{id, system.GetFileSystemController(),
+                                      system.GetContentProvider()};
+        const auto rows = manager.GetPatches(nullptr, embedded);
+        REQUIRE(rows.size() == 3);
+        CHECK(std::ranges::count(rows, FileSys::PatchSource::External, &FileSys::Patch::source) ==
+              1);
+        CHECK(std::ranges::count(rows, FileSys::PatchSource::Embedded, &FileSys::Patch::source) ==
+              2);
+        CHECK(std::ranges::count(rows, true, &FileSys::Patch::edition_update) == 1);
+        FileSys::StoreAddonSelection(id, {}, {"Edition@65536", "EmbeddedUpdate@65536"});
+        CHECK(settings[MatrixLegacy] == std::vector<std::string>{"ExternalUpdate@65536"});
+    }
+    SECTION("external update and edition can be changed separately") {
+        for (const bool historical : {false, true}) {
+            CAPTURE(historical);
+            settings.clear();
+            if (historical)
+                settings[MatrixEdition] = {"Update@65536"};
+            Loader::AppLoader_NUP before{file};
+            FileSys::PatchManager patches{MatrixEdition, system.GetFileSystemController(),
+                                          system.GetContentProvider()};
+            std::vector<std::string> managed, disabled;
+            for (const auto& row : patches.GetPatches(nullptr, before.ReadEmbeddedPatches())) {
+                QStandardItem item;
+                QtCommon::SetVersionedUpdate(item, row);
+                CHECK(item.checkState() == (historical ? Qt::Unchecked : Qt::Checked));
+                item.setCheckState(row.source == FileSys::PatchSource::External ? Qt::Unchecked
+                                                                                : Qt::Checked);
+                REQUIRE(QtCommon::ReadVersionedUpdate(item, managed, disabled));
+            }
+            FileSys::StoreAddonSelection(MatrixEdition, disabled, managed);
+            Loader::AppLoader_NUP after{file};
+            u64 id{};
+            REQUIRE(after.ReadProgramId(id) == Loader::ResultStatus::Success);
+            CHECK(id == MatrixEdition);
+            std::vector<std::string> retained{"ExternalUpdate@65536"};
+            if (historical)
+                retained.insert(retained.begin(), "EmbeddedUpdate@65536");
+            CHECK(settings[MatrixLegacy] == retained);
+            CHECK_FALSE(FileSys::IsAddonDisabled(MatrixEdition, "Update@65536"));
+            const auto reloaded = patches.GetPatches(nullptr, after.ReadEmbeddedPatches());
+            REQUIRE(reloaded.size() == 2);
+            for (const auto& row : reloaded)
+                CHECK(row.enabled == (row.source == FileSys::PatchSource::Embedded));
+        }
+    }
+}
+#endif
+
+static void CheckLaunchContract(bool review_cases) {
+    ScopedSystemTestContext environment;
+    Core::System system;
+    system.Initialize();
+    FileSys::ManualContentProvider manual;
+    system.RegisterContentProvider(FileSys::ContentProviderUnionSlot::FrontendManual, &manual);
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    auto& settings = Settings::values.disabled_addons;
+    const auto saved = settings;
+    SCOPE_EXIT {
+        settings = saved;
+    };
+    const auto root = tmp.path / "Family";
+    WriteMatrixContent(root / "base", "base", true, true, MatrixLegacy);
+    WriteMatrixContent(root / "updates/65536", "edition", true, true, MatrixEdition);
+    const auto main_code = RunnableNso();
+    for (const auto& [directory, id] :
+         std::array{std::pair{"base", MatrixLegacy}, std::pair{"updates/65536", MatrixEdition}}) {
+        Put(root / directory / "exefs/main", main_code);
+        Put(root / directory / "exefs/main.npdm", RunnableNpdm(id, id >> 56 == 4));
+    }
+    const auto nup = PackEditionFixture(root, vfs);
+    const auto loose = vfs.OpenFile((root / "base/exefs/main").string(), FileSys::OpenMode::Read);
+    const auto base = ProgramNca(MatrixLegacy, MatrixLegacy);
+    const auto empty = ProgramNca(TitleId, {});
+    const auto update = ProgramNca(FileSys::GetUpdateTitleID(TitleId), TitleId);
+    const auto indexed = ProgramNca(MatrixEdition, MatrixEdition);
+    const auto npdm = RunnableNpdm(MatrixLegacy, false);
+    const auto nsp = FileSys::BuildPartitionFile(
+        "extracted.nsp", {std::make_shared<FileSys::VectorVfsFile>(
+                              std::vector<u8>(main_code.begin(), main_code.end()), "main"),
+                          std::make_shared<FileSys::VectorVfsFile>(
+                              std::vector<u8>(npdm.begin(), npdm.end()), "main.npdm")});
+    const auto nx = vfs.OpenFile(std::string(ORCHID_NX_FIXTURE_DIR) + "/standalone_update.nx",
+                                 FileSys::OpenMode::Read);
+    const u64 nx_id = 0x0100123456780000;
+    const auto native_nx =
+        vfs.OpenFile(std::string(ORCHID_NX_FIXTURE_DIR) + "/home_menu_native_extras.nx",
+                     FileSys::OpenMode::Read);
+    constexpr u64 native_nx_id = 0x0400ABCD00050000;
+    const auto type = FileSys::ContentRecordType::Program;
+    const auto versioned = [&](u64 id, FileSys::VirtualFile content) {
+        manual.AddEntryWithVersion(FileSys::TitleType::Update, type, FileSys::GetUpdateTitleID(id),
+                                   65536, "1.0.0", std::move(content));
+    };
+    if (review_cases) SECTION("Review cases") {
+        SECTION("Extracted NSP cannot invent another executable") {
+            const auto unidentified = ProgramNca(0, {});
+            const auto candidate = Loader::GetLoader(system, unidentified);
+            REQUIRE(candidate);
+            u64 placeholder{};
+            REQUIRE(candidate->ReadProgramId(placeholder) == Loader::ResultStatus::Success);
+            REQUIRE(placeholder == 0);
+            CHECK_FALSE(Loader::PrepareProgramLaunch(system, unidentified, 0, 0, 0));
+
+            const FileSys::NSP archive{nsp, MatrixLegacy, 2};
+            CHECK(archive.GetProgramTitleID() == MatrixLegacy);
+            CHECK_FALSE(Loader::PrepareProgramLaunch(system, nsp, MatrixLegacy, 2, 0));
+            CHECK_FALSE(
+                Loader::PrepareProgramLaunch(system, nsp, MatrixLegacy, 2, MatrixLegacy + 2));
+        }
+        SECTION("Index zero and full ID prefer the same installed source") {
+            manual.AddEntry(FileSys::TitleType::Application, type, MatrixLegacy, base);
+            const auto cold = Loader::GetLoader(system, nup, MatrixLegacy, 0);
+            REQUIRE(cold);
+            CHECK(cold->GetFile() == nup);
+            manual.AddEntry(FileSys::TitleType::Application, type, MatrixEdition, indexed);
+            const auto secondary = Loader::GetLoader(system, nup, TitleId, 1);
+            REQUIRE(secondary);
+            CHECK(secondary->GetFile() == indexed);
+            for (u64 hint : {u64{}, MatrixLegacy}) {
+                auto launch = Loader::PrepareProgramLaunch(system, nup, MatrixEdition, 0, hint);
+                REQUIRE(launch);
+                CHECK(launch->loader->GetFile() == base);
+            }
+        }
+        SECTION("An embedded update whose code an external update replaces stays inactive") {
+            const auto dump = tmp.path / "CodeOnlyUpdate";
+            WriteMatrixContent(dump / "base", "base", true, false, MatrixLegacy);
+            Put(dump / "updates/65536/exefs/main", "embedded");
+            Put(dump / "updates/65536/exefs/main.npdm", BootNpdm(MatrixLegacy, false));
+            versioned(MatrixLegacy,
+                      ProgramNca(FileSys::GetUpdateTitleID(MatrixLegacy), MatrixLegacy));
+            const auto launch =
+                Loader::PrepareProgramLaunch(system, PackEditionFixture(dump, vfs), 0, 0, {});
+            REQUIRE(launch);
+            std::map<FileSys::PatchSource, bool> active;
+            for (const auto& row : launch->patches)
+                if (row.type == FileSys::PatchType::Update)
+                    active[row.source] = row.enabled;
+            CHECK(active == std::map<FileSys::PatchSource, bool>{
+                                {FileSys::PatchSource::Embedded, false},
+                                {FileSys::PatchSource::External, true}});
+        }
+        SECTION("An edition that only supplies control stays active under external code") {
+            FileSys::NACP nacp;
+            const std::string name = "native";
+            std::ranges::copy(name, nacp.raw.language_entries.language_entries[0]
+                                        .application_name.begin());
+            const auto raw = nacp.GetRawBytes();
+            const auto archive = tmp.path / "ControlOnlyEdition.nup";
+            std::ofstream(archive, std::ios::binary) << BuildHandNup({
+                {MatrixLegacy, 0, 0, "", "romfs", {{"romfs/base", "base"}}},
+                {MatrixLegacy,
+                 1,
+                 65536,
+                 "",
+                 "",
+                 {{"program1/exefs/main", "native"},
+                  {"program1/exefs/main.npdm", BootNpdm(MatrixEdition, true)},
+                  {"program1/control.nacp",
+                   std::string(reinterpret_cast<const char*>(raw.data()), raw.size())}}},
+            });
+            versioned(MatrixEdition,
+                      ProgramNca(FileSys::GetUpdateTitleID(MatrixEdition), MatrixEdition));
+            const auto launch = Loader::PrepareProgramLaunch(
+                system, vfs.OpenFile(archive.string(), FileSys::OpenMode::Read), 0, 0, {});
+            REQUIRE(launch);
+            REQUIRE(launch->id == MatrixEdition);
+            FileSys::NACP control;
+            REQUIRE(launch->loader->ReadControlData(control) == Loader::ResultStatus::Success);
+            CHECK(control.GetApplicationName() == "native");
+            std::map<FileSys::PatchSource, bool> active;
+            for (const auto& row : launch->patches)
+                if (row.type == FileSys::PatchType::Update)
+                    active[row.source] = row.enabled;
+            CHECK(active == std::map<FileSys::PatchSource, bool>{
+                                {FileSys::PatchSource::Embedded, true},
+                                {FileSys::PatchSource::External, true}});
+        }
+        SECTION("A disabled external update cannot supply standalone or missing code") {
+            versioned(MatrixEdition, indexed);
+            for (auto with_base : {false, true}) {
+                if (with_base)
+                    manual.AddEntry(FileSys::TitleType::Application, type, MatrixEdition,
+                                    ProgramNca(MatrixEdition, {}));
+                settings[MatrixLegacy] = {"ExternalUpdate@65536"};
+                auto launch =
+                    Loader::PrepareProgramLaunch(system, nup, MatrixLegacy, 1, MatrixEdition);
+                REQUIRE(launch);
+                CHECK(launch->loader->GetFile() == nup);
+                settings.clear();
+                launch = Loader::PrepareProgramLaunch(system, nup, MatrixLegacy, 1, MatrixEdition);
+                REQUIRE(launch);
+                CHECK(launch->loader->GetFileType() == Loader::FileType::NCA);
+            }
+        }
+        SECTION("Packed executable fallback respects the same provider permissions as RomFS") {
+            FileSys::PatchManager patches{TitleId, system.GetFileSystemController(),
+                                          system.GetContentProvider()};
+            CHECK(patches.SelectUpdate(type, update).file == update);
+            Loader::AppLoader_NCA packed{empty, 0, {}, update};
+            packed.PrepareForLaunch(system);
+            FileSys::ProgramMetadata metadata;
+            REQUIRE(packed.ReadProgramMetadata(metadata) == Loader::ResultStatus::Success);
+            CHECK(metadata.GetTitleID() == TitleId);
+            for (const auto* key : {"Update", "Update (NAND)", "Update (SDMC)"}) {
+                settings[TitleId] = {key};
+                CHECK_FALSE(patches.SelectUpdate(type, update).file);
+            }
+            settings.clear();
+            auto installed = ProgramNca(FileSys::GetUpdateTitleID(TitleId), TitleId);
+            versioned(TitleId, installed);
+            const auto preferred = patches.SelectUpdate(type, update);
+            CHECK(preferred.file == installed);
+            CHECK(preferred.version == 65536);
+            settings[MatrixLegacy] = {"ExternalUpdate@65536"};
+            CHECK_FALSE(patches.SelectUpdate(type, update).file);
+            settings.clear();
+            const auto update_id = FileSys::GetUpdateTitleID(TitleId);
+            const auto control_type = FileSys::ContentRecordType::Control;
+            auto packed_control = ControlNca(TitleId, "packed");
+            auto installed_control = ControlNca(update_id, "installed");
+            manual.AddEntryWithVersion(FileSys::TitleType::Update, control_type, update_id, 32768,
+                                       "1.0.0", installed_control);
+            const FileSys::NCA base_control{packed_control};
+            const FileSys::NCA expected{installed_control};
+            auto data = patches.PatchRomFS(&base_control, base_control.GetRomFS(), control_type,
+                                           packed_control, false);
+            REQUIRE(data);
+            CHECK(data->ReadAllBytes() == expected.GetRomFS()->ReadAllBytes());
+            manual.ClearAllEntries();
+            manual.AddEntryWithVersion(FileSys::TitleType::Update, control_type, update_id, 32768,
+                                       "1.0.0", installed_control);
+            CHECK(patches.SelectUpdate(type, update).file == update);
+        }
+        SECTION("Historical permission covers all three sources exactly once") {
+            settings[MatrixEdition] = {"Update@65536"};
+            FileSys::StoreAddonSelection(MatrixLegacy, {}, {});
+            const std::vector<std::string> expected{"Edition@65536", "EmbeddedUpdate@65536",
+                                                    "ExternalUpdate@65536"};
+            CHECK(settings[MatrixLegacy] == expected);
+            FileSys::StoreAddonSelection(MatrixEdition, {}, {});
+            CHECK(settings[MatrixLegacy] == expected);
+        }
+        SECTION("External control alone supplies the active version and stays on handoff") {
+            const auto update_id = FileSys::GetUpdateTitleID(MatrixLegacy);
+            manual.AddEntryWithVersion(FileSys::TitleType::Update,
+                                       FileSys::ContentRecordType::Control, update_id, 65536,
+                                       "1.0.0", ControlNca(update_id, "1.0.0"));
+            auto launch = Loader::PrepareProgramLaunch(system, base, 0, 0, {});
+            REQUIRE(launch);
+            REQUIRE(launch->patches.size() == 1);
+            CHECK(launch->patches.front().enabled);
+            settings[MatrixLegacy] = {"ExternalUpdate@65536"};
+            FileSys::NACP control;
+            REQUIRE(launch->loader->ReadControlData(control) == Loader::ResultStatus::Success);
+            CHECK(control.GetVersionString() == "1.0.0");
+            auto disabled = Loader::PrepareProgramLaunch(system, base, 0, 0, {});
+            REQUIRE(disabled);
+            CHECK(disabled->loader->ReadControlData(control) ==
+                  Loader::ResultStatus::ErrorNoControl);
+            REQUIRE(disabled->patches.size() == 1);
+            CHECK_FALSE(disabled->patches.front().enabled);
+        }
+        SECTION("A secondary program without control inherits the application control") {
+            constexpr u64 application = 0x0100ABCD00200000ULL;
+            manual.AddEntry(FileSys::TitleType::Application, FileSys::ContentRecordType::Meta,
+                            application, ControlNca(application, "meta"));
+            manual.AddEntry(FileSys::TitleType::Application, FileSys::ContentRecordType::Program,
+                            application + 1, ProgramNca(application + 1, application + 1));
+            manual.AddEntry(FileSys::TitleType::Application, FileSys::ContentRecordType::Control,
+                            application, ControlNca(application, "parent"));
+            const FileSys::PatchManager secondary{application + 1,
+                                                  system.GetFileSystemController(), manual};
+            const auto metadata = secondary.GetControlMetadata();
+            REQUIRE(metadata.first);
+            CHECK(metadata.first->GetVersionString() == "parent");
+        }
+        SECTION("A control update without NACP is not reported as the control version") {
+            const auto update_id = FileSys::GetUpdateTitleID(MatrixLegacy);
+            manual.AddEntryWithVersion(FileSys::TitleType::Update,
+                                       FileSys::ContentRecordType::Control, update_id, 65536,
+                                       "1.0.0", ControlNca(update_id, "1.0.0", "other.nacp"));
+            const FileSys::PatchManager manager{MatrixLegacy, system.GetFileSystemController(),
+                                                manual};
+            std::optional<u32> used_version;
+            CHECK_FALSE(manager.GetControlMetadata(&used_version).first);
+            CHECK_FALSE(used_version);
+        }
+        SECTION("Newer control and older executable both contribute to an empty base") {
+            versioned(TitleId, update);
+            const auto update_id = FileSys::GetUpdateTitleID(TitleId);
+            manual.AddEntryWithVersion(FileSys::TitleType::Update,
+                                       FileSys::ContentRecordType::Control, update_id, 131072,
+                                       "2.0.0", ControlNca(update_id, "2.0.0"));
+            auto launch = Loader::PrepareProgramLaunch(system, empty, 0, 0, {});
+            REQUIRE(launch);
+            REQUIRE(launch->switch2);
+            CHECK(launch->catalog.version == 0);
+            CHECK_FALSE(launch->catalog.base_slot);
+            CHECK(launch->catalog.update_slot == FileSys::ContentProviderUnionSlot::FrontendManual);
+            REQUIRE(launch->patches.size() == 2);
+            CHECK(std::ranges::all_of(launch->patches, &FileSys::Patch::enabled));
+            FileSys::NACP control;
+            REQUIRE(launch->loader->ReadControlData(control) == Loader::ResultStatus::Success);
+            CHECK(control.GetVersionString() == "2.0.0");
+        }
+        SECTION("ARP preserves the installed catalog for mixed code and control") {
+            class InstalledCatalog final : public FileSys::ManualContentProvider {
+            public:
+                std::optional<u32> GetEntryVersion(u64 id) const override {
+                    if (HasEntry(id, FileSys::ContentRecordType::Control))
+                        return 131072;
+                    return {};
+                }
+            } installed;
+            auto& kernel = system.Kernel();
+            Kernel::KThread bootstrap{kernel};
+            REQUIRE(
+                Kernel::KThread::InitializeDummyThread(system, &bootstrap, nullptr).IsSuccess());
+            kernel.SetCurrentEmuThread(&bootstrap);
+            kernel.Initialize();
+            SCOPE_EXIT {
+                system.CoreTiming().ClearPendingEvents();
+                kernel.Shutdown();
+                kernel.SetCurrentEmuThread(nullptr);
+                kernel.UnregisterKernelObject(&bootstrap);
+            };
+            const auto update_id = FileSys::GetUpdateTitleID(TitleId);
+            const auto control_file = ControlNca(update_id, "2.0.0");
+            installed.AddEntry(FileSys::TitleType::Application, type, TitleId, empty);
+            installed.AddEntry(FileSys::TitleType::Update, FileSys::ContentRecordType::Control,
+                               update_id, control_file);
+            system.RegisterContentProvider(FileSys::ContentProviderUnionSlot::UserNAND, &installed);
+            SCOPE_EXIT {
+                system.RegisterContentProvider(FileSys::ContentProviderUnionSlot::UserNAND,
+                                               nullptr);
+            };
+            versioned(TitleId, update);
+            manual.AddEntryWithVersion(FileSys::TitleType::Update,
+                                       FileSys::ContentRecordType::Control, update_id, 131072,
+                                       "2.0.0", control_file);
+            auto launch = Loader::PrepareProgramLaunch(system, empty, 0, 0, {});
+            REQUIRE(launch);
+            REQUIRE(launch->patches.size() == 2);
+            REQUIRE(std::ranges::all_of(launch->patches, &FileSys::Patch::enabled));
+            installed.ClearAllEntries();
+            manual.ClearAllEntries();
+            manual.AddEntry(FileSys::TitleType::Application, type, TitleId, empty);
+            installed.AddEntry(FileSys::TitleType::Update, type, update_id, update);
+
+            std::vector<u8> raw;
+            Loader::ResultStatus result{};
+            auto process = Service::AM::CreateResolvedApplicationProcess(
+                raw, launch->loader, result, system, {}, false, &launch->catalog);
+            REQUIRE(result == Loader::ResultStatus::Success);
+            REQUIRE(process);
+            Service::Glue::ApplicationLaunchProperty property{};
+            REQUIRE(system.GetARPManager()
+                        .GetProcessLaunchProperty(&property, TitleId, process->GetProcessId())
+                        .IsSuccess());
+            CHECK(property.title_id == TitleId);
+            CHECK(property.version == 131072);
+            CHECK(property.base_game_storage_id == FileSys::StorageId::NandUser);
+            CHECK(property.update_storage_id == FileSys::StorageId::Host);
+            CHECK(process->GetDisplayVersion() == "2.0.0");
+        }
+        SECTION("Frontend retains a failed preflight when the provider changes") {
+            Service::AM::FrontendAppletParameters params{.program_id = MatrixLegacy};
+            params.SetApplicationInitiatedProgramSwitch(2);
+            params.PrepareLaunch(system, nsp);
+            REQUIRE_FALSE(params.launch);
+            const auto id = MatrixLegacy + 2;
+            manual.AddEntry(FileSys::TitleType::Application, type, id, ProgramNca(id, id));
+            REQUIRE(Loader::PrepareProgramLaunch(system, nsp, MatrixLegacy, 2, 0));
+            params.PrepareLaunch(system, nsp);
+            CHECK_FALSE(params.launch);
+            params.SetApplicationInitiatedProgramSwitch(2);
+            params.PrepareLaunch(system, nsp);
+            REQUIRE(params.launch);
+            CHECK(params.launch->id == id);
+        }
+        SECTION("NX uses the platform of the selected installed executable") {
+            manual.AddEntry(FileSys::TitleType::Application, type, nx_id, ProgramNca(nx_id, nx_id));
+            const auto update_id = FileSys::GetUpdateTitleID(nx_id);
+            manual.AddEntryWithVersion(FileSys::TitleType::Update, type, update_id, 131072, "2.0.0",
+                                       ProgramNca(update_id, nx_id));
+            auto launch = Loader::PrepareProgramLaunch(system, nx, 0, 0, {});
+            REQUIRE(launch);
+            FileSys::ProgramMetadata metadata;
+            REQUIRE(launch->loader->ReadProgramMetadata(metadata) == Loader::ResultStatus::Success);
+            REQUIRE(metadata.GetTitleID() == nx_id);
+            REQUIRE_FALSE(metadata.IsSwitch2());
+            CHECK_FALSE(launch->switch2);
+        }
+        SECTION("NX observes source migration on reopening") {
+            settings[nx_id] = {"Update@131072"};
+            auto before = Loader::GetLoader(system, nx);
+            REQUIRE(before);
+            std::string old_version, new_version;
+            REQUIRE(before->ReadDisplayVersion(old_version) == Loader::ResultStatus::Success);
+            auto rows = before->ReadEmbeddedPatches();
+            const auto row = std::ranges::find(rows, 131072, &FileSys::Patch::numeric_version);
+            REQUIRE(row != rows.end());
+            CHECK(row->explicitly_disabled);
+            CHECK_FALSE(row->enabled);
+            FileSys::StoreAddonSelection(nx_id, {"EmbeddedUpdate@131072"},
+                                         {"EmbeddedUpdate@131072"});
+            REQUIRE(Loader::GetLoader(system, nx)->ReadDisplayVersion(new_version) ==
+                    Loader::ResultStatus::Success);
+            CHECK(new_version == old_version);
+        }
+        SECTION("Flat native update is discoverable by index alone") {
+            const auto launch = Loader::PrepareProgramLaunch(system, loose, MatrixLegacy, 1, 0);
+            REQUIRE(launch);
+            CHECK(launch->id == MatrixEdition);
+        }
+        SECTION("Frontend keeps the guest target even if its provider changes") {
+            manual.AddEntry(FileSys::TitleType::Application, type, MatrixLegacy, base);
+            Service::AM::FrontendAppletParameters params;
+            params.SetApplicationInitiatedProgramSwitch(0);
+            params.launch =
+                Loader::PrepareProgramLaunch(system, nup, MatrixEdition, 0, MatrixLegacy);
+            REQUIRE(params.launch);
+            manual.ClearAllEntries();
+            auto* expected_loader = params.launch->loader.get();
+            params.PrepareLaunch(system, loose);
+            CHECK(params.launch->id == MatrixLegacy);
+            CHECK(params.launch->loader.get() == expected_loader);
+            CHECK(params.launch->launch_file == nup);
+            CHECK(params.launch->loader->GetFile() == base);
+        }
+        SECTION("Cold boot of an empty base gets its platform from allowed update code") {
+            versioned(TitleId, update);
+            auto launch = Loader::PrepareProgramLaunch(system, empty, 0, 0, {});
+            REQUIRE(launch);
+            CHECK(launch->switch2);
+            FileSys::ProgramMetadata meta;
+            REQUIRE(launch->loader->ReadProgramMetadata(meta) == Loader::ResultStatus::Success);
+            CHECK(meta.GetTitleID() == TitleId);
+        }
+        SECTION("An explicitly disabled sole external executable stays off until enabled") {
+            versioned(TitleId, update);
+            settings[MatrixLegacy] = {"ExternalUpdate@65536"};
+            const auto launch = Loader::PrepareProgramLaunch(system, empty, 0, 0, {});
+            REQUIRE(launch);
+            REQUIRE(launch->patches.size() == 1);
+            const auto& row = launch->patches.front();
+            CHECK(row.required_for_start);
+            CHECK(row.explicitly_disabled);
+            CHECK_FALSE(row.enabled);
+            const auto expected =
+                fmt::format("ExternalUpdate@65536 ({:016X})", FileSys::GetUpdateTitleID(TitleId));
+            CHECK(launch->MissingRequiredPackage() == expected);
+            const auto direct = Loader::PrepareProgramLaunch(system, update, 0, 0, {});
+            REQUIRE(direct);
+            CHECK(direct->MissingRequiredPackage() == expected);
+            CHECK_FALSE(Loader::PrepareProgramLaunch(system, update, TitleId, 0, TitleId));
+            Kernel::KProcess never_started{system.Kernel()};
+            CHECK(launch->loader->Load(never_started, system).first ==
+                  Loader::ResultStatus::ErrorNoExeFS);
+            std::vector<std::string> managed, disabled;
+#ifdef QT_GUI_LIB
+            QStandardItem item;
+            QtCommon::SetVersionedUpdate(item, row);
+            REQUIRE(item.isEnabled());
+            REQUIRE(item.checkState() == Qt::Unchecked);
+            CHECK(item.text().contains(QStringLiteral("Required to start")));
+            REQUIRE(QtCommon::ReadVersionedUpdate(item, managed, disabled));
+#else
+            managed = {"ExternalUpdate@65536"};
+            disabled = managed;
+#endif
+            FileSys::StoreAddonSelection(launch->id, disabled, managed);
+            REQUIRE(
+                Loader::PrepareProgramLaunch(system, empty, 0, 0, {})->MissingRequiredPackage() ==
+                expected);
+            disabled.clear();
+#ifdef QT_GUI_LIB
+            item.setCheckState(Qt::Checked);
+            managed.clear();
+            REQUIRE(QtCommon::ReadVersionedUpdate(item, managed, disabled));
+#endif
+            FileSys::StoreAddonSelection(launch->id, disabled, managed);
+            const auto allowed = Loader::PrepareProgramLaunch(system, empty, 0, 0, {});
+            REQUIRE(allowed);
+            CHECK(allowed->MissingRequiredPackage().empty());
+            REQUIRE(allowed->patches.size() == 1);
+            REQUIRE(allowed->patches.front().enabled);
+#ifdef QT_GUI_LIB
+            QtCommon::SetVersionedUpdate(item, allowed->patches.front());
+            CHECK_FALSE(item.isEnabled());
+            CHECK(item.checkState() == Qt::Checked);
+#endif
+        }
+        SECTION("A historical colliding edition supplies no layer on the legacy boot") {
+            const auto legacy = tmp.path / "Historical";
+            WriteMatrixContent(legacy / "base", "base", true, true, MatrixLegacy);
+            WriteMatrixContent(legacy / "upgrade/393216", "edition", true, true, TitleId);
+            auto file = PackEditionFixture(legacy, vfs);
+            const auto launch = Loader::PrepareProgramLaunch(system, file, 0, 0, {});
+            REQUIRE(launch);
+            CHECK(launch->id == MatrixLegacy);
+            const auto rows = launch->loader->ReadEmbeddedPatches();
+            REQUIRE(rows.size() == 1);
+            CHECK_FALSE(rows.front().explicitly_disabled);
+            CHECK_FALSE(rows.front().enabled);
+        }
+    }
+    if (!review_cases) SECTION("Format, permissions, competition and request form are independent") {
+        constexpr u32 external_stack = 0x9000;
+        auto& kernel = system.Kernel();
+        Kernel::KThread bootstrap{kernel};
+        REQUIRE(Kernel::KThread::InitializeDummyThread(system, &bootstrap, nullptr).IsSuccess());
+        kernel.SetCurrentEmuThread(&bootstrap);
+        kernel.Initialize();
+        SCOPE_EXIT {
+            system.CoreTiming().ClearPendingEvents();
+            kernel.Shutdown();
+            kernel.SetCurrentEmuThread(nullptr);
+            kernel.UnregisterKernelObject(&bootstrap);
+        };
+        std::ofstream trace;
+        if (const auto* path = std::getenv("ORCHID_LAUNCH_ROWS"))
+            trace.open(path);
+        const auto view = [](Loader::ProgramLaunch& launch) {
+            auto& loader = *launch.loader;
+            FileSys::ProgramMetadata meta;
+            const auto npdm_status = loader.ReadProgramMetadata(meta);
+            if (npdm_status == Loader::ResultStatus::Success) {
+                CHECK(launch.switch2 == meta.IsSwitch2());
+                CHECK(launch.id == meta.GetTitleID());
+            }
+            FileSys::NACP control;
+            const auto control_status = loader.ReadControlData(control);
+            FileSys::VirtualFile data;
+            const auto rom_status = loader.ReadRomFS(data);
+            std::vector<std::tuple<std::string, u32, bool, bool>> rows;
+            for (const auto& patch : launch.patches)
+                rows.emplace_back(patch.name, patch.numeric_version, patch.enabled,
+                                  patch.explicitly_disabled);
+            const auto directory = data ? FileSys::ExtractRomFS(data) : nullptr;
+            REQUIRE(bool(directory) == (rom_status == Loader::ResultStatus::Success));
+            auto files = PackedTree(directory);
+            return std::tuple{
+                launch.id,
+                launch.switch2,
+                loader.GetFile(),
+                npdm_status,
+                npdm_status == Loader::ResultStatus::Success ? meta.GetTitleID() : 0,
+                control_status,
+                control.GetRawBytes(),
+                rom_status,
+                files,
+                rows,
+                npdm_status == Loader::ResultStatus::Success ? meta.GetMainThreadPriority() : 0,
+                npdm_status == Loader::ResultStatus::Success ? meta.GetMainThreadStackSize() : 0};
+        };
+        for (const auto& [file, family] :
+             std::vector<std::pair<FileSys::VirtualFile, u64>>{{nsp, MatrixLegacy},
+                                                               {base, MatrixLegacy},
+                                                               {empty, TitleId},
+                                                               {indexed, MatrixEdition},
+                                                               {update, TitleId},
+                                                               {nx, nx_id},
+                                                               {native_nx, native_nx_id},
+                                                               {nup, MatrixLegacy},
+                                                               {loose, MatrixLegacy}}) {
+            for (const bool competing : {false, true}) {
+                manual.ClearAllEntries();
+                if (competing) {
+                    manual.AddEntry(FileSys::TitleType::Application, type, MatrixLegacy, base);
+                    for (const u64 id : {MatrixEdition, TitleId}) {
+                        versioned(id,
+                                  ProgramNca(FileSys::GetUpdateTitleID(id), id, external_stack));
+                    }
+                    if (file == nx || file == native_nx) {
+                        manual.AddEntry(FileSys::TitleType::Application, type, family,
+                                        ProgramNca(family, family));
+                        const auto update_id = FileSys::GetUpdateTitleID(family);
+                        manual.AddEntryWithVersion(FileSys::TitleType::Update, type, update_id,
+                                                   file == nx ? 131072 : 65536, "2.0.0",
+                                                   ProgramNca(update_id, family, external_stack));
+                    }
+                }
+                for (unsigned mask = 0; mask < 16; ++mask) {
+                    const u32 version = file == nx ? 131072 : 65536;
+                    const std::array prefixes{"Edition", "EmbeddedUpdate", "ExternalUpdate",
+                                              "Update"};
+                    settings.clear();
+                    for (unsigned k = 0; k < prefixes.size(); ++k)
+                        if (mask & (1U << k))
+                            settings[family].push_back(fmt::format("{}@{}", prefixes[k], version));
+                    const auto configured = settings;
+                    for (size_t index : {0, 1, 2}) {
+                        for (int request : {0, 1, 2, 3}) {
+                            if (!request && index)
+                                continue;
+                            const std::optional<u64> target =
+                                !request
+                                    ? std::nullopt
+                                    : std::optional<u64>{
+                                          request == 1 ? 0
+                                                       : FileSys::GetBaseTitleIDWithProgramIndex(
+                                                             family, index)};
+                            CAPTURE(file->GetName(), competing, mask, index, request);
+                            settings = configured;
+                            auto launch =
+                                Loader::PrepareProgramLaunch(system, file, family, index, target);
+                            Service::AM::FrontendAppletParameters params{.program_id = family};
+                            if (request) {
+                                params.SetApplicationInitiatedProgramSwitch(index);
+                                params.target_program_id = *target;
+                            }
+                            if (request == 3)
+                                params.launch = launch;
+                            params.PrepareLaunch(system, file);
+                            REQUIRE(bool(params.launch) == bool(launch));
+                            if (!launch)
+                                continue;
+                            CHECK(view(*params.launch) == view(*launch));
+                            if (request && *target)
+                                CHECK(launch->id == *target);
+                            if (request)
+                                CHECK((launch->id & 0xff) == index);
+                            if (request == 3)
+                                CHECK(params.launch == launch);
+                            const auto original = view(*params.launch);
+                            std::vector<std::string> managed, disabled;
+                            for (const auto& row : launch->patches) {
+                                if (row.type != FileSys::PatchType::Update ||
+                                    (row.source != FileSys::PatchSource::External &&
+                                     row.source != FileSys::PatchSource::Embedded))
+                                    continue;
+#ifdef QT_GUI_LIB
+                                QStandardItem item;
+                                QtCommon::SetVersionedUpdate(item, row);
+                                REQUIRE(QtCommon::ReadVersionedUpdate(item, managed, disabled));
+                                CHECK(item.text().contains(QStringLiteral("In use")) ==
+                                      (row.enabled && !row.required_for_start));
+                                CHECK(item.text().contains(QStringLiteral("Required to start")) ==
+                                      row.required_for_start);
+                                CHECK((item.checkState() == Qt::Checked) ==
+                                      !row.explicitly_disabled);
+                                CHECK(item.isEnabled() ==
+                                      (!row.required_for_start || row.explicitly_disabled));
+#else
+                                const auto prefix = row.source == FileSys::PatchSource::External
+                                                        ? "ExternalUpdate"
+                                                    : row.edition_update ? "Edition"
+                                                                         : "EmbeddedUpdate";
+                                managed.push_back(
+                                    fmt::format("{}@{}", prefix, row.numeric_version));
+                                if (row.explicitly_disabled)
+                                    disabled.push_back(managed.back());
+#endif
+                                CHECK_FALSE((row.enabled && row.explicitly_disabled));
+                                if (row.source == FileSys::PatchSource::External)
+                                    CHECK(row.enabled ==
+                                          launch->loader->UsesExternalUpdate(row.numeric_version));
+                                if (trace.is_open())
+                                    trace << int(row.source) << ' ' << row.numeric_version << ' '
+                                          << row.edition_update << ' ' << row.enabled << ' '
+                                          << row.explicitly_disabled << ' '
+                                          << row.required_for_start << ' ' << managed.back()
+                                          << '\n';
+                            }
+                            FileSys::StoreAddonSelection(launch->id, disabled, managed);
+                            const auto reopened =
+                                Loader::PrepareProgramLaunch(system, file, family, index, target);
+                            REQUIRE(reopened);
+                            CHECK(view(*reopened) == original);
+                            auto* process = Kernel::KProcess::Create(kernel);
+                            REQUIRE(process);
+                            SCOPE_EXIT {
+                                process->Close(kernel);
+                            };
+                            const auto [loaded, thread] =
+                                params.launch->loader->Load(*process, system);
+                            if (std::get<3>(original) != Loader::ResultStatus::Success) {
+                                CHECK(loaded != Loader::ResultStatus::Success);
+                                continue;
+                            }
+                            REQUIRE(loaded == Loader::ResultStatus::Success);
+                            SCOPE_EXIT {
+                                system.GetFileSystemController().UnregisterProcess(
+                                    process->GetProcessId());
+                            };
+                            CHECK(process->GetProgramId() == params.launch->id);
+                            REQUIRE(thread);
+                            CHECK(thread->main_thread_priority == std::get<10>(original));
+                            CHECK(thread->main_thread_stack_size == std::get<11>(original));
+                            const bool external_active =
+                                std::ranges::any_of(params.launch->patches, [](const auto& row) {
+                                    return row.source == FileSys::PatchSource::External &&
+                                           row.type == FileSys::PatchType::Update && row.enabled;
+                                });
+                            CHECK(external_active ==
+                                  (thread->main_thread_stack_size == external_stack));
+                            u64 mounted_id{};
+                            std::shared_ptr<Service::FileSystem::SaveDataController> saves;
+                            std::shared_ptr<Service::FileSystem::RomFsController> storage;
+                            REQUIRE(system.GetFileSystemController()
+                                        .OpenProcess(&mounted_id, &saves, &storage,
+                                                     process->GetProcessId())
+                                        .IsSuccess());
+                            CHECK(mounted_id == params.launch->id);
+                            const auto mounted = storage->OpenRomFSCurrentProcess();
+                            CHECK(bool(mounted) ==
+                                  (std::get<7>(original) == Loader::ResultStatus::Success));
+                            if (mounted) {
+                                const auto mounted_root = FileSys::ExtractRomFS(mounted);
+                                REQUIRE(mounted_root);
+                                CHECK(PackedTree(mounted_root) == std::get<8>(original));
+                            }
+                            CHECK(view(*params.launch) == original);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("Review cases keep the prepared launch", "[core][launch-contract][launch-review]") {
+    CheckLaunchContract(true);
+}
+
+TEST_CASE("Every boot request keeps the same executable, control and data on handoff",
+          "[core][launch-contract]") {
+    CheckLaunchContract(false);
+}
+
+namespace {
+
+std::string ViewDifference(const std::optional<SwitchView>& lhs,
+                           const std::optional<SwitchView>& rhs) {
+    if (!lhs || !rhs)
+        return fmt::format("present {} {}", bool(lhs), bool(rhs));
+    std::string fields;
+    [&]<size_t... I>(std::index_sequence<I...>) {
+        ((std::get<I>(*lhs) != std::get<I>(*rhs) ? fields += fmt::format(" {}", I) : fields), ...);
+    }(std::make_index_sequence<std::tuple_size_v<SwitchView>>{});
+    return "differing fields:" + fields;
+}
+
+struct SwitchFixture {
+    std::string name;
+    FileSys::VirtualFile file;
+    std::array<std::optional<u64>, 3> programs;
+    bool cold_by_id;
+    size_t cold_index = 0;
+    bool loose_updates_cold_start = false;
+};
+
+struct SwitchTestSystem {
+    ScopedSystemTestContext environment;
+    Core::System system;
+    FileSys::ManualContentProvider manual;
+    TempDir tmp;
+    FileSys::RealVfsFilesystem vfs;
+    decltype(Settings::values.disabled_addons) saved = Settings::values.disabled_addons;
+
+    SwitchTestSystem() {
+        system.Initialize();
+        system.RegisterContentProvider(FileSys::ContentProviderUnionSlot::FrontendManual, &manual);
+        Settings::values.disabled_addons.clear();
+    }
+    ~SwitchTestSystem() {
+        Settings::values.disabled_addons = saved;
+    }
+
+    void Provide(std::optional<u64> program) {
+        manual.ClearAllEntries();
+        if (program)
+            manual.AddEntry(FileSys::TitleType::Application, FileSys::ContentRecordType::Program,
+                            *program, ProgramNca(*program, *program));
+    }
+
+    std::vector<SwitchFixture> Fixtures() {
+        std::vector<SwitchFixture> fixtures;
+        fixtures.push_back({"packed nsp",
+                            ProgramNsp({0x0100ABCD00070000, 0x0100ABCD00070001}),
+                            {0x0100ABCD00070000, 0x0100ABCD00070001, {}},
+                            true});
+        fixtures.push_back({"packed nsp, programs 01/04",
+                            ProgramNsp({0x0100ABCD000F0000, 0x0400ABCD000F0001}),
+                            {0x0100ABCD000F0000, 0x0400ABCD000F0001, {}},
+                            true});
+        fixtures.push_back(
+            {"nca", ProgramNca(MatrixLegacy, MatrixLegacy), {MatrixLegacy, {}, {}}, false});
+        for (const auto& [name, first, second] : {
+                 std::tuple{"two_programs_sole_update.nx", 0x0400ABCD00060000ULL,
+                            std::optional<u64>{0x0400ABCD00060001ULL}},
+                 std::tuple{"mixed_prefix_programs.nx", 0x0100ABCD000A0000ULL,
+                            std::optional<u64>{0x0400ABCD000A0001ULL}},
+                 std::tuple{"native_programs.nx", 0x0400ABCD000B0000ULL,
+                            std::optional<u64>{0x0400ABCD000B0001ULL}},
+                 std::tuple{"native_programs_mixed.nx", 0x0100ABCD000C0000ULL,
+                            std::optional<u64>{0x0400ABCD000C0001ULL}},
+                 std::tuple{"single_native_programs.nx", 0x0400ABCD000D0000ULL,
+                            std::optional<u64>{0x0400ABCD000D0001ULL}},
+                 std::tuple{"single_native_programs_mixed.nx", 0x0100ABCD000E0000ULL,
+                            std::optional<u64>{0x0400ABCD000E0001ULL}},
+                 std::tuple{"home_menu_native_extras.nx", 0x0400ABCD00050000ULL,
+                            std::optional<u64>{}},
+                 std::tuple{"standalone_update.nx", 0x0100123456780000ULL, std::optional<u64>{}},
+             }) {
+            fixtures.push_back({name,
+                                vfs.OpenFile(std::string(ORCHID_NX_FIXTURE_DIR) + "/" + name,
+                                             FileSys::OpenMode::Read),
+                                {first, second, {}},
+                                true});
+        }
+        size_t dumps = 0;
+        for (const auto layout : {EditionLayout::Flat, EditionLayout::Numbered,
+                                  EditionLayout::Direct, EditionLayout::Wrapped}) {
+            for (const bool native_base : {false, true}) {
+                for (const bool sibling : {false, true}) {
+                    if (sibling && layout != EditionLayout::Wrapped)
+                        continue;
+                    for (const auto legacy : {UpdateContents::None, UpdateContents::Program}) {
+                        const EditionCase c{native_base, legacy, UpdateContents::Program,
+                                            layout,      false,  7,
+                                            sibling};
+                        const auto root = tmp.path / fmt::format("Dump{}", dumps++);
+                        WriteMatrixDump(root, c);
+                        std::array<std::optional<u64>, 3> programs;
+                        for (size_t i = 0; i < programs.size(); ++i)
+                            if (const auto expected = EditionOracle(c, true, true, i))
+                                programs[i] = expected->id;
+                        const auto cold = EditionOracle(c, true, true, {});
+                        const size_t cold_index = cold && cold->id == programs[1] ? 1 : 0;
+                        const auto label =
+                            fmt::format("layout {} native {} sibling {} legacy {}", int(layout),
+                                        native_base, sibling, int(legacy));
+                        fixtures.push_back({"nup " + label, PackEditionFixture(root, vfs), programs,
+                                            false, cold_index});
+                        fixtures.push_back(
+                            {"loose " + label,
+                             Core::GetGameFileFromPath(system.GetFilesystem(), root.string()),
+                             programs, false, cold_index,
+                             layout == EditionLayout::Flat && legacy == UpdateContents::Program});
+                    }
+                }
+            }
+        }
+        return fixtures;
+    }
+};
+
+}
+
+TEST_CASE("A program switch from any running program matches the target's cold start",
+          "[core][launch-contract][launch-switch]") {
+    SwitchTestSystem harness;
+    auto& system = harness.system;
+    std::ofstream table;
+    if (const auto* path = std::getenv("ORCHID_SWITCH_TABLE"))
+        table.open(path);
+    for (const auto& fixture : harness.Fixtures()) {
+        REQUIRE(fixture.file);
+        const auto& programs = fixture.programs;
+        for (const bool installed : {false, true}) {
+            CAPTURE(fixture.name, installed);
+            harness.Provide(installed ? programs[0] : std::nullopt);
+            const auto cold = Loader::PrepareProgramLaunch(system, fixture.file, 0, 0, {});
+            CHECK(cold);
+            if (!cold)
+                continue;
+            std::array<std::shared_ptr<Loader::ProgramLaunch>, 3> cold_starts;
+            if (!fixture.loose_updates_cold_start) {
+                CHECK(cold->id == *programs[fixture.cold_index]);
+                cold_starts[fixture.cold_index] = cold;
+            }
+            std::array<std::optional<SwitchView>, 3> switch_views;
+            for (size_t i = 0; fixture.cold_by_id && i < programs.size(); ++i) {
+                if (!programs[i] || cold_starts[i])
+                    continue;
+                CAPTURE(i);
+                cold_starts[i] =
+                    Loader::PrepareProgramLaunch(system, fixture.file, *programs[i], 0, {});
+                CHECK(cold_starts[i]);
+                if (cold_starts[i])
+                    CHECK(cold_starts[i]->id == *programs[i]);
+            }
+            for (size_t running = 0; running < programs.size(); ++running) {
+                if (!programs[running])
+                    continue;
+                const u64 running_id = *programs[running];
+                for (size_t i = 0; i < programs.size(); ++i) {
+                    for (const bool full_id : {false, true}) {
+                        CAPTURE(running, i, full_id);
+                        const u64 requested =
+                            full_id ? programs[i].value_or((running_id & ~0x1FFFULL) + i) : 0;
+                        const auto launch = Loader::PrepareProgramLaunch(system, fixture.file,
+                                                                         running_id, i, requested);
+                        if (table.is_open())
+                            table << fmt::format(
+                                "{} | installed {} | {:016X} -> {} by {} | "
+                                "expected {} | got {}\n",
+                                fixture.name, installed, running_id, i,
+                                full_id ? "full id" : "index",
+                                programs[i] ? fmt::format("{:016X}", *programs[i]) : "refused",
+                                launch ? fmt::format("{:016X}", launch->id) : "refused");
+                        CHECK(bool(launch) == programs[i].has_value());
+                        if (!launch || !programs[i])
+                            continue;
+                        CHECK(launch->id == *programs[i]);
+                        if (installed)
+                            continue;
+                        const auto view = ViewOfSwitch(launch);
+                        if (cold_starts[i]) {
+                            const auto cold_view = ViewOfSwitch(cold_starts[i]);
+                            INFO(ViewDifference(view, cold_view));
+                            CHECK(view == cold_view);
+                        }
+                        if (!switch_views[i])
+                            switch_views[i] = view;
+                        INFO(ViewDifference(view, switch_views[i]));
+                        CHECK(view == switch_views[i]);
+                        if (full_id) {
+                            const u64 foreign = running_id ^ (0x05ULL << 56);
+                            CHECK(ViewOfSwitch(Loader::PrepareProgramLaunch(
+                                      system, fixture.file, foreign, i, requested)) == view);
+                        }
+                    }
+                }
+            }
+            if (programs[0] && programs[1]) {
+                u64 current = *programs[0];
+                for (const size_t i : {1, 0, 1, 0}) {
+                    CAPTURE(i);
+                    const auto launch =
+                        Loader::PrepareProgramLaunch(system, fixture.file, current, i, 0);
+                    CHECK(launch);
+                    if (!launch)
+                        break;
+                    CHECK(launch->id == *programs[i]);
+                    current = launch->id;
+                    if (!installed)
+                        CHECK(ViewOfSwitch(launch) == switch_views[i]);
+                }
+            }
+        }
+    }
+    const auto bundle = ProgramNsp({0x0100ABCD00080000, 0x0100ABCD00090000, 0x0100ABCD00090001});
+    harness.Provide(std::nullopt);
+    for (const auto& [running_id, index, expected] :
+         {std::tuple{0x0100ABCD00090000ULL, size_t{0}, 0x0100ABCD00090000ULL},
+          std::tuple{0x0100ABCD00090000ULL, size_t{1}, 0x0100ABCD00090001ULL},
+          std::tuple{0x0100ABCD00090001ULL, size_t{0}, 0x0100ABCD00090000ULL},
+          std::tuple{0x0100ABCD00080000ULL, size_t{0}, 0x0100ABCD00080000ULL}}) {
+        CAPTURE(running_id, index);
+        const auto launch = Loader::PrepareProgramLaunch(system, bundle, running_id, index, 0);
+        CHECK(launch);
+        if (launch)
+            CHECK(launch->id == expected);
+    }
+}
+
+TEST_CASE("Index and full-ID program switches agree for every program pair",
+          "[core][launch-contract][launch-switch-parity]") {
+    SwitchTestSystem harness;
+    for (const auto& fixture : harness.Fixtures()) {
+        REQUIRE(fixture.file);
+        const auto& programs = fixture.programs;
+        for (const bool installed : {false, true}) {
+            harness.Provide(installed ? programs[0] : std::nullopt);
+            for (size_t running = 0; running < programs.size(); ++running) {
+                for (size_t i = 0; i < programs.size(); ++i) {
+                    if (!programs[running] || !programs[i])
+                        continue;
+                    CAPTURE(fixture.name, installed, running, i);
+                    const auto by_index = Loader::PrepareProgramLaunch(harness.system, fixture.file,
+                                                                       *programs[running], i, 0);
+                    const auto by_id = Loader::PrepareProgramLaunch(
+                        harness.system, fixture.file, *programs[running], i, *programs[i]);
+                    CHECK(bool(by_index) == bool(by_id));
+                    CHECK(by_id);
+                    if (by_index && by_id) {
+                        CHECK(by_index->id == by_id->id);
+                        INFO(ViewDifference(ViewOfSwitch(by_index), ViewOfSwitch(by_id)));
+                        CHECK(ViewOfSwitch(by_index) == ViewOfSwitch(by_id));
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("Program switches stay inside the running application of a multi-application NX",
+          "[core][launch-contract][launch-switch]") {
+    SwitchTestSystem harness;
+    const auto file =
+        harness.vfs.OpenFile(std::string(ORCHID_NX_FIXTURE_DIR) + "/two_platform_applications.nx",
+                             FileSys::OpenMode::Read);
+    REQUIRE(file);
+    constexpr u64 nx_program = 0x0100ABCD00100000;
+    constexpr u64 edition = 0x0400ABCD00100000;
+    constexpr u64 edition_extra = 0x0400ABCD00100001;
+    for (const auto& [running_id, index, requested, expected] : {
+             std::tuple{edition, size_t{1}, u64{0}, std::optional{edition_extra}},
+             std::tuple{edition, size_t{1}, edition_extra, std::optional{edition_extra}},
+             std::tuple{edition_extra, size_t{0}, u64{0}, std::optional{edition}},
+             std::tuple{edition_extra, size_t{0}, edition, std::optional{edition}},
+             std::tuple{nx_program, size_t{0}, u64{0}, std::optional{nx_program}},
+             std::tuple{nx_program, size_t{0}, nx_program, std::optional{nx_program}},
+             std::tuple{nx_program, size_t{1}, u64{0}, std::optional<u64>{}},
+         }) {
+        CAPTURE(running_id, index, requested);
+        const auto launch =
+            Loader::PrepareProgramLaunch(harness.system, file, running_id, index, requested);
+        CHECK(bool(launch) == expected.has_value());
+        if (launch && expected)
+            CHECK(launch->id == *expected);
+    }
+    const auto single = harness.vfs.OpenFile(
+        std::string(ORCHID_NX_FIXTURE_DIR) + "/single_native_programs.nx", FileSys::OpenMode::Read);
+    REQUIRE(single);
+    for (const auto& [index, loaded] : {std::pair{size_t{1}, 0x0400ABCD000D0001ULL},
+                                        std::pair{size_t{2}, 0x0400ABCD000D0000ULL}}) {
+        CAPTURE(index);
+        Loader::AppLoader_NX loader{harness.system, single, 0x0400ABCD000D0000, index};
+        u64 id{};
+        REQUIRE(loader.ReadProgramId(id) == Loader::ResultStatus::Success);
+        CHECK(id == loaded);
     }
 }

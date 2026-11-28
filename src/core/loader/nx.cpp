@@ -20,9 +20,11 @@
 #include "common/logging.h"
 #include "common/settings.h"
 #include "core/core.h"
+#include "core/file_sys/common_funcs.h"
 #include "core/file_sys/control_metadata.h"
-#include "core/file_sys/nx_content.h"
 #include "core/file_sys/nup_container.h"
+#include "core/file_sys/nx_content.h"
+#include "core/file_sys/patch_manager.h"
 #include "core/file_sys/program_metadata.h"
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/romfs.h"
@@ -441,7 +443,7 @@ std::string_view PreferredLanguageTag() {
 
 bool UpdateDisabled(u64 program_id, u32 version) {
     return FileSys::IsAddonDisabled(program_id, "Update") ||
-           FileSys::IsAddonDisabled(program_id, fmt::format("Update@{}", version));
+           FileSys::IsUpdateDisabled(program_id, "EmbeddedUpdate", version);
 }
 
 std::string HostPath(const FileSys::VirtualFile& file) {
@@ -469,6 +471,7 @@ struct AppLoader_NX::Impl {
     std::shared_ptr<nx::Session> session;
     u32 app = Absent;
     u32 selected = Absent;
+    u32 selected_program = Absent;
     u64 program_id = 0;
     std::vector<u64> program_ids;
 
@@ -616,7 +619,7 @@ struct AppLoader_NX::Impl {
         status = ResultStatus::Success;
     }
 
-    FileSys::VirtualFile SnapshotPackage(u32 si) const {
+    FileSys::VirtualFile SnapshotPackage(u32 si, u32 patch = Absent) const {
         const auto root = FileSys::NxSnapshotDirectory(session, si);
         if (root == nullptr) {
             return nullptr;
@@ -624,6 +627,16 @@ struct AppLoader_NX::Impl {
         // Native snapshots hold decrypted NCAs: their tickets and certificates are left out so
         // no title key is imported.
         auto files = root->GetFiles();
+        if (patch != Absent && patch != si) {
+            const auto update = FileSys::NxSnapshotDirectory(session, patch);
+            if (!update)
+                return nullptr;
+            for (const auto& file : update->GetFiles()) {
+                if (std::ranges::find(files, file->GetName(), &FileSys::VfsFile::GetName) ==
+                    files.end())
+                    files.push_back(file);
+            }
+        }
         std::erase_if(files, [](const FileSys::VirtualFile& entry) {
             const auto name = entry->GetName();
             return name.ends_with(".tik") || name.ends_with(".cert");
@@ -631,26 +644,30 @@ struct AppLoader_NX::Impl {
         return FileSys::BuildPartitionFile(fmt::format("snapshot{}.nsp", si), std::move(files));
     }
 
-    void OpenNative(u32 pi, std::size_t program_index) {
+    void OpenNative(u32 pi, u64 wanted) {
         const auto base = BaseOf(selected);
         if (base == Absent) {
             status = ResultStatus::ErrorNSPMissingProgramNCA;
             return;
         }
-        program_id = Archive().programs()[pi].id;
-        auto package = SnapshotPackage(base);
+        program_id = wanted;
+        auto package = SnapshotPackage(base, selected);
         if (package == nullptr) {
             return;
         }
-        native = std::make_unique<AppLoader_NSP>(std::move(package),
-                                                 system->GetFileSystemController(),
-                                                 system->GetContentProvider(), program_id,
-                                                 program_index);
+        native =
+            std::make_unique<AppLoader_NSP>(std::move(package), system->GetFileSystemController(),
+                                            system->GetContentProvider(), wanted, 0);
+        u64 child_id{};
+        if (native->ReadProgramId(child_id) == ResultStatus::Success) {
+            program_id = child_id;
+        }
         const auto& owner = Archive().applications()[app];
         for (u32 si = owner.first_snapshot; si < owner.first_snapshot + owner.snapshot_count;
              ++si) {
             const auto type = Archive().snapshots()[si].type;
-            if ((type == Update || type == AddOn) && !Archive().snapshots()[si].addon_title_id()) {
+            if (((type == Update && si == selected) || type == AddOn) &&
+                !Archive().snapshots()[si].addon_title_id()) {
                 if (auto extra = SnapshotPackage(si)) {
                     native_extras.push_back(std::move(extra));
                 }
@@ -669,18 +686,29 @@ struct AppLoader_NX::Impl {
         }
         session = std::move(*opened.value);
         const auto& a = Archive();
-        for (u32 i = 0; i < a.applications().size(); ++i) {
-            const auto& owner = a.applications()[i];
-            if (owner.platform != 1 && owner.platform != 2) {
-                continue;
-            }
-            bool matches = requested == 0 || owner.id == requested;
-            for (u32 p = owner.first_program;
-                 p != Absent && p < owner.first_program + owner.program_count; ++p) {
-                matches |= a.programs()[p].id == requested;
-            }
-            if (matches && app == Absent) {
-                app = i;
+        using Matcher = bool (*)(u64, u64);
+        static constexpr std::array<Matcher, 3> matchers{
+            [](u64 id, u64 wanted) { return id == wanted; },
+            [](u64 id, u64 wanted) { return FileSys::SameTitleOnAnyPlatform(id, wanted); },
+            [](u64 id, u64 wanted) {
+                return FileSys::SameTitleOnAnyPlatform(FileSys::GetBaseTitleID(id),
+                                                       FileSys::GetBaseTitleID(wanted));
+            },
+        };
+        for (const auto matches : matchers) {
+            for (u32 i = 0; i < a.applications().size() && app == Absent; ++i) {
+                const auto& owner = a.applications()[i];
+                if (owner.platform != 1 && owner.platform != 2) {
+                    continue;
+                }
+                bool found = requested == 0 || matches(owner.id, requested);
+                for (u32 p = owner.first_program;
+                     p != Absent && p < owner.first_program + owner.program_count; ++p) {
+                    found |= matches(a.programs()[p].id, requested);
+                }
+                if (found) {
+                    app = i;
+                }
             }
         }
         if (app == Absent) {
@@ -688,46 +716,61 @@ struct AppLoader_NX::Impl {
             return;
         }
         const auto& owner = a.applications()[app];
-        u32 pi = Absent;
+        const auto find_program = [&](u64 wanted) {
+            for (const auto matches : {matchers[0], matchers[1]}) {
+                for (u32 p = owner.first_program;
+                     p != Absent && p < owner.first_program + owner.program_count; ++p) {
+                    if (matches(a.programs()[p].id, wanted)) {
+                        return p;
+                    }
+                }
+            }
+            return Absent;
+        };
+        u32 main_program = Absent;
         for (u32 p = owner.first_program;
              p != Absent && p < owner.first_program + owner.program_count; ++p) {
             program_ids.push_back(a.programs()[p].id);
-            const bool wanted = requested != 0 && requested != owner.id
-                                    ? a.programs()[p].id == requested
-                                    : a.programs()[p].kind == 0;
-            if (wanted && pi == Absent) {
-                pi = p;
+            if (a.programs()[p].kind == 0 && main_program == Absent) {
+                main_program = p;
             }
+        }
+        u32 pi = main_program;
+        if (requested != 0) {
+            pi = find_program(requested);
+        }
+        u64 wanted = requested;
+        if (pi != Absent) {
+            wanted = a.programs()[pi].id;
+        }
+        wanted += program_index;
+        const u32 target = find_program(wanted);
+        if (target != Absent) {
+            wanted = a.programs()[target].id;
+        }
+        pi = main_program;
+        if (target != Absent && Latest(target) != Absent) {
+            pi = target;
         }
         if (pi == Absent) {
             status = ResultStatus::ErrorNSPMissingProgramNCA;
             return;
         }
-        // A program with its own snapshots is selected here; a native snapshot holding every
-        // program leaves the index to the NSP.
-        if (program_index != 0) {
-            const u64 target = a.programs()[pi].id + program_index;
-            for (u32 p = owner.first_program;
-                 p != Absent && p < owner.first_program + owner.program_count; ++p) {
-                if (a.programs()[p].id == target && Latest(p) != Absent) {
-                    pi = p;
-                    program_index = 0;
-                }
-            }
-        }
+        selected_program = pi;
+        program_id = a.programs()[pi].id;
         selected = Latest(pi);
         if (selected == Absent) {
             status = ResultStatus::ErrorNSPMissingProgramNCA;
             return;
         }
         if (IsTree(selected)) {
-            if (program_index != 0) {
+            if (wanted != program_id) {
                 status = ResultStatus::ErrorNSPMissingProgramNCA;
                 return;
             }
             OpenTree(pi);
         } else {
-            OpenNative(pi, program_index);
+            OpenNative(pi, wanted);
         }
     }
 };
@@ -737,6 +780,14 @@ AppLoader_NX::AppLoader_NX(Core::System& system, FileSys::VirtualFile file_, u64
     : AppLoader(file_), impl{std::make_unique<Impl>()} {
     impl->system = &system;
     impl->Open(std::move(file_), program_id, program_index);
+}
+
+void AppLoader_NX::PrepareForLaunch(Core::System& system) {
+    auto* child =
+        impl->tree ? static_cast<AppLoader*>(impl->tree_executable.get()) : impl->native.get();
+    if (child) {
+        PrepareChild(*child, system);
+    }
 }
 
 AppLoader_NX::~AppLoader_NX() = default;
@@ -790,6 +841,48 @@ u8 AppLoader_NX::ReadPlatform(const FileSys::VirtualFile& nx_file, u64 program_i
         }
     }
     return 0;
+}
+
+bool AppLoader_NX::IsSwitch2Program() {
+    FileSys::ProgramMetadata metadata;
+    if (ReadProgramMetadata(metadata) == ResultStatus::Success)
+        return metadata.IsSwitch2();
+    return impl->app != Absent && impl->Archive().applications()[impl->app].platform == 2;
+}
+
+ResultStatus AppLoader_NX::ReadProgramMetadata(FileSys::ProgramMetadata& out) {
+    if (impl->status != ResultStatus::Success)
+        return impl->status;
+    return impl->tree ? impl->tree_executable->ReadProgramMetadata(out)
+                      : impl->native->ReadProgramMetadata(out);
+}
+
+std::vector<FileSys::Patch> AppLoader_NX::ReadEmbeddedPatches() const {
+    std::vector<FileSys::Patch> rows;
+    if (impl->selected_program == Absent)
+        return rows;
+    const auto& snapshots = impl->Archive().snapshots();
+    const auto program = impl->selected_program;
+    const auto count = std::ranges::count_if(snapshots, [&](const auto& snapshot) {
+        return snapshot.program_index == program && snapshot.type != AddOn;
+    });
+    for (u32 i = 0; i < snapshots.size(); ++i) {
+        const auto& snapshot = snapshots[i];
+        if (snapshot.program_index == program && IsUpdate(snapshot.type)) {
+            rows.push_back(
+                {.enabled = i == impl->selected,
+                 .name = "Update",
+                 .version = impl->DisplayVersion(i),
+                 .type = FileSys::PatchType::Update,
+                 .program_id = impl->program_id,
+                 .title_id = impl->program_id,
+                 .source = FileSys::PatchSource::Embedded,
+                 .numeric_version = snapshot.numeric_version,
+                 .explicitly_disabled = UpdateDisabled(impl->program_id, snapshot.numeric_version),
+                 .required_for_start = count == 1});
+        }
+    }
+    return rows;
 }
 
 void AppLoader_NX::RegisterContent(FileSys::ManualContentProvider& provider) const {

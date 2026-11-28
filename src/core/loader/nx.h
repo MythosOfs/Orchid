@@ -24,6 +24,9 @@ public:
     AppLoader_NX(Core::System& system, FileSys::VirtualFile file_, u64 program_id = 0,
                  std::size_t program_index = 0);
     ~AppLoader_NX() override;
+    bool IsSwitch2Program() override;
+    ResultStatus ReadProgramMetadata(FileSys::ProgramMetadata& out) override;
+    std::vector<FileSys::Patch> ReadEmbeddedPatches() const override;
 
     /// FileType::NX for an archive that starts with the NX magic, FileType::Error otherwise.
     static FileType IdentifyType(const FileSys::VirtualFile& nx_file);
@@ -36,6 +39,7 @@ public:
         return FileType::NX;
     }
 
+    void PrepareForLaunch(Core::System& system) override;
     LoadResult Load(Kernel::KProcess& process, Core::System& system) override;
     ResultStatus VerifyIntegrity(std::function<bool(size_t, size_t)> progress_callback) override;
 

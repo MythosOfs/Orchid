@@ -25,6 +25,7 @@
 #include "common/session_counter.h"
 #include "common/settings_enums.h"
 #include "core/file_sys/nup_writer.h"
+#include "core/loader/loader.h"
 #include "frontend_common/content_manager.h"
 #include "input_common/drivers/tas_input.h"
 #include "qt_common/config/qt_config.h"
@@ -230,7 +231,7 @@ signals:
 
 public slots:
     void OnLoadComplete();
-    void OnExecuteProgram(std::size_t program_index);
+    void OnExecuteProgram(std::size_t program_index, std::shared_ptr<Loader::ProgramLaunch> launch);
     void OnExit();
     void OnSaveConfig();
     void AmiiboSettingsShowDialog(const Core::Frontend::CabinetParameters& parameters,

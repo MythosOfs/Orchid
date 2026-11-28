@@ -61,6 +61,50 @@ nxformat `V1.0.0` release (`c70daf6f`):
 nxconvert add-tree standalone_update.nx update2 --platform switch2 --update-version 131072 --no-trail
 ```
 
+## `standalone_only.nx`
+
+SHA-256 `b242f3d2c0cc101b2d8ec18ce177048087e3b1ad41c143a68719a1d6044f8a51`. `standalone_update.nx`
+without its base and version-1 update, leaving the standalone update 131072 and the add-on. Made with
+nxconvert from the nxformat `V1.0.4` release:
+
+```sh
+nxconvert remove standalone_only.nx 38b78808dce66ad6d71d4b3d1de1799e9e8541f44a226eeb5a483657b7de2579 \
+    a910a779a405daf6d10db01606e8da06335a9f09f3334a35e30b09e38d31cb41
+```
+
+## `native_updates.nx`
+
+SHA-256 `92edb730afc6844f57e7503e6cfcd888208d186d55e4d61a45c379aadfe3011a`. A synthetic Switch 2
+title (`0400ABCD00060000`) whose flat base snapshot holds only `data.bin`. Updates 65536 and 131072
+depend on it and each holds an NSO loop, a native NPDM (main thread stack 0x5000 and 0x6000) and a
+plaintext metadata NCA for `0400ABCD00060800` of its version. Written by
+[`native_updates_nx.py`](native_updates_nx.py) (`python3 native_updates_nx.py native_updates.nx`);
+`nxconvert verify` from nxformat `V1.0.4` accepts it.
+
+## `two_programs_sole_update.nx`
+
+SHA-256 `47bc5127bb1d7085ac0ba862b18ec063cda0a291ee1a9140bba510868f053d44`. One Switch 2 application
+with two programs: program 0 (`0400ABCD00060000`) has only a base snapshot, program 1
+(`0400ABCD00060001`) only a standalone tree update 65536 without dependencies. Both hold an NSO loop
+and a native NPDM, the update under `exefs/`. Written by
+`python3 native_updates_nx.py two_programs_sole_update.nx two-programs`; `nxconvert verify` from
+nxformat `V1.0.4` accepts it.
+
+## Program switch fixtures
+
+Written by `native_updates_nx.py` (`python3 native_updates_nx.py <file> <shape> [mixed]`); none was
+checked with `nxconvert verify`. Each program holds an NSO loop and a native NPDM. "Native" snapshots
+contain plaintext program and application metadata NCAs, so the loader opens them as an NSP.
+
+| File | Shape | SHA-256 | Contents |
+|---|---|---|---|
+| `mixed_prefix_programs.nx` | `mixed-tree` | `f6ba6d401e786ce2975b00150cca29dc74d5075e7df617e5cba31d67d7eb1580` | `two_programs_sole_update.nx` with program 0 `0100ABCD000A0000` and program 1 `0400ABCD000A0001` |
+| `native_programs.nx` | `native-programs` | `90f1b9256ce2e5f992afb152f5da788b5c14a248ea6c46c6763cb8d71f76a243` | programs `0400ABCD000B0000`/`…0001`, each with its own native base snapshot |
+| `native_programs_mixed.nx` | `native-programs mixed` | `9dc18618e6ba5405a8a114a79e44dcb7feb6b270ef6cc79cf9b56576c678852f` | the same with `0100ABCD000C0000` and `0400ABCD000C0001` |
+| `single_native_programs.nx` | `single-native` | `cea73789feca4893680d17f892f7528122d19fcb904436515f6c86e581f4abee` | one catalog program `0400ABCD000D0000` whose only native snapshot also embeds `0400ABCD000D0001` |
+| `single_native_programs_mixed.nx` | `single-native mixed` | `f8ea301193056cbdd0716c2cbc758449663e72e8ee60f29bcc29aede03dc724a` | the same with `0100ABCD000E0000` embedding `0400ABCD000E0001` |
+| `two_platform_applications.nx` | `two-platforms` | `4cd052d6f049719b6148c96877a017f93a8fa0b14301ae61efc5028d215f1101` | an NX application `0100ABCD00100000` and a Switch 2 application `0400ABCD00100000` with a second program `0400ABCD00100001` (standalone tree) |
+
 ## Upstream conformance fixtures
 
 Copied unchanged from nxformat `V1.0.0` `tests/fixtures/` (MIT, fab918); each file matches the

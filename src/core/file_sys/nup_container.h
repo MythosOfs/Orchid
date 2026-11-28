@@ -96,10 +96,16 @@ struct NupDecompressCache {
  */
 /// Whether the per-game Add-Ons tab switched `key` off for `title_id`.
 bool IsAddonDisabled(u64 title_id, std::string_view key);
+bool IsFamilyAddonDisabled(u64 title_id, std::string_view key);
+bool IsUpdateDisabled(u64 title_id, std::string_view source, u32 version);
+void StoreAddonSelection(u64 title_id, const std::vector<std::string>& disabled,
+                         const std::vector<std::string>& managed_updates);
 
 class NupContainer {
 public:
     static constexpr std::array<u8, 4> HeaderMagic{'N', 'U', 'P', 0x01};
+
+    static constexpr u16 EditionUpgradeMetadata = 0xF001;
 
     enum class PackageKind : u8 {
         Base = 0,
@@ -113,6 +119,7 @@ public:
         u32 version{};
         PackageKind kind{};
         bool standalone_update{};
+        bool edition_upgrade{};
         u32 root_dir{};
         u32 exefs_dir{};
         u32 romfs_dir{};
@@ -156,10 +163,11 @@ public:
     std::optional<std::size_t> FindBasePackage() const;
     /// Highest version among Update packages, if any.
     std::optional<std::size_t> FindBestUpdatePackage() const;
-    /// The update that boots: the newest one not switched off in the per-game Add-Ons tab
-    /// ("Update@<version>" under the base's title ID). A standalone update is the program itself
-    /// and cannot be switched off.
     std::optional<std::size_t> FindEnabledUpdatePackage();
+    std::vector<std::size_t> EnabledUpdatePackages();
+    std::optional<std::size_t> RequiredUpdatePackage();
+    bool IsEditionUpdate(std::size_t index);
+    bool HasProgramExeFS(std::size_t index);
 
     /// Opens a member file by node index; raw extents are zero-copy views into
     /// the container, zstd extents are lazily decompressed, cached in memory
@@ -168,6 +176,10 @@ public:
 
     VirtualDir GetExeFSDir(std::size_t package_index);
     VirtualDir GetRomFSDir(std::size_t package_index);
+    bool IsEditionProgram(std::size_t package_index) const;
+    VirtualDir GetEditionRomFSDir(std::size_t package_index);
+    VirtualFile GetLegacyControl(std::size_t package_index);
+    VirtualDir GetLegacyExeFSDir(std::size_t package_index);
     VirtualDir GetPackageSubdirectory(std::size_t package_index, std::string_view name);
 
     std::vector<std::size_t> FindAddonPackages(u64 program_id) const;
@@ -177,7 +189,8 @@ public:
 
     /// RomFS of the other programs of a multi-program application: the base packages after the
     /// first, keyed by their program-index title ID.
-    std::vector<std::pair<u64, VirtualDir>> GetSiblingProgramRomFS();
+    std::vector<std::pair<u64, VirtualDir>> GetSiblingProgramRomFS(
+        std::optional<std::size_t> running_base = std::nullopt);
 
     /// Stream-hashes every member file against its stored SHA-256.
     Loader::ResultStatus VerifyIntegrity(
@@ -215,6 +228,9 @@ private:
     bool Parse();
     bool ParseMeta(PackageInfo& package);
     bool ValidateDirTree() const;
+    u32 FindChildDir(u32 dir_index, std::string_view name) const;
+    u32 EditionDirectory(std::size_t index) const;
+    u32 FindNestedAddonRomFS(u32 root_dir) const;
     void BuildDirTree(u32 dir_index, VectorVfsDirectory& out);
     VirtualDir BuildPackageDir(u32 dir_index);
     std::vector<u8> ReadExtentRaw(const FileNode& node) const;
@@ -232,6 +248,7 @@ private:
     std::vector<u32> children;
     std::vector<PackageInfo> packages;
 
+    std::vector<std::optional<bool>> edition_update_cache;
     std::vector<VirtualDir> exefs_dir_cache;
     std::vector<VirtualDir> romfs_dir_cache;
 

@@ -213,9 +213,7 @@ QString LooseExeFSName(const std::string& physical_name) {
 QString FormatPatchNameVersions(const FileSys::PatchManager& patch_manager,
                                 Loader::AppLoader& loader, bool updatable = true) {
     QString out;
-    FileSys::VirtualFile update_raw;
-    loader.ReadUpdateRaw(update_raw);
-    for (const auto& patch : patch_manager.GetPatches(update_raw, loader.ReadEmbeddedPatches())) {
+    for (const auto& patch : loader.ReadPatches(patch_manager)) {
         const bool is_update = patch.name == "Update";
         if (!updatable && is_update && patch.source != FileSys::PatchSource::Embedded) {
             continue;

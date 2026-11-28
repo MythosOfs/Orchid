@@ -54,6 +54,7 @@ public:
     void ConfigureFilesystemProviderFromGameFolder(const std::string& filepath);
     void InitializeSystem(bool reload);
     void SetAppletId(int applet_id);
+    u64 PrepareLaunchForSettings(const std::string& path, bool switched);
     Core::SystemResultStatus InitializeEmulation(const std::string& filepath,
                                                  const std::size_t program_index,
                                                  const bool frontend_initiated);
@@ -98,5 +99,8 @@ private:
 
     // Program index for next boot
     std::atomic<s32> m_next_program_index = -1;
+    std::optional<std::string> m_prepared_path;
+    std::shared_ptr<Loader::ProgramLaunch> m_cold_launch;
+    std::shared_ptr<Loader::ProgramLaunch> m_next_launch;
     std::atomic<u64> m_next_program_id = 0;
 };

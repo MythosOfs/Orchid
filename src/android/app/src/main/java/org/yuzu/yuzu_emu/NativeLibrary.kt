@@ -158,6 +158,8 @@ object NativeLibrary {
 
     external fun initializeSystem(reload: Boolean)
 
+    external fun prepareLaunchForSettings(path: String, switched: Boolean): Long
+
     /**
      * Begins emulation.
      */
@@ -375,7 +377,7 @@ object NativeLibrary {
 
     @Keep
     @JvmStatic
-    fun exitEmulationActivity(resultCode: Int) {
+    fun exitEmulationActivity(resultCode: Int, requiredPackage: String) {
         val Success = 0
         val ErrorNotInitialized = 1
         val ErrorGetLoader = 2
@@ -387,8 +389,12 @@ object NativeLibrary {
 
         val captionId: Int
         var descriptionId: Int
-        when (resultCode) {
-            ErrorVideoCore -> {
+        when {
+            requiredPackage.isNotEmpty() -> {
+                captionId = R.string.addon_required_to_start
+                descriptionId = R.string.loader_enable_required_package
+            }
+            resultCode == ErrorVideoCore -> {
                 captionId = R.string.loader_error_video_core
                 descriptionId = R.string.loader_error_video_core_description
             }
@@ -412,7 +418,7 @@ object NativeLibrary {
             .setTitle(captionId)
             .setMessage(
                 Html.fromHtml(
-                    emulationActivity.getString(descriptionId),
+                    emulationActivity.getString(descriptionId, requiredPackage),
                     Html.FROM_HTML_MODE_LEGACY
                 )
             )

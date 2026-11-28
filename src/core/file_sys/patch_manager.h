@@ -52,6 +52,9 @@ struct Patch {
     PatchSource source;
     std::string location;
     u32 numeric_version{0};
+    bool edition_update{};
+    bool explicitly_disabled{};
+    bool required_for_start{};
 };
 
 // A centralized class to manage patches to games.
@@ -69,7 +72,18 @@ public:
 
     // Currently tracked ExeFS patches:
     // - Game Updates
-    [[nodiscard]] VirtualDir PatchExeFS(VirtualDir exefs) const;
+    struct UpdateSelection {
+        VirtualFile file;
+        std::optional<u32> version;
+    };
+    struct ExecutableVersions {
+        std::optional<u32> direct;
+        std::optional<u32> required;
+    };
+    [[nodiscard]] ExecutableVersions GetExecutableVersions(const NCA& base) const;
+    [[nodiscard]] UpdateSelection SelectUpdate(ContentRecordType type,
+                                               VirtualFile packed = {}) const;
+    [[nodiscard]] VirtualDir ApplyExeFSMods(VirtualDir exefs) const;
 
     // Currently tracked NSO patches:
     // - IPS
@@ -110,10 +124,11 @@ public:
 
     // Given title_id of the program, attempts to get the control data of the update and parse
     // it, falling back to the base control data.
-    [[nodiscard]] Metadata GetControlMetadata() const;
+    [[nodiscard]] Metadata GetControlMetadata(std::optional<u32>* used_version = nullptr) const;
 
     // Version of GetControlMetadata that takes an arbitrary NCA
-    [[nodiscard]] Metadata ParseControlNCA(const NCA& nca) const;
+    [[nodiscard]] Metadata ParseControlNCA(const NCA& nca,
+                                           std::optional<u32>* used_version = nullptr) const;
 
     /// @brief Gets NACP metadata (accounting for any patches or updates)
     static Metadata GetApplicationControlMetadata(Core::System& system, u64 application_id);
@@ -122,6 +137,7 @@ public:
     [[nodiscard]] std::vector<std::string> GetDisabledAddons() const;
 
 private:
+    Metadata ResolveControlMetadata(const NCA* base, std::optional<u32>* used_version) const;
     [[nodiscard]] VirtualDir GetModificationLoadRoot(bool sdmc = false) const;
     void ApplyLayeredFS(VirtualFile& romfs, ContentRecordType type) const;
     [[nodiscard]] std::vector<VirtualFile> CollectPatches(const std::vector<VirtualDir>& patch_dirs,

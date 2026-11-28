@@ -4,11 +4,14 @@
 #include "core/file_sys/nup_container.h"
 
 #include <algorithm>
+#include <cctype>
+#include <charconv>
 #include <cstddef>
 #include <cstring>
 #include <list>
 #include <map>
 #include <random>
+#include <set>
 #include <span>
 #include <unordered_map>
 
@@ -20,9 +23,10 @@
 #include "common/logging.h"
 #include "common/settings.h"
 #include "common/swap.h"
-#include "core/file_sys/vfs/vfs_offset.h"
 #include "core/file_sys/common_funcs.h"
+#include "core/file_sys/program_metadata.h"
 #include "core/file_sys/romfs.h"
+#include "core/file_sys/vfs/vfs_offset.h"
 
 namespace FileSys {
 
@@ -61,16 +65,16 @@ std::vector<std::pair<u64, VirtualDir>> NupContainer::GetAddonRomFS(u64 program_
     return entries;
 }
 
-std::vector<std::pair<u64, VirtualDir>> NupContainer::GetSiblingProgramRomFS() {
+std::vector<std::pair<u64, VirtualDir>> NupContainer::GetSiblingProgramRomFS(
+    std::optional<std::size_t> running_base) {
     std::vector<std::pair<u64, VirtualDir>> entries;
-    // The first base package is the application itself; further ones are its other programs.
-    const auto main = FindBasePackage();
-    if (!main) {
+    const auto main = running_base ? running_base : FindBasePackage();
+    if (!main || *main >= packages.size()) {
         return entries;
     }
     const u64 application = GetBaseTitleID(packages[*main].title_id);
-    for (std::size_t i = *main + 1; i < packages.size(); ++i) {
-        if (packages[i].kind != PackageKind::Base ||
+    for (std::size_t i = 0; i < packages.size(); ++i) {
+        if (i == *main || packages[i].kind != PackageKind::Base ||
             GetBaseTitleID(packages[i].title_id) != application) {
             continue;
         }
@@ -598,8 +602,71 @@ bool NupContainer::Parse() {
             status = Loader::ResultStatus::ErrorNUPBadFormat;
             return false;
         }
+        if (package.kind == PackageKind::Addon && package.romfs_dir == NoDir) {
+            package.romfs_dir = FindNestedAddonRomFS(package.root_dir);
+        }
     }
     return true;
+}
+
+u32 NupContainer::FindChildDir(u32 dir_index, std::string_view name) const {
+    if (dir_index == NoDir) {
+        return NoDir;
+    }
+    const DirNode& node = dirs[dir_index];
+    const u64 end = static_cast<u64>(node.first_child) + node.child_count;
+    for (u64 slot = node.first_child; slot < end; ++slot) {
+        const u32 child = children[slot];
+        if (child < dirs.size() && dirs[child].name.size() == name.size() &&
+            std::equal(name.begin(), name.end(), dirs[child].name.begin(), [](char a, char b) {
+                return std::tolower(static_cast<unsigned char>(a)) ==
+                       std::tolower(static_cast<unsigned char>(b));
+            })) {
+            return child;
+        }
+    }
+    return NoDir;
+}
+
+u32 NupContainer::FindNestedAddonRomFS(u32 root_dir) const {
+    const auto program_romfs = [this](u32 package) {
+        if (package == NoDir) {
+            return NoDir;
+        }
+        if (const u32 direct = FindChildDir(package, "romfs"); direct != NoDir) {
+            return direct;
+        }
+        const u32 programs = FindChildDir(package, "program");
+        const u32 zero = programs != NoDir ? FindChildDir(programs, "0") : NoDir;
+        return zero != NoDir ? FindChildDir(zero, "romfs") : NoDir;
+    };
+    if (const u32 updates = FindChildDir(root_dir, "updates"); updates != NoDir) {
+        u32 best = NoDir;
+        u64 best_version = 0;
+        const DirNode& node = dirs[updates];
+        const u64 end = static_cast<u64>(node.first_child) + node.child_count;
+        for (u64 slot = node.first_child; slot < end; ++slot) {
+            const u32 child = children[slot];
+            if (child >= dirs.size()) {
+                continue;
+            }
+            const auto& name = dirs[child].name;
+            u64 version{};
+            const auto parsed = std::from_chars(name.data(), name.data() + name.size(), version);
+            if (name.empty() || parsed.ec != std::errc{} || parsed.ptr != name.data() + name.size()) {
+                continue;
+            }
+            if (const u32 romfs = program_romfs(child);
+                romfs != NoDir && (best == NoDir || version >= best_version)) {
+                best = romfs;
+                best_version = version;
+            }
+        }
+        if (best != NoDir) {
+            return best;
+        }
+    }
+    return program_romfs(FindChildDir(root_dir, "base"));
 }
 
 bool NupContainer::ValidateDirTree() const {
@@ -709,6 +776,9 @@ bool NupContainer::ParseMeta(PackageInfo& package) {
         case MetaPublisher:
             package.publisher = std::string(reinterpret_cast<const char*>(payload), header.size);
             break;
+        case EditionUpgradeMetadata:
+            package.edition_upgrade = package.kind == PackageKind::Update && header.size == 0;
+            break;
         case MetaSourceDump:
             package.source_dump = std::string(reinterpret_cast<const char*>(payload), header.size);
             break;
@@ -791,23 +861,144 @@ bool IsAddonDisabled(u64 title_id, std::string_view key) {
            std::find(it->second.begin(), it->second.end(), key) != it->second.end();
 }
 
-std::optional<std::size_t> NupContainer::FindEnabledUpdatePackage() {
-    const auto base = FindBasePackage();
-    if (!base || GetExeFSDir(*base) == nullptr) {
-        return FindBestUpdatePackage();
-    }
-    std::optional<std::size_t> best;
-    for (std::size_t i = 0; i < packages.size(); ++i) {
-        if (packages[i].kind != PackageKind::Update ||
-            IsAddonDisabled(packages[*base].title_id,
-                            fmt::format("Update@{}", packages[i].version))) {
+static auto AddonBuckets(u64 title_id) {
+    const auto legacy = GetBaseTitleID(GetSwitch1ApplicationID(title_id));
+    const auto native = WithPlatformOf(legacy, 0x0400000000000000ULL);
+    return std::array<u64, 5>{legacy, native, native + 1, legacy + 1, title_id};
+}
+
+bool IsFamilyAddonDisabled(u64 title_id, std::string_view key) {
+    return std::ranges::any_of(AddonBuckets(title_id),
+                               [&](u64 bucket) { return IsAddonDisabled(bucket, key); });
+}
+
+bool IsUpdateDisabled(u64 title_id, std::string_view source, u32 version) {
+    const auto disabled = [&](std::string_view prefix) {
+        return IsFamilyAddonDisabled(title_id, fmt::format("{}@{}", prefix, version));
+    };
+    return disabled(source) || disabled("Update") ||
+           (source != "ExternalUpdate" && disabled("LegacyEmbeddedUpdate")) ||
+           (source == "ExternalUpdate" && IsAddonDisabled(title_id, "Update"));
+}
+
+static bool IsVersionSetting(std::string_view key) {
+    return key.starts_with("Edition@") || key.starts_with("EmbeddedUpdate@") ||
+           key.starts_with("ExternalUpdate@") || key.starts_with("LegacyEmbeddedUpdate@") ||
+           key.starts_with("Update@");
+}
+
+void StoreAddonSelection(u64 title_id, const std::vector<std::string>& disabled,
+                         const std::vector<std::string>& managed) {
+    auto& settings = Settings::values.disabled_addons;
+    const auto buckets = AddonBuckets(title_id);
+    std::set<std::string> canonical;
+    for (const auto id : buckets) {
+        const auto it = settings.find(id);
+        if (it == settings.end())
             continue;
-        }
-        if (!best || packages[i].version > packages[*best].version) {
-            best = i;
-        }
+        std::erase_if(it->second, [&](const std::string& key) {
+            if (!IsVersionSetting(key))
+                return false;
+            if (key.starts_with("Update@") || key.starts_with("LegacyEmbeddedUpdate@")) {
+                const auto suffix = key.substr(key.find('@'));
+                canonical.insert("EmbeddedUpdate" + suffix);
+                canonical.insert("Edition" + suffix);
+                if (key.starts_with("Update@"))
+                    canonical.insert("ExternalUpdate" + suffix);
+            } else {
+                canonical.insert(key);
+            }
+            return true;
+        });
     }
-    return best;
+    for (const auto& key : managed) {
+        canonical.erase(key);
+    }
+    auto& local = settings[title_id];
+    local.clear();
+    for (const auto& key : disabled) {
+        if (IsVersionSetting(key))
+            canonical.insert(key);
+        else
+            local.push_back(key);
+    }
+    auto& destination = settings[buckets.front()];
+    destination.insert(destination.end(), canonical.begin(), canonical.end());
+    for (const auto id : buckets) {
+        const auto it = settings.find(id);
+        if (it != settings.end() && it->second.empty())
+            settings.erase(it);
+    }
+}
+
+bool NupContainer::HasProgramExeFS(std::size_t index) {
+    const auto dir = GetExeFSDir(index);
+    return dir && dir->GetFile("main") && dir->GetFile("main.npdm");
+}
+
+bool NupContainer::IsEditionUpdate(std::size_t index) {
+    const auto& p = packages[index];
+    if (p.kind != PackageKind::Update) {
+        return false;
+    }
+    if (p.edition_upgrade || EditionDirectory(index) != NoDir) {
+        return true;
+    }
+    const auto base = FindBasePackage();
+    if (!base || !packages[*base].title_id || p.exefs_dir == NoDir) {
+        return false;
+    }
+    edition_update_cache.resize(packages.size());
+    auto& cached = edition_update_cache[index];
+    if (!cached) {
+        auto id = p.title_id & ~u64{0x800};
+        const auto dir = GetExeFSDir(index);
+        const auto npdm = dir ? dir->GetFile("main.npdm") : nullptr;
+        ProgramMetadata metadata;
+        if (npdm && metadata.Load(npdm) == Loader::ResultStatus::Success) {
+            id = metadata.GetTitleID();
+        }
+        cached =
+            (id >> 56) == 4 && ((packages[*base].title_id >> 56) == 1 || id != GetBaseTitleID(id));
+    }
+    return *cached;
+}
+
+std::optional<std::size_t> NupContainer::RequiredUpdatePackage() {
+    std::optional<std::size_t> required;
+    for (std::size_t i = 0; i < packages.size(); ++i) {
+        if (packages[i].kind == PackageKind::Addon || !HasProgramExeFS(i))
+            continue;
+        if (packages[i].kind == PackageKind::Base || required)
+            return std::nullopt;
+        required = i;
+    }
+    return required;
+}
+
+std::vector<std::size_t> NupContainer::EnabledUpdatePackages() {
+    const auto base = FindBasePackage();
+    std::vector<std::size_t> updates;
+    for (std::size_t i = 0; i < packages.size(); ++i) {
+        const auto& p = packages[i];
+        if (p.kind != PackageKind::Update)
+            continue;
+        const u64 id = base && packages[*base].title_id ? packages[*base].title_id : p.title_id;
+        const bool edition = IsEditionUpdate(i);
+        if (IsUpdateDisabled(id, edition ? "Edition" : "EmbeddedUpdate", p.version))
+            continue;
+        updates.push_back(i);
+    }
+    std::ranges::stable_sort(updates, [&](auto a, auto b) {
+        return std::pair{IsEditionUpdate(a), packages[a].version} >
+               std::pair{IsEditionUpdate(b), packages[b].version};
+    });
+    return updates;
+}
+
+std::optional<std::size_t> NupContainer::FindEnabledUpdatePackage() {
+    const auto updates = EnabledUpdatePackages();
+    return updates.empty() ? std::nullopt : std::optional{updates.front()};
 }
 
 VirtualFile NupContainer::OpenFile(std::size_t file_index) {
@@ -927,6 +1118,79 @@ VirtualDir NupContainer::GetRomFSDir(std::size_t package_index) {
         romfs_dir_cache[package_index] = BuildPackageDir(packages[package_index].romfs_dir);
     }
     return romfs_dir_cache[package_index];
+}
+
+u32 NupContainer::EditionDirectory(std::size_t index) const {
+    if (index >= packages.size()) {
+        return NoDir;
+    }
+    const auto& package = packages[index];
+    const auto wrapper = FindChildDir(package.root_dir, "program");
+    for (const auto edition : {FindChildDir(package.root_dir, "program1"),
+                               FindChildDir(wrapper, "program1"), FindChildDir(wrapper, "1")}) {
+        if (edition != NoDir &&
+            (FindChildDir(edition, "exefs") == package.exefs_dir || package.edition_upgrade)) {
+            return edition;
+        }
+    }
+    return NoDir;
+}
+
+bool NupContainer::IsEditionProgram(std::size_t index) const {
+    const auto edition = EditionDirectory(index);
+    return edition != NoDir && packages[index].exefs_dir != NoDir &&
+           FindChildDir(edition, "exefs") == packages[index].exefs_dir;
+}
+
+VirtualDir NupContainer::GetEditionRomFSDir(std::size_t index) {
+    const auto romfs = FindChildDir(EditionDirectory(index), "romfs");
+    return romfs != NoDir ? BuildPackageDir(romfs) : nullptr;
+}
+
+VirtualFile NupContainer::GetLegacyControl(std::size_t index) {
+    if (index >= packages.size()) {
+        return nullptr;
+    }
+    const auto root = packages[index].root_dir;
+    const auto zero = FindChildDir(FindChildDir(root, "program"), "0");
+    for (const auto parent : {zero, root}) {
+        const auto control = FindChildDir(parent, "control");
+        for (const auto dir :
+             {FindChildDir(parent, "exefs"), control, FindChildDir(control, "Acd_0"), parent}) {
+            if (dir == NoDir) {
+                continue;
+            }
+            const auto& node = dirs[dir];
+            const auto end = static_cast<u64>(node.first_child) + node.child_count;
+            for (u64 slot = node.first_child; slot < end; ++slot) {
+                const auto child = children[slot];
+                if (child >= dirs.size()) {
+                    const auto file_index = child - dirs.size();
+                    if (files[file_index].name == "control.nacp" && files[file_index].size == 0x4000) {
+                        return OpenFile(file_index);
+                    }
+                }
+            }
+        }
+    }
+    return nullptr;
+}
+
+VirtualDir NupContainer::GetLegacyExeFSDir(std::size_t index) {
+    if (!IsEditionProgram(index)) {
+        return nullptr;
+    }
+    const auto root = packages[index].root_dir;
+    const auto zero = FindChildDir(FindChildDir(root, "program"), "0");
+    auto legacy = FindChildDir(zero, "exefs");
+    if (legacy == NoDir) {
+        legacy = FindChildDir(root, "exefs");
+    }
+    if (legacy == NoDir) {
+        return nullptr;
+    }
+    auto dir = BuildPackageDir(legacy);
+    return dir->GetFile("main") != nullptr && dir->GetFile("main.npdm") != nullptr ? dir : nullptr;
 }
 
 VirtualDir NupContainer::MergeShadowDirs(const VirtualDir& base, const VirtualDir& overlay) {

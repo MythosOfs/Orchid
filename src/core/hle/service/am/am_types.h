@@ -8,6 +8,7 @@
 
 #include "common/common_funcs.h"
 #include "common/common_types.h"
+#include "core/file_sys/common_funcs.h"
 
 namespace Service::AM {
 
@@ -205,6 +206,15 @@ enum class ProgramSpecifyKind : u32 {
     JumpToSubApplicationProgramForDevelopment = 1,
     RestartProgram = 2,
 };
+
+constexpr u64 ProgramIndexOf(u64 program_id) {
+    return program_id - FileSys::GetBaseTitleID(program_id);
+}
+
+constexpr u64 ExecuteProgramIndex(ProgramSpecifyKind kind, u64 value, u64 running_program_id) {
+    return kind == ProgramSpecifyKind::RestartProgram ? ProgramIndexOf(running_program_id)
+                                                      : value;
+}
 
 // Maufeat: Use enums for zindex instead of using random zindex numbers
 enum AppletZIndex : s32 {

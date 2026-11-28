@@ -21,3 +21,4 @@ Decisions and facts the code cannot show. Code in `src/` carries no comments ([0
 | [0015](0015-texture-cache.md) | Texture cache upload and write-back |
 | [0016](0016-guest-memory-spans.md) | Guest address-space span lookup |
 | [0017](0017-switch-2-guest-counter-rate.md) | Switch 2 guest counter rate across CPU clock settings |
+| [0019](0019-switch-2-edition-program-selection.md) | Switch 2 Edition restarts, program indices and loose or packed update data |

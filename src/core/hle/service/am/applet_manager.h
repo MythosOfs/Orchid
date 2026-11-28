@@ -7,9 +7,16 @@
 #pragma once
 
 #include <condition_variable>
+#include <cstddef>
 #include <mutex>
+#include <optional>
 
+#include "core/file_sys/vfs/vfs_types.h"
 #include "core/hle/service/am/am_types.h"
+
+namespace Loader {
+struct ProgramLaunch;
+}
 
 namespace Core {
 class System;
@@ -35,6 +42,25 @@ struct FrontendAppletParameters {
     LaunchType launch_type{};
     s32 program_index{};
     s32 previous_program_index{-1};
+    std::optional<std::size_t> switched_program_index;
+    u64 target_program_id{};
+    FileSys::VirtualFile launch_file;
+    std::shared_ptr<Loader::ProgramLaunch> launch;
+    bool launch_prepared{};
+
+    void PrepareLaunch(Core::System& system, FileSys::VirtualFile file);
+
+    void SetApplicationInitiatedProgramSwitch(s32 index) {
+        launch.reset();
+        launch_prepared = false;
+        target_program_id = 0;
+        launch_type = LaunchType::ApplicationInitiated;
+        program_index = index;
+        switched_program_index = std::nullopt;
+        if (index >= 0) {
+            switched_program_index = static_cast<std::size_t>(index);
+        }
+    }
 
     constexpr bool IsGameLaunch() const { return applet_type == AppletType::Application; }
 };

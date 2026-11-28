@@ -198,6 +198,36 @@ TEST_CASE("NSP launch rejects a title ID 0 program from update metadata",
           Loader::ResultStatus::ErrorNSPMissingProgramNCA);
 }
 
+TEST_CASE("NSP reports its program title when the program has no NPDM",
+          "[core][loader][nca_header_key]") {
+    if (Core::Crypto::KeyManager::KeyFileExists(false)) {
+        SKIP("A key file is installed");
+    }
+    constexpr u64 title = 0x0100000000020000;
+    CNMTHeader header{};
+    header.title_id = title;
+    header.type = TitleType::Application;
+    header.table_offset = sizeof(OptionalHeader);
+    header.number_content_entries = 1;
+    ContentRecord record{};
+    record.nca_id.fill(0x22);
+    record.type = ContentRecordType::Program;
+    const CNMT cnmt{header, {}, {record}, {}};
+    const auto file = std::make_shared<VectorVfsFile>(
+        MakePartition({{"meta.cnmt.nca", MakeNca(title, NcaHeader::ContentType::Meta,
+                                                 {{"test.cnmt", cnmt.Serialize()}})},
+                       {"22222222222222222222222222222222.nca",
+                        MakeNca(title, NcaHeader::ContentType::Program, {{"data", {0}}})}}),
+        "test.nsp");
+    ScopedSystemTestContext environment;
+    Core::System system;
+    ContentProviderUnion content_provider;
+    Loader::AppLoader_NSP loader{file, system.GetFileSystemController(), content_provider, 0, 0};
+    u64 id{};
+    REQUIRE(loader.ReadProgramId(id) == Loader::ResultStatus::Success);
+    CHECK(id == title);
+}
+
 TEST_CASE("Extracted NSP launch reaches the ExeFS loader without a title ID",
           "[core][loader][nca_header_key]") {
     CHECK(LoadNsp({{"main", {0}}, {"main.npdm", {0}}}) == Loader::ResultStatus::ErrorBadNPDMHeader);

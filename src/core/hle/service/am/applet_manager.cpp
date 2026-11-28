@@ -20,7 +20,20 @@
 #include "hid_core/hid_types.h"
 #include "core/hle/service/am/process_creation.h"
 
+#include "core/loader/loader.h"
+
 namespace Service::AM {
+
+void FrontendAppletParameters::PrepareLaunch(Core::System& system, FileSys::VirtualFile file) {
+    if (launch)
+        return;
+    if (launch_prepared)
+        return;
+    launch_prepared = true;
+    launch = Loader::PrepareProgramLaunch(
+        system, std::move(file), program_id, switched_program_index.value_or(program_index),
+        switched_program_index ? std::optional{target_program_id} : std::nullopt);
+}
 
 namespace {
 
@@ -291,6 +304,7 @@ void AppletManager::SetWindowSystem(WindowSystem* window_system) {
     auto applet = std::make_shared<Applet>(m_system, std::move(m_pending_process),
                                            params.applet_id == AppletId::Application);
 
+    applet->launch_file = params.launch_file;
     applet->program_id = params.program_id;
     applet->applet_id = params.applet_id;
     applet->type = params.applet_type;

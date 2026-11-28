@@ -123,6 +123,17 @@ void ImageBase::InsertView(const ImageViewInfo& view_info, ImageViewId image_vie
     image_view_ids.push_back(image_view_id);
 }
 
+bool ImageBase::IsLinearlyBacked() const noexcept {
+    u64 offset = 0;
+    for (const auto& run : mapping_runs) {
+        if (run.gpu != gpu_addr + offset || run.device != cpu_addr + offset) {
+            return false;
+        }
+        offset += run.size;
+    }
+    return offset == guest_size_bytes;
+}
+
 bool ImageBase::IsSafeGpuCopy() const noexcept {
     // Skip images that were not modified from the GPU
     if (False(flags & ImageFlagBits::GpuModified)) {

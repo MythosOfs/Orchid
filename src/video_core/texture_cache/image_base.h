@@ -96,6 +96,8 @@ struct ImageBase {
         return gpu_addr < overlap_end && overlap_gpu_addr < gpu_addr_end;
     }
 
+    [[nodiscard]] bool IsLinearlyBacked() const noexcept;
+
     void CheckBadOverlapState();
     void CheckAliasState();
 
@@ -149,7 +151,6 @@ struct ImageBase {
 
     std::vector<AliasedImage> aliased_images;
     std::vector<ImageId> overlapping_images;
-    ImageMapId map_view_id{};
     std::vector<Tegra::GpuMappingRun> mapping_runs;
 };
 

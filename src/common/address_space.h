@@ -137,6 +137,8 @@ public:
      */
     void AllocateFixed(VaType virt, VaType size);
 
+    [[nodiscard]] bool IsFree(VaType virt, VaType size);
+
     /**
      * @brief Frees an AS region so it can be used again
      */

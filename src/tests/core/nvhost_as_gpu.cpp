@@ -1,9 +1,18 @@
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <future>
 #include <limits>
+#include <map>
+#include <random>
+#include <string>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <fmt/format.h>
+
+#include "common/alignment.h"
 #include "common/scope_exit.h"
 #include "core/core.h"
 #include "core/device_memory.h"
@@ -27,6 +36,9 @@ struct NvhostAsGpuTestAccess {
     using Map = nvhost_as_gpu::IoctlMapBufferEx;
     using AllocSpace = nvhost_as_gpu::IoctlAllocSpace;
     using SparseRemap = nvhost_as_gpu::IoctlRemapEntry;
+    using FreeSpace = nvhost_as_gpu::IoctlFreeSpace;
+    using UnmapBuffer = nvhost_as_gpu::IoctlUnmapBuffer;
+    using AllocAsEx = nvhost_as_gpu::IoctlAllocAsEx;
 
     static void Initialize(nvhost_as_gpu& device, std::shared_ptr<Tegra::MemoryManager> memory) {
         device.vm.initialised = true;
@@ -43,6 +55,17 @@ struct NvhostAsGpuTestAccess {
 
     static void AddBigPageAllocator(nvhost_as_gpu& device) {
         device.vm.big_page_allocator.emplace(0x10, 0x10000);
+    }
+
+    static void ResetAllocators(nvhost_as_gpu& device, u32 small_begin, u32 small_end,
+                                u32 big_begin, u32 big_end) {
+        device.vm.small_page_allocator.emplace(small_begin, small_end);
+        device.vm.big_page_allocator.emplace(big_begin, big_end);
+    }
+
+    static bool IsFree(nvhost_as_gpu& device, bool big_pages, u32 page) {
+        auto& allocator = big_pages ? *device.vm.big_page_allocator : *device.vm.small_page_allocator;
+        return allocator.IsFree(page, 1);
     }
 
     static bool HasAllocation(const nvhost_as_gpu& device, GPUVAddr address) {
@@ -239,6 +262,249 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
         CHECK(Access::HasAllocation(*device, 0x200000));
         sparse.pages = 0x10000 - 0x11;
         CHECK(module.Ioctl1(fd, command, bytes, bytes) == NvResult::Success);
+    }
+    SECTION("a fixed reservation past the allocator leaves existing reservations alone") {
+        Access::AddBigPageAllocator(*device);
+        Access::AllocSpace space{};
+        space.pages = 1;
+        space.page_size = 0x20000;
+        std::span<u8> bytes{reinterpret_cast<u8*>(&space), sizeof(space)};
+        Ioctl command{};
+        command.raw = 0xc0184102;
+        REQUIRE(module.Ioctl1(fd, command, bytes, bytes) == NvResult::Success);
+        REQUIRE(space.offset == 0x200000);
+
+        space.flags = Devices::MappingFlags::Fixed | Devices::MappingFlags::Sparse;
+        space.offset = ((u64{1} << 32) + 0x10) << 17;
+        CHECK(module.Ioctl1(fd, command, bytes, bytes) == NvResult::BadValue);
+        CHECK_FALSE(Access::IsFree(*device, true, 0x10));
+
+        space.flags = Devices::MappingFlags::None;
+        REQUIRE(module.Ioctl1(fd, command, bytes, bytes) == NvResult::Success);
+        CHECK(space.offset == 0x220000);
+    }
+    SECTION("an address space past the 32-bit page allocators is rejected") {
+        const auto fresh_fd = module.Open("/dev/nvhost-as-gpu", session);
+        Access::AllocAsEx space{};
+        space.big_page_size = 0x20000;
+        space.va_range_start = 0x100000;
+        space.va_range_split = 0x200000;
+        space.va_range_end = (u64{1} << 44) + 0x1000;
+        std::span<u8> bytes{reinterpret_cast<u8*>(&space), sizeof(space)};
+        Ioctl command{};
+        command.raw = 0xc0284109;
+        CHECK(module.Ioctl1(fresh_fd, command, bytes, bytes) == NvResult::BadValue);
+        module.Close(fresh_fd);
+    }
+    SECTION("random reservations and mappings match a reference allocator") {
+        constexpr u32 small_begin = 0x100, small_end = 0x140, big_begin = 0x10, big_end = 0x30;
+        constexpr u32 big_size = 0x20000;
+        const auto ioctl = [&](u32 raw, auto& params) {
+            std::span<u8> bytes{reinterpret_cast<u8*>(&params), sizeof(params)};
+            Ioctl command{};
+            command.raw = raw;
+            return module.Ioctl1(fd, command, bytes, bytes);
+        };
+        struct Reservation {
+            u32 pages;
+            bool big;
+            std::vector<u64> fixed_maps;
+        };
+        for (u32 seed = 1; seed <= 400; ++seed) {
+            std::mt19937 rng{seed};
+            Access::ResetAllocators(*device, small_begin, small_end, big_begin, big_end);
+            std::array<std::vector<bool>, 2> used{std::vector<bool>(small_end - small_begin),
+                                                  std::vector<bool>(big_end - big_begin)};
+            std::map<u64, Reservation> reservations;
+            std::map<u64, u32> dynamic_maps;
+            std::string log = fmt::format("seed {}: ", seed);
+            const auto bits = [](bool big) { return big ? 17U : 12U; };
+            const auto begin_of = [&](bool big) { return big ? big_begin : small_begin; };
+            const auto range_free = [&](bool big, u64 page, u64 pages) {
+                const u64 begin = begin_of(big);
+                if (page < begin || page + pages > begin + used[big].size()) {
+                    return false;
+                }
+                return std::none_of(used[big].begin() + static_cast<s64>(page - begin),
+                                    used[big].begin() + static_cast<s64>(page - begin + pages),
+                                    [](bool taken) { return taken; });
+            };
+            const auto has_hole = [&](bool big, u32 pages) {
+                for (u64 page = begin_of(big); page + pages <= begin_of(big) + used[big].size();
+                     ++page) {
+                    if (range_free(big, page, pages)) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            const auto mark = [&](bool big, u64 page, u64 pages, bool taken) {
+                for (u64 index = 0; index < pages; ++index) {
+                    used[big][page - begin_of(big) + index] = taken;
+                }
+            };
+            const auto check = [&] {
+                INFO(log);
+                for (const bool big : {false, true}) {
+                    for (u32 index = 0; index < used[big].size(); ++index) {
+                        INFO((big ? "big" : "small") << " page " << begin_of(big) + index);
+                        REQUIRE(Access::IsFree(*device, big, begin_of(big) + index) ==
+                                !used[big][index]);
+                    }
+                }
+            };
+            const auto free_space = [&](u64 offset, u32 pages, bool big) {
+                Access::FreeSpace params{};
+                params.offset = offset;
+                params.pages = pages;
+                params.page_size = big ? big_size : 0x1000;
+                return ioctl(0xc0104103, params);
+            };
+            const auto unmap = [&](u64 offset) {
+                Access::UnmapBuffer params{};
+                params.offset = static_cast<s64>(offset);
+                return ioctl(0xc0084105, params);
+            };
+            for (int step = 0; step < 40; ++step) {
+                switch (rng() % 5) {
+                case 0: {
+                    const bool big = rng() % 2 == 0;
+                    Access::AllocSpace params{};
+                    params.pages = 1 + rng() % 4;
+                    params.page_size = big ? big_size : 0x1000;
+                    const bool sparse = big && rng() % 2 == 0;
+                    const bool fixed = rng() % 2 == 0;
+                    params.flags = (sparse ? Devices::MappingFlags::Sparse
+                                           : Devices::MappingFlags::None) |
+                                   (fixed ? Devices::MappingFlags::Fixed
+                                          : Devices::MappingFlags::None);
+                    const u64 span = used[big].size() + 2;
+                    u64 page = begin_of(big) - 1 + rng() % span;
+                    const u32 kind = rng() % 4;
+                    if (kind == 0) {
+                        page += u64{1} << 32;
+                    }
+                    params.offset = (page << bits(big)) + (kind == 1 ? 0x800 : 0);
+                    log += fmt::format("alloc {} {} {:#x}+{}{}; ", big ? "big" : "small",
+                                       fixed ? "fixed" : "dynamic", params.offset, params.pages,
+                                       sparse ? " sparse" : "");
+                    const NvResult result = ioctl(0xc0184102, params);
+                    log += fmt::format("-> {:#x}; ", params.offset);
+                    INFO(log);
+                    if (fixed) {
+                        const bool valid = kind != 1 && range_free(big, page, params.pages);
+                        REQUIRE((result == NvResult::Success) == valid);
+                    } else if (result != NvResult::Success) {
+                        REQUIRE_FALSE(has_hole(big, params.pages));
+                    } else {
+                        page = params.offset >> bits(big);
+                        REQUIRE(page << bits(big) == params.offset);
+                        REQUIRE(range_free(big, page, params.pages));
+                    }
+                    if (result == NvResult::Success) {
+                        mark(big, page, params.pages, true);
+                        reservations[params.offset] = {params.pages, big, {}};
+                    }
+                    break;
+                }
+                case 1: {
+                    if (reservations.empty() || rng() % 6 == 0) {
+                        log += "free bogus; ";
+                        INFO(log);
+                        REQUIRE(free_space(0x1000, 1, false) != NvResult::Success);
+                        break;
+                    }
+                    auto it = std::next(reservations.begin(),
+                                        static_cast<s64>(rng() % reservations.size()));
+                    const auto [offset, reservation] = *it;
+                    log += fmt::format("free {:#x}; ", offset);
+                    INFO(log);
+                    REQUIRE(free_space(offset, reservation.pages, reservation.big) ==
+                            NvResult::Success);
+                    mark(reservation.big, offset >> bits(reservation.big), reservation.pages,
+                         false);
+                    reservations.erase(it);
+                    break;
+                }
+                case 2: {
+                    Access::Map params{};
+                    params.handle = handle->id;
+                    params.mapping_size = 0x1000 * (1 + rng() % 4) - (rng() % 2 ? 0x800 : 0);
+                    const u32 pages = static_cast<u32>(Common::AlignUp(params.mapping_size, 0x1000) >> 12);
+                    log += fmt::format("map {:#x}; ", params.mapping_size);
+                    const NvResult result = map(params);
+                    log += fmt::format("-> {:#x}; ", params.offset);
+                    INFO(log);
+                    if (result != NvResult::Success) {
+                        REQUIRE_FALSE(has_hole(false, pages));
+                        break;
+                    }
+                    const u64 page = static_cast<u64>(params.offset) >> 12;
+                    REQUIRE(range_free(false, page, pages));
+                    mark(false, page, pages, true);
+                    dynamic_maps[static_cast<u64>(params.offset)] = pages;
+                    break;
+                }
+                case 3: {
+                    std::vector<u64> small;
+                    for (const auto& [offset, reservation] : reservations) {
+                        if (!reservation.big && reservation.fixed_maps.empty()) {
+                            small.push_back(offset);
+                        }
+                    }
+                    if (small.empty()) {
+                        break;
+                    }
+                    const u64 target = small[rng() % small.size()];
+                    Access::Map params{};
+                    params.handle = handle->id;
+                    params.flags = Devices::MappingFlags::Fixed;
+                    params.mapping_size = 0x1000;
+                    params.offset = static_cast<s64>(target);
+                    auto& reservation = reservations[target];
+                    log += fmt::format("map fixed {:#x}; ", params.offset);
+                    INFO(log);
+                    REQUIRE(map(params) == NvResult::Success);
+                    reservation.fixed_maps.push_back(static_cast<u64>(params.offset));
+                    break;
+                }
+                default: {
+                    if (!dynamic_maps.empty() && rng() % 2 == 0) {
+                        auto it = std::next(dynamic_maps.begin(),
+                                            static_cast<s64>(rng() % dynamic_maps.size()));
+                        log += fmt::format("unmap {:#x}; ", it->first);
+                        INFO(log);
+                        REQUIRE(unmap(it->first) == NvResult::Success);
+                        mark(false, it->first >> 12, it->second, false);
+                        dynamic_maps.erase(it);
+                        break;
+                    }
+                    for (auto& [offset, reservation] : reservations) {
+                        if (!reservation.fixed_maps.empty()) {
+                            log += fmt::format("unmap fixed {:#x}; ", reservation.fixed_maps.back());
+                            INFO(log);
+                            REQUIRE(unmap(reservation.fixed_maps.back()) == NvResult::Success);
+                            reservation.fixed_maps.pop_back();
+                            break;
+                        }
+                    }
+                    break;
+                }
+                }
+                check();
+            }
+            for (const auto& [offset, pages] : dynamic_maps) {
+                REQUIRE(unmap(offset) == NvResult::Success);
+                mark(false, offset >> 12, pages, false);
+            }
+            for (const auto& [offset, reservation] : reservations) {
+                INFO(log);
+                REQUIRE(free_space(offset, reservation.pages, reservation.big) == NvResult::Success);
+                mark(reservation.big, offset >> bits(reservation.big), reservation.pages, false);
+            }
+            check();
+            CHECK(handle->pins == 1);
+        }
     }
     SECTION("a remap inside a big page is rejected and keeps the page translation") {
         constexpr u64 page = 0x20000;

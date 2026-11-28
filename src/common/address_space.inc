@@ -367,6 +367,22 @@ ALLOC_MEMBER(void)::AllocateFixed(VaType virt, VaType size) {
     this->Map(virt, true, size);
 }
 
+ALLOC_MEMBER(bool)::IsFree(VaType virt, VaType size) {
+    std::scoped_lock lock(this->block_mutex);
+    const VaType end = virt + size;
+    auto block = std::upper_bound(this->blocks.begin(), this->blocks.end(), virt,
+                                  [](VaType address, const auto& entry) { return address < entry.virt; });
+    if (block != this->blocks.begin()) {
+        --block;
+    }
+    for (; block != this->blocks.end() && block->virt < end; ++block) {
+        if (block->Mapped()) {
+            return false;
+        }
+    }
+    return true;
+}
+
 ALLOC_MEMBER(void)::CancelAllocation(const Reservation& reservation) {
     std::scoped_lock lock(this->block_mutex);
     this->UnmapLocked(reservation.address, reservation.size);

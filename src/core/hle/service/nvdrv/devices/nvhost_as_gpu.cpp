@@ -463,6 +463,10 @@ NvResult nvhost_as_gpu::AllocAsEx(IoctlAllocAsEx& params) {
         }
     }
 
+    if ((vm.va_range_end >> VM::PAGE_SIZE_BITS) > std::numeric_limits<u32>::max()) {
+        return NvResult::BadValue;
+    }
+
     const u64 max_big_page_bits = Common::Log2Ceil(vm.va_range_end);
 
     const auto start_pages{static_cast<u32>(vm.va_range_start >> VM::PAGE_SIZE_BITS)};
@@ -510,9 +514,20 @@ NvResult nvhost_as_gpu::AllocateSpace(IoctlAllocSpace& params) {
     auto& allocator{params.page_size == VM::YUZU_PAGESIZE ? *vm.small_page_allocator
                                                           : *vm.big_page_allocator};
 
+    const bool fixed = (params.flags & MappingFlags::Fixed) != MappingFlags::None;
+    const u64 first_page = params.offset >> page_size_bits;
     std::optional<VM::Allocator::Reservation> reservation;
-    if ((params.flags & MappingFlags::Fixed) != MappingFlags::None) {
-        allocator.AllocateFixed(static_cast<u32>(params.offset >> page_size_bits), params.pages);
+    if (fixed) {
+        if (!Common::IsAligned(params.offset, params.page_size) ||
+            first_page < allocator.GetVAStart() ||
+            first_page + params.pages > allocator.GetVALimit()) {
+            return NvResult::BadValue;
+        }
+        if (!allocator.IsFree(static_cast<u32>(first_page), params.pages)) {
+            LOG_WARNING(Service_NVDRV, "Fixed reservation {:#x} of {:#x} pages overlaps another one",
+                        params.offset, params.pages);
+            return NvResult::InsufficientMemory;
+        }
     } else {
         reservation = allocator.Reserve(params.pages);
         params.offset = static_cast<u64>(reservation->address) << page_size_bits;
@@ -528,10 +543,11 @@ NvResult nvhost_as_gpu::AllocateSpace(IoctlAllocSpace& params) {
         !gmmu->MapSparse(params.offset, size)) {
         if (reservation) {
             allocator.CancelAllocation(*reservation);
-        } else {
-            allocator.Free(static_cast<u32>(params.offset >> page_size_bits), params.pages);
         }
         return NvResult::BadValue;
+    }
+    if (fixed) {
+        allocator.AllocateFixed(static_cast<u32>(first_page), params.pages);
     }
 
     allocation_map[params.offset] = {
@@ -545,7 +561,7 @@ NvResult nvhost_as_gpu::AllocateSpace(IoctlAllocSpace& params) {
     return NvResult::Success;
 }
 
-bool nvhost_as_gpu::FreeMappingLocked(u64 offset) noexcept {
+void nvhost_as_gpu::FreeMappingLocked(u64 offset) noexcept {
     if (auto const it = mapping_map.find(offset); it != mapping_map.end()) {
         auto const mapping = it->second;
         if (!mapping.fixed) {
@@ -564,9 +580,7 @@ bool nvhost_as_gpu::FreeMappingLocked(u64 offset) noexcept {
             gmmu->Unmap(offset, mapping.size);
         }
         mapping_map.erase(offset);
-        return true;
     }
-    return false;
 }
 
 NvResult nvhost_as_gpu::FreeSpace(IoctlFreeSpace& params) {
@@ -581,8 +595,7 @@ NvResult nvhost_as_gpu::FreeSpace(IoctlFreeSpace& params) {
             return NvResult::BadValue;
 
         for (const auto mapping_offset : allocation.mappings)
-            if (!FreeMappingLocked(mapping_offset))
-                return NvResult::BadValue;
+            FreeMappingLocked(mapping_offset);
 
         // Unset sparse flag if required
         if (allocation.sparse)
@@ -769,25 +782,8 @@ NvResult nvhost_as_gpu::UnmapBuffer(IoctlUnmapBuffer& params) {
             return NvResult::BadValue;
         }
 
-        auto const it = mapping_map.find(params.offset);
-        auto const mapping = it->second;
-        if (!mapping.fixed) {
-            auto& allocator{mapping.big_page ? *vm.big_page_allocator : *vm.small_page_allocator};
-            u32 page_size_bits{mapping.big_page ? vm.big_page_size_bits : VM::PAGE_SIZE_BITS};
-            allocator.Free(u32(mapping.offset >> page_size_bits), u32(mapping.size >> page_size_bits));
-        }
-
-        // Sparse mappings shouldn't be fully unmapped, just returned to their sparse state
-        // Only FreeSpace can unmap them fully
-        if (mapping.sparse_alloc) {
-            gmmu->MapSparse(params.offset, mapping.size, mapping.big_page);
-        } else {
-            gmmu->Unmap(params.offset, mapping.size);
-        }
-
-        nvmap.UnpinHandle(mapping.handle);
-        mapping_map.erase(params.offset);
-        map_buffer_offsets.erase(params.offset);
+        FreeMappingLocked(params.offset);
+        map_buffer_offsets.erase(offset_it);
     }
     return NvResult::Success;
 }

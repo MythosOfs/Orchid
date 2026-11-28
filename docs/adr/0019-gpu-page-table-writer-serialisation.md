@@ -1,7 +1,8 @@
 # 0019. GPU page-table writer serialisation
 
 Status: accepted 2026-11-26, amended 2026-11-27 for texture writeback and sparse backing,
-amended 2026-11-28 for registered extents of every image and ioctl rejections.
+amended 2026-11-28 for registered extents of every image and ioctl rejections, and again
+2026-11-28 for per-run indexing and fixed reservations.
 Symbols: `MemoryManager::notify_guard`, `MemoryManager::pte_guard`,
 `PageTableOp`, `BigPageTableOp`, `Unmap`, `GetSubmappedRangeImpl`,
 `FlushCaching`.
@@ -57,9 +58,32 @@ MapSerial/BeginMapRead, asynchronous translation workers and the EXP63 hit-check
   them after the listener returns.
 - Texture readback obtains the PTE lock shared, checks every GPU and device
   extent against the image's registered backing, and retains the lock through
-  swizzling. Every image records its GPU and device extents at registration, so
-  a normal image on several device runs writes back as long as none of them
+  swizzling. Every image records its GPU and device extents (`RecordMapping`)
+  when it is inserted, before content is uploaded or copied into it, so a remap
+  during a join cannot make the image claim content from its new backing. A
+  normal image on several device runs writes back as long as none of them
   moved. The recorded extents survive retirement of a queued image.
+- The recorded runs drive the map views in the device page index, page
+  tracking and the cold-upload ranges.
+  An image backed by a hole or by device runs that are not contiguous with its
+  base address is found, tracked and flushed only on the pages it really holds;
+  a neighbouring page outside its runs is neither reported GPU-modified nor
+  untracked by it. Images with no runs (stand-in addresses) keep one view over
+  their stand-in range. Partial per-page writes and remaps
+  (`MarkPartialWrite`, `MarkPartialRemap`) use linear page arithmetic and apply
+  only to linearly backed images; others fall back to whole-image
+  invalidation. A join copies overlap content only where both images map the
+  same device bytes for the shared GPU range (`SharesBacking`).
+- A randomized model test (`[model]` in `texture_cache_lifetime.cpp`, 3000
+  seeds, `ORCHID_TEXTURE_MODEL_SEED` for one) drives register, join, remap
+  (also deferred and injected between content takeover and registration),
+  GPU writes, flushes, dirty queries and device unmaps against fake device
+  memory. It checks that no byte changes without a current owner, that a flush
+  of an intact image writes its newest GPU value, that dirty reports name a
+  page the image holds and that no page stays tracked after unmap. Remaining
+  limit: an A→B→A remap pair that completes between recording and writeback
+  is indistinguishable from no remap; both runs compare equal and the image
+  writes back to A, which owns the page again.
   A remap that already published different extents causes writeback to skip that
   address space even while the remap's cache notification is pending. A remap
   arriving during the copy waits until the last guest write completes.
@@ -79,6 +103,18 @@ MapSerial/BeginMapRead, asynchronous translation workers and the EXP63 hit-check
   fast path only from a free block, so cancelling a rejected reservation cannot
   release a fixed reservation that starts at the cursor. `MapSparse` of zero
   bytes changes nothing, as `Map` and `Unmap` already did.
+- A fixed `AllocateSpace` is validated before anything is acquired: the offset
+  must be aligned to the page size, and the whole page span must lie inside the
+  allocator before the page index is narrowed to 32 bits. A span that overlaps a
+  live reservation returns `InsufficientMemory` with a warning. The fixed range
+  is acquired only after `MapSparse` succeeded, so a rejected call never frees
+  anything it did not take. `AllocAsEx` rejects a VA range whose page count does
+  not fit 32 bits.
+- `UnmapBuffer` and `FreeSpace` release a mapping through one path
+  (`FreeMappingLocked`): a dynamic mapping frees its page-aligned size, so an
+  unaligned mapping no longer leaves its last page allocated.
+  `FreeSpace` skips mappings that were already unmapped instead of failing and
+  leaking the reservation.
 - Single-address readers (`MemoryOperation` in `ReadBlock`/`WriteBlock`/
   `GpuToCpuAddress`, `IsFullyMappedRange`, `GetMemoryLayoutSize`) stay lock-free
   as before: per-PTE granularity and the `StableMappingGeneration` seqlock cover

@@ -462,9 +462,12 @@ private:
     template <typename Func>
     void ForEachSparseImageInRegion(size_t as_id, GPUVAddr gpu_addr, size_t size, Func&& func);
 
-    /// Iterates over all the images in a region calling func
     template <typename Func>
-    void ForEachSparseSegment(ImageBase& image, Func&& func);
+    void ForEachImageOffset(const ImageBase& image, DAddr cpu_addr, size_t size, Func&& func);
+
+    void RecordMapping(ImageBase& image);
+
+    [[nodiscard]] static bool SharesBacking(const ImageBase& lhs, const ImageBase& rhs);
 
     /// Find or create an image view in the given image with the passed parameters
     [[nodiscard]] ImageViewId FindOrEmplaceImageView(ImageId image_id, const ImageViewInfo& info);
@@ -583,7 +586,7 @@ private:
 
     ::Common::unordered_map<RenderTargets, FramebufferId> framebuffers;
     ::Common::unordered_map<u64, std::vector<ImageMapId>, Common::IdentityHash<u64>> page_table;
-    ::Common::unordered_map<ImageId, boost::container::small_vector<ImageViewId, 16>> sparse_views;
+    ::Common::unordered_map<ImageId, boost::container::small_vector<ImageMapId, 16>> image_map_views;
 
     DAddr virtual_invalid_space{};
 

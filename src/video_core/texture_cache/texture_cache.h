@@ -1186,20 +1186,15 @@ void TextureCache<P>::WriteDmaCopy(
     }
     boost::container::small_vector<std::pair<DAddr, size_t>, 8> unheld(gpu_written_dest.begin(),
                                                                      gpu_written_dest.end());
-    const auto for_each_view = [this](ImageId image_id, const Image& image, auto&& func) {
-        if (True(image.flags & ImageFlagBits::Sparse)) {
-            const auto it = sparse_views.find(image_id);
-            if (it == sparse_views.end()) {
-                return;
-            }
-            for (const ImageMapId map_id : it->second) {
-                const ImageMapView& map = slot_map_views[map_id];
-                func(map.cpu_addr, map.size);
-            }
+    const auto for_each_view = [this](ImageId image_id, const Image&, auto&& func) {
+        const auto it = image_map_views.find(image_id);
+        if (it == image_map_views.end()) {
             return;
         }
-        const ImageMapView& map = slot_map_views[image.map_view_id];
-        func(map.cpu_addr, map.size);
+        for (const ImageMapId map_id : it->second) {
+            const ImageMapView& map = slot_map_views[map_id];
+            func(map.cpu_addr, map.size);
+        }
     };
     for (const auto& piece : pieces) {
         if (!piece.src_mapped) {
@@ -2275,13 +2270,8 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
     constexpr u64 ColdHintMinBytes = 64_KiB;
     if (image.guest_size_bytes >= ColdHintMinBytes &&
         False(image.flags & ImageFlagBits::GpuModified)) {
-        if (True(image.flags & ImageFlagBits::Sparse)) {
-            // Non-contiguous: each mapped piece (title 1 maps its own memory into these).
-            ForEachSparseSegment(image, [&](GPUVAddr, DAddr address, size_t size) {
-                uploaded_ranges.emplace_back(address, size);
-            });
-        } else {
-            uploaded_ranges.emplace_back(image.cpu_addr, image.guest_size_bytes);
+        for (const auto& run : image.mapping_runs) {
+            uploaded_ranges.emplace_back(run.device, run.size);
         }
     }
 }
@@ -2314,17 +2304,16 @@ void TextureCache<P>::MarkLayersWritten(Image& image, DAddr cpu_addr, size_t siz
         image.flags |= ImageFlagBits::CpuModified;
         image.dirty_layers.assign(Common::DivCeil(layers, 64U), 0);
     }
-    const DAddr begin = (std::max<DAddr>)(cpu_addr, image.cpu_addr) - image.cpu_addr;
-    const DAddr end = (std::min<DAddr>)(cpu_addr + size, image.cpu_addr + image.guest_size_bytes) -
-                      image.cpu_addr;
     const u32 stride = image.info.layer_stride;
-    if (end <= begin || stride == 0) {
+    if (stride == 0) {
         return;
     }
-    const u32 last = (std::min)(static_cast<u32>((end - 1) / stride), layers - 1);
-    for (u32 layer = static_cast<u32>(begin / stride); layer <= last; ++layer) {
-        image.dirty_layers[layer / 64] |= u64{1} << (layer % 64);
-    }
+    ForEachImageOffset(image, cpu_addr, size, [&](u64 begin, u64 end) {
+        const u32 last = (std::min)(static_cast<u32>((end - 1) / stride), layers - 1);
+        for (u32 layer = static_cast<u32>(begin / stride); layer <= last; ++layer) {
+            image.dirty_layers[layer / 64] |= u64{1} << (layer % 64);
+        }
+    });
 }
 
 template <class P>
@@ -2337,13 +2326,10 @@ void TextureCache<P>::MarkRangeWritten(Image& image, DAddr cpu_addr, size_t size
     if (True(image.flags & ImageFlagBits::CpuModified) && image.dirty_ranges.empty()) {
         return; // all of it is dirty already
     }
-    const DAddr begin = (std::max<DAddr>)(cpu_addr, image.cpu_addr);
-    const DAddr end = (std::min<DAddr>)(cpu_addr + size, image.cpu_addr + image.guest_size_bytes);
-    if (end <= begin) {
-        return;
-    }
-    image.flags |= ImageFlagBits::CpuModified;
-    image.dirty_ranges.emplace_back(begin - image.cpu_addr, end - begin);
+    ForEachImageOffset(image, cpu_addr, size, [&](u64 begin, u64 end) {
+        image.flags |= ImageFlagBits::CpuModified;
+        image.dirty_ranges.emplace_back(begin, end - begin);
+    });
 }
 
 template <class P>
@@ -3201,6 +3187,7 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
     }
     const ImageId new_image_id = slot_images.insert(runtime, new_info, gpu_addr, cpu_addr);
     Image& new_image = slot_images[new_image_id];
+    RecordMapping(new_image);
     if (True(new_image.flags & ImageFlagBits::UnwrittenSparse)) {
         ++unwritten_sparse_images;
     }
@@ -3355,6 +3342,9 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
             if (overlap.info.num_samples != new_image.info.num_samples) {
                 continue;
             }
+            if (!SharesBacking(overlap, new_image)) {
+                continue;
+            }
             const auto alias_pointer = join_alias_indices.find(copy_object.id);
             if (alias_pointer == join_alias_indices.end()) {
                 continue;
@@ -3364,7 +3354,7 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
             new_image.modification_tick = overlap.modification_tick;
             continue;
         }
-        if (True(overlap.flags & ImageFlagBits::GpuModified)) {
+        if (True(overlap.flags & ImageFlagBits::GpuModified) && SharesBacking(overlap, new_image)) {
             PrepareSparseTilesForWrite(new_image);
             new_image.flags |= ImageFlagBits::GpuModified;
             const auto& resolution = Settings::values.resolution_info;
@@ -3826,22 +3816,40 @@ void TextureCache<P>::ForEachSparseImageInRegion(size_t as_id, GPUVAddr gpu_addr
 }
 
 template <class P>
-template <typename Func>
-void TextureCache<P>::ForEachSparseSegment(ImageBase& image, Func&& func) {
-    using FuncReturn = typename std::invoke_result<Func, GPUVAddr, DAddr, size_t>::type;
-    constexpr bool RETURNS_BOOL = std::is_same_v<FuncReturn, bool>;
-    const auto segments = gpu_memory->GetSubmappedRange(image.gpu_addr, image.guest_size_bytes);
-    for (const auto& [gpu_addr, size] : segments) {
-        const auto cpu_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
-        if (!cpu_addr) {
-            continue;
-        }
-        if constexpr (RETURNS_BOOL) {
-            if (func(gpu_addr, *cpu_addr, size)) {
-                break;
+void TextureCache<P>::RecordMapping(ImageBase& image) {
+    const auto mapping = gpu_memory->LockMapping(image.gpu_addr, image.guest_size_bytes);
+    image.mapping_runs.assign(mapping.runs.begin(), mapping.runs.end());
+}
+
+template <class P>
+bool TextureCache<P>::SharesBacking(const ImageBase& lhs, const ImageBase& rhs) {
+    const GPUVAddr begin = (std::max)(lhs.gpu_addr, rhs.gpu_addr);
+    const GPUVAddr end = (std::min)(lhs.gpu_addr + lhs.guest_size_bytes,
+                                    rhs.gpu_addr + rhs.guest_size_bytes);
+    const auto clip = [begin, end](const ImageBase& image) {
+        boost::container::small_vector<Tegra::GpuMappingRun, 4> runs;
+        for (const auto& run : image.mapping_runs) {
+            const GPUVAddr low = (std::max)(run.gpu, begin);
+            const GPUVAddr high = (std::min)(run.gpu + run.size, end);
+            if (low < high) {
+                runs.push_back({low, run.device + (low - run.gpu), high - low});
             }
-        } else {
-            func(gpu_addr, *cpu_addr, size);
+        }
+        return runs;
+    };
+    return std::ranges::equal(clip(lhs), clip(rhs));
+}
+
+template <class P>
+template <typename Func>
+void TextureCache<P>::ForEachImageOffset(const ImageBase& image, DAddr cpu_addr, size_t size,
+                                         Func&& func) {
+    for (const auto& run : image.mapping_runs) {
+        const DAddr low = (std::max<DAddr>)(cpu_addr, run.device);
+        const DAddr high = (std::min<DAddr>)(cpu_addr + size, run.device + run.size);
+        if (low < high) {
+            const u64 offset = run.gpu - image.gpu_addr;
+            func(offset + (low - run.device), offset + (high - run.device));
         }
     }
 }
@@ -3878,24 +3886,23 @@ void TextureCache<P>::RegisterImage(ImageId image_id) {
     ForEachGPUPage(image.gpu_addr, image.guest_size_bytes, [this, image_id](u64 page) {
         (*channel_state->gpu_page_table)[page].push_back(image_id);
     });
-    const auto mapping = gpu_memory->LockMapping(image.gpu_addr, image.guest_size_bytes);
-    image.mapping_runs.assign(mapping.runs.begin(), mapping.runs.end());
-    if (False(image.flags & ImageFlagBits::Sparse)) {
-        auto map_id =
-            slot_map_views.insert(image.gpu_addr, image.cpu_addr, image.guest_size_bytes, image_id);
-        ForEachCPUPage(image.cpu_addr, image.guest_size_bytes,
-                       [this, map_id](u64 page) { page_table[page].push_back(map_id); });
-        image.map_view_id = map_id;
-        return;
-    }
-    boost::container::small_vector<ImageViewId, 16> sparse_maps;
-    for (const auto& [gpu_addr, cpu_addr, size] : image.mapping_runs) {
-        auto map_id = slot_map_views.insert(gpu_addr, cpu_addr, size, image_id);
+    boost::container::small_vector<ImageMapId, 16> map_ids;
+    const auto insert_view = [&](GPUVAddr gpu_addr, DAddr cpu_addr, size_t size) {
+        const ImageMapId map_id = slot_map_views.insert(gpu_addr, cpu_addr, size, image_id);
         ForEachCPUPage(cpu_addr, size,
                        [this, map_id](u64 page) { page_table[page].push_back(map_id); });
-        sparse_maps.push_back(map_id);
+        map_ids.push_back(map_id);
+    };
+    for (const auto& run : image.mapping_runs) {
+        insert_view(run.gpu, run.device, run.size);
     }
-    sparse_views.emplace(image_id, std::move(sparse_maps));
+    if (image.mapping_runs.empty()) {
+        insert_view(image.gpu_addr, image.cpu_addr, image.guest_size_bytes);
+    }
+    image_map_views.emplace(image_id, std::move(map_ids));
+    if (False(image.flags & ImageFlagBits::Sparse)) {
+        return;
+    }
     ForEachGPUPage(image.gpu_addr, image.guest_size_bytes, [this, image_id](u64 page) {
         (*channel_state->sparse_page_table)[page].push_back(image_id);
     });
@@ -3933,34 +3940,15 @@ void TextureCache<P>::UnregisterImage(ImageId image_id) {
                    [&clear_page_table, &gpu_page_table](u64 page) {
                        clear_page_table(page, gpu_page_table);
                    });
-    if (False(image.flags & ImageFlagBits::Sparse)) {
-        const auto map_id = image.map_view_id;
-        ForEachCPUPage(image.cpu_addr, image.guest_size_bytes, [this, map_id](u64 page) {
-            const auto page_it = page_table.find(page);
-            if (page_it == page_table.end()) {
-                ASSERT_MSG(false, "Unregistering unregistered page={:#x}", page << YUZU_PAGEBITS);
-                return;
-            }
-            std::vector<ImageMapId>& image_map_ids = page_it->second;
-            const auto vector_it = std::ranges::find(image_map_ids, map_id);
-            if (vector_it == image_map_ids.end()) {
-                ASSERT_MSG(false, "Unregistering unregistered image in page={:#x}",
-                           page << YUZU_PAGEBITS);
-                return;
-            }
-            image_map_ids.erase(vector_it);
-        });
-        slot_map_views.erase(map_id);
-        return;
+    if (True(image.flags & ImageFlagBits::Sparse)) {
+        ForEachGPUPage(image.gpu_addr, image.guest_size_bytes,
+                       [&clear_page_table, &sparse_page_table](u64 page) {
+                           clear_page_table(page, sparse_page_table);
+                       });
     }
-    ForEachGPUPage(image.gpu_addr, image.guest_size_bytes,
-                   [&clear_page_table, &sparse_page_table](u64 page) {
-                       clear_page_table(page, sparse_page_table);
-                   });
-    auto it = sparse_views.find(image_id);
-    ASSERT(it != sparse_views.end());
-    auto& sparse_maps = it->second;
-    for (auto& map_view_id : sparse_maps) {
+    auto it = image_map_views.find(image_id);
+    ASSERT(it != image_map_views.end());
+    for (const ImageMapId map_view_id : it->second) {
         const auto& map_range = slot_map_views[map_view_id];
         const DAddr cpu_addr = map_range.cpu_addr;
         const std::size_t size = map_range.size;
@@ -3986,35 +3974,16 @@ void TextureCache<P>::UnregisterImage(ImageId image_id) {
         });
         slot_map_views.erase(map_view_id);
     }
-    sparse_views.erase(it);
+    image_map_views.erase(it);
 }
 
 template <class P>
 void TextureCache<P>::TrackImage(ImageBase& image, ImageId image_id) {
     ASSERT(False(image.flags & ImageFlagBits::Tracked));
     image.flags |= ImageFlagBits::Tracked;
-    if (False(image.flags & ImageFlagBits::Sparse)) {
-        if (image.cpu_addr < ~(1ULL << 40)) {
-            device_memory.UpdatePagesCachedCount(image.cpu_addr, image.guest_size_bytes, 1);
-        }
-        return;
+    for (const auto& run : image.mapping_runs) {
+        device_memory.UpdatePagesCachedCount(run.device, run.size, 1);
     }
-    if (True(image.flags & ImageFlagBits::Registered)) {
-        auto it = sparse_views.find(image_id);
-        ASSERT(it != sparse_views.end());
-        auto& sparse_maps = it->second;
-        for (auto& map_view_id : sparse_maps) {
-            const auto& map = slot_map_views[map_view_id];
-            const DAddr cpu_addr = map.cpu_addr;
-            const std::size_t size = map.size;
-            device_memory.UpdatePagesCachedCount(cpu_addr, size, 1);
-        }
-        return;
-    }
-    ForEachSparseSegment(image,
-                         [this]([[maybe_unused]] GPUVAddr gpu_addr, DAddr cpu_addr, size_t size) {
-                             device_memory.UpdatePagesCachedCount(cpu_addr, size, 1);
-                         });
 }
 
 template <class P>
@@ -4027,7 +3996,7 @@ bool TextureCache<P>::MarkPartialWrite(ImageBase& image, DAddr cpu_addr, size_t 
                                        ImageFlagBits::TrimmedLevels | ImageFlagBits::AsynchronousDecode;
     if (False(image.flags & ImageFlagBits::Tracked) || True(image.flags & excluded) ||
         image.info.type != ImageType::e2D || image.guest_size_bytes < min_size ||
-        image.cpu_addr >= ~(1ULL << 40) ||
+        !image.IsLinearlyBacked() ||
         (True(image.flags & ImageFlagBits::CpuModified) && image.partial_dirty_pages.empty() &&
          image.partial_remapped.empty())) {
         return false;
@@ -4117,7 +4086,7 @@ bool TextureCache<P>::MarkPartialRemap(ImageBase& image, Tegra::MemoryManager& m
                                        ImageFlagBits::TrimmedLevels | ImageFlagBits::AsynchronousDecode |
                                        ImageFlagBits::Remapped;
     if (True(image.flags & excluded) || image.info.type != ImageType::e2D ||
-        image.guest_size_bytes < min_size) {
+        image.guest_size_bytes < min_size || !image.IsLinearlyBacked()) {
         return false;
     }
     const GPUVAddr begin = std::max<GPUVAddr>(gpu_addr, image.gpu_addr);
@@ -4216,21 +4185,8 @@ void TextureCache<P>::UntrackImage(ImageBase& image, ImageId image_id) {
     ASSERT(True(image.flags & ImageFlagBits::Tracked));
     RestorePartialPages(image);
     image.flags &= ~ImageFlagBits::Tracked;
-    if (False(image.flags & ImageFlagBits::Sparse)) {
-        if (image.cpu_addr < ~(1ULL << 40)) {
-            device_memory.UpdatePagesCachedCount(image.cpu_addr, image.guest_size_bytes, -1);
-        }
-        return;
-    }
-    ASSERT(True(image.flags & ImageFlagBits::Registered));
-    auto it = sparse_views.find(image_id);
-    ASSERT(it != sparse_views.end());
-    auto& sparse_maps = it->second;
-    for (auto& map_view_id : sparse_maps) {
-        const auto& map = slot_map_views[map_view_id];
-        const DAddr cpu_addr = map.cpu_addr;
-        const std::size_t size = map.size;
-        device_memory.UpdatePagesCachedCount(cpu_addr, size, -1);
+    for (const auto& run : image.mapping_runs) {
+        device_memory.UpdatePagesCachedCount(run.device, run.size, -1);
     }
 }
 

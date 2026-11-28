@@ -2153,13 +2153,9 @@ bool TextureCache<P>::WriteBackImage(const ImageBase& image,
             }
         }
     }
-    const Tegra::GpuMappingRun contiguous{image.gpu_addr, image.cpu_addr, image.guest_size_bytes};
-    const std::span<const Tegra::GpuMappingRun> expected =
-        sparse ? std::span<const Tegra::GpuMappingRun>{image.sparse_backing}
-               : std::span<const Tegra::GpuMappingRun>{&contiguous, 1};
     for (const auto& memory : candidates) {
         const auto mapping = memory->LockMapping(image.gpu_addr, image.guest_size_bytes);
-        if (!expected.empty() && std::ranges::equal(mapping.runs, expected)) {
+        if (!image.mapping_runs.empty() && std::ranges::equal(mapping.runs, image.mapping_runs)) {
             SwizzleImage(*memory, image.gpu_addr, image.info, copies, data, swizzle_data_buffer);
             return true;
         }
@@ -3882,6 +3878,8 @@ void TextureCache<P>::RegisterImage(ImageId image_id) {
     ForEachGPUPage(image.gpu_addr, image.guest_size_bytes, [this, image_id](u64 page) {
         (*channel_state->gpu_page_table)[page].push_back(image_id);
     });
+    const auto mapping = gpu_memory->LockMapping(image.gpu_addr, image.guest_size_bytes);
+    image.mapping_runs.assign(mapping.runs.begin(), mapping.runs.end());
     if (False(image.flags & ImageFlagBits::Sparse)) {
         auto map_id =
             slot_map_views.insert(image.gpu_addr, image.cpu_addr, image.guest_size_bytes, image_id);
@@ -3891,9 +3889,7 @@ void TextureCache<P>::RegisterImage(ImageId image_id) {
         return;
     }
     boost::container::small_vector<ImageViewId, 16> sparse_maps;
-    const auto mapping = gpu_memory->LockMapping(image.gpu_addr, image.guest_size_bytes);
-    image.sparse_backing.assign(mapping.runs.begin(), mapping.runs.end());
-    for (const auto& [gpu_addr, cpu_addr, size] : image.sparse_backing) {
+    for (const auto& [gpu_addr, cpu_addr, size] : image.mapping_runs) {
         auto map_id = slot_map_views.insert(gpu_addr, cpu_addr, size, image_id);
         ForEachCPUPage(cpu_addr, size,
                        [this, map_id](u64 page) { page_table[page].push_back(map_id); });

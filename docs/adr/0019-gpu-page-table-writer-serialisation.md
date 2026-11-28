@@ -1,6 +1,7 @@
 # 0019. GPU page-table writer serialisation
 
-Status: accepted 2026-11-26, amended 2026-11-27 for texture writeback and sparse backing.
+Status: accepted 2026-11-26, amended 2026-11-27 for texture writeback and sparse backing,
+amended 2026-11-28 for registered extents of every image and ioctl rejections.
 Symbols: `MemoryManager::notify_guard`, `MemoryManager::pte_guard`,
 `PageTableOp`, `BigPageTableOp`, `Unmap`, `GetSubmappedRangeImpl`,
 `FlushCaching`.
@@ -56,7 +57,9 @@ MapSerial/BeginMapRead, asynchronous translation workers and the EXP63 hit-check
   them after the listener returns.
 - Texture readback obtains the PTE lock shared, checks every GPU and device
   extent against the image's registered backing, and retains the lock through
-  swizzling. The recorded sparse extents survive retirement of a queued image.
+  swizzling. Every image records its GPU and device extents at registration, so
+  a normal image on several device runs writes back as long as none of them
+  moved. The recorded extents survive retirement of a queued image.
   A remap that already published different extents causes writeback to skip that
   address space even while the remap's cache notification is pending. A remap
   arriving during the copy waits until the last guest write completes.
@@ -64,6 +67,18 @@ MapSerial/BeginMapRead, asynchronous translation workers and the EXP63 hit-check
   The writeback path can acquire the sparse registry and listener mutex while
   holding the texture mutex and the shared PTE lock. The listener installs SMMU
   backing without acquiring the ioctl mutex or modifying GPU PTEs.
+- A big PTE holds one device address for the whole big page. A `MapBufferEx`
+  remap that is not aligned to the big page inside a big-page mapping would
+  move the translation of the untouched rest of the page, so the ioctl rejects
+  it with `BadValue` and logs a warning. Splitting the page into small PTEs was
+  not chosen: `Unmap` clears small entries only for the exact mapping size and
+  would leave the split tail of an unaligned big mapping mapped. No logged game
+  issued such a remap.
+- A failed GMMU reservation is never published. `AllocateSpace` releases its VA
+  range when `MapSparse` rejects the range, and the linear VA allocator takes its
+  fast path only from a free block, so cancelling a rejected reservation cannot
+  release a fixed reservation that starts at the cursor. `MapSparse` of zero
+  bytes changes nothing, as `Map` and `Unmap` already did.
 - Single-address readers (`MemoryOperation` in `ReadBlock`/`WriteBlock`/
   `GpuToCpuAddress`, `IsFullyMappedRange`, `GetMemoryLayoutSize`) stay lock-free
   as before: per-PTE granularity and the `StableMappingGeneration` seqlock cover

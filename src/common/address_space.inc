@@ -313,7 +313,8 @@ ALLOC_MEMBER(auto)::Reserve(VaType size) -> Reservation {
         }
 
         auto alloc_end_predecessor{std::prev(alloc_end_successor)};
-        if (alloc_end_predecessor->virt <= current_linear_alloc_end) {
+        if (alloc_end_predecessor->virt <= current_linear_alloc_end &&
+            alloc_end_predecessor->Unmapped()) {
             alloc_start = current_linear_alloc_end;
         } else {
             // A fixed allocation lies inside the linear range: take the first free run from

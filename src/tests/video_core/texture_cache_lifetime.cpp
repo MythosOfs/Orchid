@@ -355,6 +355,19 @@ TEST_CASE("WriteBackImage writes through the memory manager of the image's own a
         CHECK_FALSE(contains(second_device, 0xEF));
     }
 
+    SECTION("an image on two separate device pages writes back both pages") {
+        second->Unmap(gpu_addr, 0x10000);
+        second->Map(gpu_addr, second_device, 0x1000, Tegra::PTEKind::PITCH, false);
+        second->Map(gpu_addr + 0x1000, first_device + 0x4000, 0x1000, Tegra::PTEKind::PITCH,
+                    false);
+        cache.BindToChannel(2);
+        const auto split = VideoCommon::TextureCacheTestAccess::Register(
+            cache, MakeImageInfo(), gpu_addr, second_device);
+        REQUIRE(VideoCommon::TextureCacheTestAccess::WriteBack(cache, split, data_of(0x5D)));
+        CHECK(contains(second_device, 0x5D));
+        CHECK(contains(first_device + 0x4000, 0x5D));
+    }
+
     SECTION("another address space can write back the same complete backing") {
         second.reset();
         CHECK_FALSE(VideoCommon::TextureCacheTestAccess::WriteBack(cache, image_id, data_of(0xEF)));

@@ -24,6 +24,18 @@ TEST_CASE("FlatAllocator does not overlap a fixed range ahead of its linear end"
     CHECK(allocator.Allocate(0x4) == 0x40);
 }
 
+TEST_CASE("FlatAllocator does not overlap a fixed range starting at its linear end",
+          "[common][flat_allocator]") {
+    Allocator allocator{0x10, 0x1000};
+    REQUIRE(allocator.Allocate(0x10) == 0x10);
+    allocator.AllocateFixed(0x20, 0x8);
+    const auto pending = allocator.Reserve(0x4);
+    CHECK(pending.address == 0x28);
+    allocator.CancelAllocation(pending);
+    CHECK(allocator.Allocate(0x4) == 0x28);
+    CHECK(allocator.Allocate(0x4) == 0x2C);
+}
+
 TEST_CASE("FlatAllocator uses the free tail behind several fixed ranges",
           "[common][flat_allocator]") {
     Allocator allocator{0x10, 0x1000};

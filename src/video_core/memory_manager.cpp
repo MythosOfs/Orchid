@@ -326,6 +326,9 @@ bool MemoryManager::Map(GPUVAddr gpu_addr, DAddr dev_addr, std::size_t size, PTE
 }
 
 bool MemoryManager::MapSparse(GPUVAddr gpu_addr, std::size_t size, bool is_big_pages) {
+    if (size == 0) {
+        return true;
+    }
     if (is_big_pages)
         return BigPageTableOp(gpu_addr, 0, size, PTEKind::INVALID, EntryType::Reserved);
     return PageTableOp(gpu_addr, 0, size, PTEKind::INVALID, EntryType::Reserved);

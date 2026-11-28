@@ -127,6 +127,18 @@ TEST_CASE("MemoryManager: out-of-range page table ops leave the table and listen
     CHECK_FALSE(f.memory.GpuToCpuAddress(ADDRESS_SPACE + 0x100000).has_value());
 }
 
+TEST_CASE("MemoryManager: an empty sparse reservation leaves kinds and listeners alone",
+          "[video_core][memory_manager]") {
+    Fixture f;
+    f.memory.Map(0x100000, 0x40000, 0x10000, Tegra::PTEKind::Z16, false);
+    f.rasterizer.calls.clear();
+    CHECK(f.memory.MapSparse(0x104000, 0));
+    CHECK(f.memory.MapSparse(0x104000, 0, false));
+    CHECK(f.memory.GetPageKind(0x104000) == Tegra::PTEKind::Z16);
+    CHECK(f.memory.GetPageKind(0x105000) == Tegra::PTEKind::Z16);
+    CHECK(f.rasterizer.calls.empty());
+}
+
 TEST_CASE("MemoryManager: GetSubmappedDeviceRange skips unmapped runs",
           "[video_core][memory_manager]") {
     Fixture f;

@@ -150,7 +150,7 @@ struct ImageBase {
     std::vector<AliasedImage> aliased_images;
     std::vector<ImageId> overlapping_images;
     ImageMapId map_view_id{};
-    std::vector<Tegra::GpuMappingRun> sparse_backing;
+    std::vector<Tegra::GpuMappingRun> mapping_runs;
 };
 
 struct ImageMapView {

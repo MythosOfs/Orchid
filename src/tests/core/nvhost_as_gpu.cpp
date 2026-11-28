@@ -41,6 +41,14 @@ struct NvhostAsGpuTestAccess {
             address, nvhost_as_gpu::Allocation{{}, size, page_size, sparse, big_pages});
     }
 
+    static void AddBigPageAllocator(nvhost_as_gpu& device) {
+        device.vm.big_page_allocator.emplace(0x10, 0x10000);
+    }
+
+    static bool HasAllocation(const nvhost_as_gpu& device, GPUVAddr address) {
+        return device.allocation_map.contains(address);
+    }
+
     static void RegisterSparse(nvhost_as_gpu& device, GPUVAddr gpu, DAddr backing) {
         device.nx2_sparse_ranges[gpu] = {0x1000, backing};
     }
@@ -189,6 +197,63 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
         REQUIRE(map(params) == NvResult::Success);
         CHECK(params.offset == 0x100000);
     }
+    SECTION("a rejected map next to a fixed reservation at the cursor keeps that reservation") {
+        Access::AllocSpace fixed{};
+        fixed.pages = 2;
+        fixed.page_size = 0x1000;
+        fixed.flags = Devices::MappingFlags::Fixed;
+        fixed.offset = 0x100000;
+        std::span<u8> bytes{reinterpret_cast<u8*>(&fixed), sizeof(fixed)};
+        Ioctl command{};
+        command.raw = 0xc0184102;
+        REQUIRE(module.Ioctl1(fd, command, bytes, bytes) == NvResult::Success);
+
+        params.buffer_offset = device_limit;
+        REQUIRE(map(params) == NvResult::BadValue);
+        params.buffer_offset = 0;
+        REQUIRE(map(params) == NvResult::Success);
+        CHECK(params.offset == 0x102000);
+    }
+    SECTION("a sparse reservation the GMMU rejects is neither published nor kept") {
+        Access::AddBigPageAllocator(*device);
+        Access::AllocSpace sparse{};
+        sparse.pages = 1;
+        sparse.page_size = 0x20000;
+        sparse.flags = Devices::MappingFlags::Fixed | Devices::MappingFlags::Sparse;
+        sparse.offset = u64{1} << 32;
+        std::span<u8> bytes{reinterpret_cast<u8*>(&sparse), sizeof(sparse)};
+        Ioctl command{};
+        command.raw = 0xc0184102;
+        CHECK(module.Ioctl1(fd, command, bytes, bytes) == NvResult::BadValue);
+        CHECK_FALSE(Access::HasAllocation(*device, u64{1} << 32));
+
+        sparse.flags = Devices::MappingFlags::Sparse;
+        sparse.offset = 0;
+        REQUIRE(module.Ioctl1(fd, command, bytes, bytes) == NvResult::Success);
+        CHECK(sparse.offset == 0x200000);
+        CHECK(Access::HasAllocation(*device, 0x200000));
+    }
+    SECTION("a remap inside a big page is rejected and keeps the page translation") {
+        constexpr u64 page = 0x20000;
+        constexpr GPUVAddr address = 0x600000;
+        Access::Reserve(*device, address, page, false, true);
+        handle->align = page;
+        params.flags = Devices::MappingFlags::Fixed;
+        params.offset = address;
+        params.mapping_size = page;
+        REQUIRE(map(params) == NvResult::Success);
+        params.flags = Devices::MappingFlags::Remap;
+        params.buffer_offset = 0x1000;
+        params.mapping_size = 0x1000;
+        CHECK(map(params) == NvResult::BadValue);
+        CHECK(memory->GpuToCpuAddress(address) == handle->d_address);
+        CHECK(memory->GpuToCpuAddress(address + 0x1000) == handle->d_address + 0x1000);
+        params.buffer_offset = 0;
+        params.mapping_size = page;
+        CHECK(map(params) == NvResult::Success);
+        CHECK(memory->GpuToCpuAddress(address + 0x1000) == handle->d_address + 0x1000);
+        CHECK(handle->pins == 2);
+    }
     SECTION("a rejected fixed map and remap preserve bookkeeping and the old backing") {
         constexpr GPUVAddr address = 0x600000;
         Access::Reserve(*device, address, 0x4000);
@@ -254,9 +319,9 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
         params.mapping_size = page;
         REQUIRE(map(params) == NvResult::Success);
         params.flags = Devices::MappingFlags::Remap;
-        params.mapping_size = 0x1000;
         REQUIRE(map(params) == NvResult::Success);
         params.buffer_offset = 0x1000;
+        params.mapping_size = 0x1000;
         CHECK(map(params) == NvResult::BadValue);
         CHECK(memory->GpuToCpuAddress(address) == device_limit - page);
         CHECK(memory->GpuToCpuAddress(address + 0x1000) == device_limit - page + 0x1000);

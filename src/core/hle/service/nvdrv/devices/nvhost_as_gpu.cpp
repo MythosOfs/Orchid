@@ -510,10 +510,12 @@ NvResult nvhost_as_gpu::AllocateSpace(IoctlAllocSpace& params) {
     auto& allocator{params.page_size == VM::YUZU_PAGESIZE ? *vm.small_page_allocator
                                                           : *vm.big_page_allocator};
 
+    std::optional<VM::Allocator::Reservation> reservation;
     if ((params.flags & MappingFlags::Fixed) != MappingFlags::None) {
         allocator.AllocateFixed(static_cast<u32>(params.offset >> page_size_bits), params.pages);
     } else {
-        params.offset = static_cast<u64>(allocator.Allocate(params.pages)) << page_size_bits;
+        reservation = allocator.Reserve(params.pages);
+        params.offset = static_cast<u64>(reservation->address) << page_size_bits;
         if (!params.offset) {
             ASSERT_MSG(false, "Failed to allocate free space in the GPU AS!");
             return NvResult::InsufficientMemory;
@@ -522,8 +524,14 @@ NvResult nvhost_as_gpu::AllocateSpace(IoctlAllocSpace& params) {
 
     u64 size{static_cast<u64>(params.pages) * params.page_size};
 
-    if ((params.flags & MappingFlags::Sparse) != MappingFlags::None) {
-        gmmu->MapSparse(params.offset, size);
+    if ((params.flags & MappingFlags::Sparse) != MappingFlags::None &&
+        !gmmu->MapSparse(params.offset, size)) {
+        if (reservation) {
+            allocator.CancelAllocation(*reservation);
+        } else {
+            allocator.Free(static_cast<u32>(params.offset >> page_size_bits), params.pages);
+        }
+        return NvResult::BadValue;
     }
 
     allocation_map[params.offset] = {
@@ -665,6 +673,13 @@ NvResult nvhost_as_gpu::MapBufferEx(IoctlMapBufferEx& params) {
                 return NvResult::BadValue;
             }
             u64 gpu_address = u64(params.offset + params.buffer_offset);
+            if (mapping.big_page &&
+                !Common::IsAligned(gpu_address | params.mapping_size, vm.big_page_size)) {
+                LOG_WARNING(Service_NVDRV,
+                            "Cannot remap {:#x}+{:#x} inside a big-page mapping at {:#x}",
+                            gpu_address, params.mapping_size, params.offset);
+                return NvResult::BadValue;
+            }
             VAddr device_address{mapping.ptr + params.buffer_offset};
             return gmmu->Map(gpu_address, device_address, params.mapping_size,
                              Tegra::PTEKind(params.kind), mapping.big_page)

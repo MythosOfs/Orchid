@@ -872,6 +872,15 @@ bool IsFamilyAddonDisabled(u64 title_id, std::string_view key) {
                                [&](u64 bucket) { return IsAddonDisabled(bucket, key); });
 }
 
+bool IsUpdateDisabled(u64 title_id, std::string_view source, u32 version) {
+    const auto disabled = [&](std::string_view prefix) {
+        return IsFamilyAddonDisabled(title_id, fmt::format("{}@{}", prefix, version));
+    };
+    return disabled(source) || disabled("Update") ||
+           (source != "ExternalUpdate" && disabled("LegacyEmbeddedUpdate")) ||
+           (source == "ExternalUpdate" && IsAddonDisabled(title_id, "Update"));
+}
+
 static bool IsVersionSetting(std::string_view key) {
     return key.starts_with("Edition@") || key.starts_with("EmbeddedUpdate@") ||
            key.starts_with("ExternalUpdate@") || key.starts_with("LegacyEmbeddedUpdate@") ||
@@ -890,10 +899,12 @@ void StoreAddonSelection(u64 title_id, const std::vector<std::string>& disabled,
         std::erase_if(it->second, [&](const std::string& key) {
             if (!IsVersionSetting(key))
                 return false;
-            if (key.starts_with("Update@")) {
-                const auto version = key.substr(7);
-                canonical.insert("ExternalUpdate@" + version);
-                canonical.insert("LegacyEmbeddedUpdate@" + version);
+            if (key.starts_with("Update@") || key.starts_with("LegacyEmbeddedUpdate@")) {
+                const auto suffix = key.substr(key.find('@'));
+                canonical.insert("EmbeddedUpdate" + suffix);
+                canonical.insert("Edition" + suffix);
+                if (key.starts_with("Update@"))
+                    canonical.insert("ExternalUpdate" + suffix);
             } else {
                 canonical.insert(key);
             }
@@ -902,9 +913,6 @@ void StoreAddonSelection(u64 title_id, const std::vector<std::string>& disabled,
     }
     for (const auto& key : managed) {
         canonical.erase(key);
-        if (key.starts_with("Edition@") || key.starts_with("EmbeddedUpdate@")) {
-            canonical.erase("LegacyEmbeddedUpdate" + key.substr(key.find('@')));
-        }
     }
     auto& local = settings[title_id];
     local.clear();
@@ -970,35 +978,15 @@ std::optional<std::size_t> NupContainer::RequiredUpdatePackage() {
 
 std::vector<std::size_t> NupContainer::EnabledUpdatePackages() {
     const auto base = FindBasePackage();
-    const auto required = RequiredUpdatePackage();
     std::vector<std::size_t> updates;
     for (std::size_t i = 0; i < packages.size(); ++i) {
         const auto& p = packages[i];
         if (p.kind != PackageKind::Update)
             continue;
-        if (i != required) {
-            const u64 id = base && packages[*base].title_id ? packages[*base].title_id : p.title_id;
-            const bool edition = IsEditionUpdate(i);
-            const auto disabled = [&](std::string_view prefix) {
-                return IsFamilyAddonDisabled(id, fmt::format("{}@{}", prefix, p.version));
-            };
-            if (disabled(edition ? "Edition" : "EmbeddedUpdate"))
-                continue;
-            if (disabled("Update") || disabled("LegacyEmbeddedUpdate")) {
-                bool applies = true;
-                if (edition) {
-                    for (std::size_t other = 0; other < packages.size(); ++other) {
-                        if (packages[other].kind == PackageKind::Update &&
-                            packages[other].version == p.version && !IsEditionUpdate(other)) {
-                            applies = false;
-                            break;
-                        }
-                    }
-                }
-                if (applies)
-                    continue;
-            }
-        }
+        const u64 id = base && packages[*base].title_id ? packages[*base].title_id : p.title_id;
+        const bool edition = IsEditionUpdate(i);
+        if (IsUpdateDisabled(id, edition ? "Edition" : "EmbeddedUpdate", p.version))
+            continue;
         updates.push_back(i);
     }
     std::ranges::stable_sort(updates, [&](auto a, auto b) {

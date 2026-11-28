@@ -1866,7 +1866,8 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
 
     /** firmware check */
 
-    if (!QtCommon::Content::CheckGameFirmware(params.program_id))
+    if (!QtCommon::Content::CheckGameFirmware(params.launch ? params.launch->id
+                                                            : params.program_id))
         return false;
 
     /** Exec */
@@ -1899,6 +1900,13 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
                     tr("Error while loading ROM! %1", "%1 signifies a numeric error code.")
                         .arg(QString::fromStdString(error_code));
                 const auto status = static_cast<Loader::ResultStatus>(error_id);
+                const auto required = QtCommon::system->GetMissingProgramPackage();
+                if (status == Loader::ResultStatus::ErrorNoExeFS && !required.empty()) {
+                    QMessageBox::critical(this, title,
+                                          tr("Enable %1 in Add-ons to start this game.")
+                                              .arg(QString::fromStdString(required)));
+                    break;
+                }
                 const bool missing_keys =
                     status == Loader::ResultStatus::ErrorMissingProductionKeyFile ||
                     status == Loader::ResultStatus::ErrorMissingHeaderKey ||
@@ -2004,13 +2012,15 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
 
     last_filename_booted = filename;
 
-    QtCommon::Content::configureFilesystemProvider(filename.toStdString());
-    const auto v_file = Core::GetGameFileFromPath(QtCommon::vfs, filename.toUtf8().constData());
-    const auto loader =
-        Loader::GetLoader(*QtCommon::system, v_file, params.program_id, params.program_index);
+    if (!params.launch && !params.launch_prepared) {
+        QtCommon::Content::configureFilesystemProvider(filename.toStdString());
+        params.PrepareLaunch(*QtCommon::system,
+                             Core::GetGameFileFromPath(QtCommon::vfs, filename.toStdString()));
+    }
+    auto* loader = params.launch ? params.launch->loader.get() : nullptr;
+    title_id = params.launch ? params.launch->id : 0;
 
-    if (loader != nullptr && loader->ReadProgramId(title_id) == Loader::ResultStatus::Success &&
-        type == StartGameType::Normal) {
+    if (loader && type == StartGameType::Normal) {
         // Load per game settings
         const auto file_path =
             std::filesystem::path{Common::U16StringFromBuffer(filename.utf16(), filename.size())};
@@ -2213,9 +2223,10 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     QtCommon::emu_thread->start();
 
     // Register an ExecuteProgram callback such that Core can execute a sub-program
-    QtCommon::system->RegisterExecuteProgramCallback([this](std::size_t index, u64 target_id) {
-        render_window->ExecuteProgram(index, target_id);
-    });
+    QtCommon::system->RegisterExecuteProgramCallback(
+        [this](std::size_t index, std::shared_ptr<Loader::ProgramLaunch> launch) {
+            render_window->ExecuteProgram(index, std::move(launch));
+        });
 
     QtCommon::system->RegisterExitCallback([this] {
         QtCommon::emu_thread->ForceStop();
@@ -3457,7 +3468,8 @@ void MainWindow::OnLoadComplete() {
             [this]() { ui->action_Show_Performance_Overlay->setChecked(false); });
 }
 
-void MainWindow::OnExecuteProgram(std::size_t program_index, u64 target_program_id) {
+void MainWindow::OnExecuteProgram(std::size_t program_index,
+                                  std::shared_ptr<Loader::ProgramLaunch> launch) {
     if (native_home_menu_running) {
         return;
     }
@@ -3474,7 +3486,7 @@ void MainWindow::OnExecuteProgram(std::size_t program_index, u64 target_program_
 
     auto params = ApplicationAppletParameters();
     params.SetApplicationInitiatedProgramSwitch(static_cast<s32>(program_index));
-    params.target_program_id = target_program_id;
+    params.launch = std::move(launch);
 
     if (previous_program_id > static_cast<u64>(Service::AM::AppletProgramId::MaxProgramId)) {
         params.previous_program_index =

@@ -20,6 +20,9 @@ class NupContainer;
 namespace Loader {
 
 struct NupBootProgram {
+    std::vector<bool> eligible;
+    std::optional<std::size_t> control_source;
+    std::optional<std::size_t> edition_data_source;
     std::optional<std::size_t> program_index;
     std::optional<std::size_t> update_index;
     std::optional<std::size_t> base_index;
@@ -65,6 +68,7 @@ public:
         return FileType::NUP;
     }
 
+    void PrepareForLaunch(Core::System& system) override;
     LoadResult Load(Kernel::KProcess& process, Core::System& system) override;
 
     ResultStatus VerifyIntegrity(std::function<bool(size_t, size_t)> progress_callback) override;
@@ -93,7 +97,9 @@ private:
     std::optional<std::size_t> data_update_index;
     std::optional<std::size_t> local_data_index;
     FileSys::VirtualDir edition_romfs;
-    std::optional<std::size_t> code_package;
+    std::vector<bool> used_packages;
+    std::vector<bool> eligible_updates;
+    std::optional<std::size_t> executable_package;
     bool base_romfs_only{};
 
     std::unique_ptr<FileSys::NACP> nacp_file;

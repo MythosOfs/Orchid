@@ -8,7 +8,6 @@
 #include "core/core.h"
 #include "core/file_sys/content_archive.h"
 #include "core/file_sys/nca_metadata.h"
-#include "core/file_sys/patch_manager.h"
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/romfs_factory.h"
 #include "core/hle/service/am/process_creation.h"
@@ -104,7 +103,8 @@ std::unique_ptr<Process> CreateApplicationProcess(
 std::unique_ptr<Process> CreateResolvedApplicationProcess(
     std::vector<u8>& out_control, std::unique_ptr<Loader::AppLoader>& out_loader,
     Loader::ResultStatus& out_load_result, Core::System& system,
-    std::optional<FileSys::ContentProviderUnionSlot> base_slot, bool use_discovered_content) {
+    std::optional<FileSys::ContentProviderUnionSlot> base_slot, bool use_discovered_content,
+    const Loader::LaunchCatalog* prepared_catalog) {
     if (auto process =
             InitializeWithLoader(out_loader, out_load_result, system, use_discovered_content)) {
         FileSys::NACP nacp;
@@ -116,19 +116,15 @@ std::unique_ptr<Process> CreateResolvedApplicationProcess(
             std::fill(out_control.begin(), out_control.end(), (u8) 0);
         }
 
-        auto& storage = system.GetContentProviderUnion();
         Service::Glue::ApplicationLaunchProperty launch{};
         launch.title_id = process->GetProgramId();
-
-        FileSys::PatchManager pm{launch.title_id, system.GetFileSystemController(), storage};
-        launch.version = pm.GetGameVersion().value_or(0);
-
-        // TODO(DarkLordZach): When FSController/Game Card Support is added, if
-        // current_process_game_card use correct StorageId
-        launch.base_game_storage_id = GetStorageIdForFrontendSlot(
-            base_slot ? base_slot
-                      : storage.GetSlotForEntry(launch.title_id, FileSys::ContentRecordType::Program));
-        launch.update_storage_id = GetStorageIdForFrontendSlot(storage.GetSlotForEntry(FileSys::GetUpdateTitleID(launch.title_id), FileSys::ContentRecordType::Program));
+        const auto catalog = prepared_catalog
+                                 ? *prepared_catalog
+                                 : Loader::LaunchCatalog::Read(system, launch.title_id);
+        launch.version = catalog.version;
+        launch.base_game_storage_id =
+            GetStorageIdForFrontendSlot(base_slot ? base_slot : catalog.base_slot);
+        launch.update_storage_id = GetStorageIdForFrontendSlot(catalog.update_slot);
 
         const auto registration = system.GetARPManager().Register(
             launch.title_id, launch, out_control, process->GetProcessId(), has_control);

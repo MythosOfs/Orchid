@@ -7,7 +7,7 @@
 #include "core/file_sys/patch_manager.h"
 
 namespace QtCommon {
-enum VersionedRole { VersionedUpdateKey = Qt::UserRole + 32 };
+enum VersionedRole { VersionedUpdateKey = Qt::UserRole + 32, RequiredUpdate };
 
 inline void SetVersionedUpdate(QStandardItem& item, const FileSys::Patch& patch) {
     item.setData(QString::fromStdString(fmt::format("{}@{}",
@@ -17,6 +17,7 @@ inline void SetVersionedUpdate(QStandardItem& item, const FileSys::Patch& patch)
                                                                            : "EmbeddedUpdate",
                                                     patch.numeric_version)),
                  VersionedUpdateKey);
+    item.setData(patch.required_for_start, RequiredUpdate);
     if (patch.required_for_start) {
         item.setText(item.text() +
                      QCoreApplication::translate("ConfigurePerGameAddons", " — Required to start"));
@@ -24,7 +25,7 @@ inline void SetVersionedUpdate(QStandardItem& item, const FileSys::Patch& patch)
         item.setText(item.text() +
                      QCoreApplication::translate("ConfigurePerGameAddons", " — In use"));
     }
-    item.setEnabled(!patch.required_for_start);
+    item.setEnabled(!patch.required_for_start || patch.explicitly_disabled);
     item.setCheckState(patch.explicitly_disabled ? Qt::Unchecked : Qt::Checked);
 }
 

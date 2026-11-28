@@ -488,13 +488,11 @@ Result IApplicationFunctions::QueryApplicationPlayStatisticsByUid(
 }
 
 Result IApplicationFunctions::RequestProgramSwitch(std::size_t index, u64 target_id) {
-    const auto loader = Loader::ResolveProgramTarget(system, m_applet->launch_file,
-                                                     m_applet->program_id, index, target_id);
-    u64 resolved_id{};
-    R_UNLESS(loader && loader->ReadProgramId(resolved_id) == Loader::ResultStatus::Success,
-             ResultApplicationRecordNotFound);
+    auto launch = Loader::PrepareProgramLaunch(system, m_applet->launch_file, m_applet->program_id,
+                                               index, target_id);
+    R_UNLESS(launch, ResultApplicationRecordNotFound);
     system.GetUserChannel() = m_applet->user_channel_launch_parameter;
-    system.ExecuteProgram(index, resolved_id);
+    system.ExecuteProgram(index, std::move(launch));
     R_SUCCEED();
 }
 

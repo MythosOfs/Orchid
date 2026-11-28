@@ -257,6 +257,33 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
         finishGameSetup()
     }
 
+    private fun loadDriverConfig(target: Game) {
+        try {
+            if (GpuDriverHelper.isAdrenoGpu()) {
+                val programIdHex = target.programIdHex
+                if (NativeFreedrenoConfig.loadPerGameConfigWithGlobalFallback(programIdHex)) {
+                    Log.info("[EmulationFragment] Loaded per-game Freedreno config for $programIdHex")
+                } else {
+                    Log.info("[EmulationFragment] Using global Freedreno config for $programIdHex")
+                }
+            }
+        } catch (e: Exception) {
+            Log.warning("[EmulationFragment] Failed to load Freedreno config: ${e.message}")
+        }
+    }
+
+    private fun selectLaunchGame(source: Game, switched: Boolean): Game {
+        val id = NativeLibrary.prepareLaunchForSettings(source.path, switched)
+        val target = if (id == 0L || source.programId == id.toString()) {
+            source
+        } else {
+            Game(source.title, source.path, id.toString(), source.developer, source.version, source.isHomebrew)
+        }
+        game = target
+        emulationActivity?.updateSessionGame(target)
+        return target
+    }
+
     /**
      * Complete the game setup process (extracted for async custom settings handling)
      */
@@ -275,8 +302,11 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                 return
             }
 
-            game = gameToUse
-            emulationActivity?.updateSessionGame(gameToUse)
+            if (intentGame != null) {
+                runCatching { GameHelper.restoreContentForGame(gameToUse) }
+                    .onFailure { Log.warning("[EmulationFragment] Content restore failed: ${it.message}") }
+            }
+            selectLaunchGame(gameToUse, false)
         } catch (e: Exception) {
             Log.error("[EmulationFragment] Error during game setup: ${e.message}")
             Toast.makeText(
@@ -293,13 +323,6 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                 // Game launched via intent (check for existing custom config)
                 intentGame != null -> {
                     game?.let { gameInstance ->
-                        runCatching { GameHelper.restoreContentForGame(gameInstance) }
-                            .onFailure {
-                                Log.warning(
-                                    "[EmulationFragment] Failed to restore content for intent launch: ${it.message}"
-                                )
-                            }
-
                         val customConfigFile = SettingsFile.getCustomSettingsFile(gameInstance)
                         if (customConfigFile.exists()) {
                             shouldUseCustom = true
@@ -323,7 +346,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
 
                 // Normal game launch from arguments
                 else -> {
-                    shouldUseCustom = game?.let { it == args.game && args.custom } ?: false
+                    shouldUseCustom = args.custom
 
                     if (shouldUseCustom) {
                         SettingsFile.loadCustomConfig(game!!)
@@ -347,18 +370,7 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                 throw fallbackException
             }
         }
-        try {
-            if (GpuDriverHelper.isAdrenoGpu()) {
-                val programIdHex = game!!.programIdHex
-                if (NativeFreedrenoConfig.loadPerGameConfigWithGlobalFallback(programIdHex)) {
-                    Log.info("[EmulationFragment] Loaded per-game Freedreno config for $programIdHex")
-                } else {
-                    Log.info("[EmulationFragment] Using global Freedreno config for $programIdHex")
-                }
-            }
-        } catch (e: Exception) {
-            Log.warning("[EmulationFragment] Failed to load Freedreno config: ${e.message}")
-        }
+        game?.let(::loadDriverConfig)
 
         emulationState = EmulationState(game!!.path) {
             return@EmulationState driverViewModel.isInteractionAllowed.value &&
@@ -1026,6 +1038,18 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                     )
                 }
                 socRunnable?.let { runnable -> socUpdateHandler.removeCallbacks(runnable) }
+                game?.let { current ->
+                    val target = selectLaunchGame(current, true)
+                    if (intentGame != null) {
+                        shouldUseCustom = SettingsFile.getCustomSettingsFile(target).exists()
+                    }
+                    NativeConfig.reloadGlobalConfig()
+                    if (shouldUseCustom) {
+                        SettingsFile.loadCustomConfig(target)
+                        NativeConfig.unloadPerGameConfig()
+                    }
+                    loadDriverConfig(target)
+                }
                 emulationState.changeProgram(emulationViewModel.programChanged.value)
                 emulationViewModel.setProgramChanged(-1)
                 emulationViewModel.setEmulationStopped(false)

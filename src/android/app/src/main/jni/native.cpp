@@ -227,22 +227,11 @@ void EmulationSession::ConfigureFilesystemProvider(const std::string& filepath) 
         return;
     }
 
-    auto loader = Loader::GetLoader(m_system, file);
-    if (!loader) {
-        return;
-    }
-
-    const auto file_type = loader->GetFileType();
-    if (file_type == Loader::FileType::Unknown || file_type == Loader::FileType::Error) {
-        return;
-    }
-
-    u64 program_id = 0;
-    const auto res2 = loader->ReadProgramId(program_id);
-    if (res2 == Loader::ResultStatus::Success && file_type == Loader::FileType::NCA) {
+    const FileSys::NCA nca{file};
+    if (nca.GetStatus() == Loader::ResultStatus::Success &&
+        nca.GetType() == FileSys::NCAContentType::Program) {
         m_manual_provider->AddEntry(FileSys::TitleType::Application,
-                                    FileSys::GetCRTypeFromNCAType(FileSys::NCA{file}.GetType()),
-                                    program_id, file);
+                                    FileSys::ContentRecordType::Program, nca.GetTitleId(), file);
     }
 }
 
@@ -264,6 +253,11 @@ void EmulationSession::InitializeSystem(bool reload) {
     }
 
     // Initialize filesystem.
+    {
+        std::scoped_lock lock{m_mutex};
+        m_prepared_path.reset();
+        m_cold_launch.reset();
+    }
     m_system.SetFilesystem(m_vfs);
     m_system.GetUserChannel().clear();
     m_manual_provider = std::make_unique<FileSys::ManualContentProvider>();
@@ -277,6 +271,20 @@ void EmulationSession::SetAppletId(int applet_id) {
     m_applet_id = applet_id;
     m_system.GetFrontendAppletHolder().SetCurrentAppletId(
         static_cast<Service::AM::AppletId>(m_applet_id));
+}
+
+u64 EmulationSession::PrepareLaunchForSettings(const std::string& path, bool switched) {
+    std::scoped_lock lock(m_mutex);
+    if (switched) {
+        return m_next_launch ? m_next_launch->id : 0;
+    }
+    if (IsRunning())
+        return m_system.GetApplicationProcessProgramID();
+    ConfigureFilesystemProvider(path);
+    m_prepared_path = path;
+    m_cold_launch =
+        Loader::PrepareProgramLaunch(m_system, Core::GetGameFileFromPath(m_vfs, path), 0, 0, {});
+    return m_cold_launch ? m_cold_launch->id : 0;
 }
 
 Core::SystemResultStatus EmulationSession::InitializeEmulation(const std::string& filepath,
@@ -308,9 +316,6 @@ Core::SystemResultStatus EmulationSession::InitializeEmulation(const std::string
         nullptr,                     // Net Connect
     });
 
-    // Initialize filesystem.
-    ConfigureFilesystemProvider(filepath);
-
     // Load the ROM.
     const u64 pending_program_id = m_next_program_id.exchange(0);
     const u64 previous_program_id =
@@ -333,8 +338,15 @@ Core::SystemResultStatus EmulationSession::InitializeEmulation(const std::string
     };
     if (!frontend_initiated) {
         params.SetApplicationInitiatedProgramSwitch(static_cast<s32>(program_index));
-        params.target_program_id = m_target_program_id.exchange(0);
+        params.launch = std::move(m_next_launch);
+    } else if (m_prepared_path == filepath && program_index == 0) {
+        params.launch = std::move(m_cold_launch);
+        params.launch_prepared = true;
+    } else {
+        ConfigureFilesystemProvider(filepath);
     }
+    m_prepared_path.reset();
+    m_cold_launch.reset();
 
     m_load_result = m_system.Load(EmulationSession::GetInstance().Window(), filepath, params);
     if (m_load_result != Core::SystemResultStatus::Success) {
@@ -350,12 +362,16 @@ Core::SystemResultStatus EmulationSession::InitializeEmulation(const std::string
         [&](u64 changed_program_id) { RequestDiskShaderCacheReload(changed_program_id); });
 
     // Register an ExecuteProgram callback such that Core can execute a sub-program
-    m_system.RegisterExecuteProgramCallback([&](std::size_t program_index_, u64 target_id) {
-        m_target_program_id = target_id;
-        m_next_program_id = m_system.GetApplicationProcessProgramID();
-        m_next_program_index = program_index_;
-        EmulationSession::GetInstance().HaltEmulation();
-    });
+    m_system.RegisterExecuteProgramCallback(
+        [&](std::size_t program_index_, std::shared_ptr<Loader::ProgramLaunch> launch) {
+            {
+                std::scoped_lock lock{m_mutex};
+                m_next_launch = std::move(launch);
+                m_next_program_id = m_system.GetApplicationProcessProgramID();
+                m_next_program_index = program_index_;
+            }
+            EmulationSession::GetInstance().HaltEmulation();
+        });
 
     OnEmulationStarted();
     return Core::SystemResultStatus::Success;
@@ -1347,6 +1363,13 @@ jboolean Java_org_yuzu_yuzu_1emu_NativeLibrary_isSlowMode(JNIEnv *env, jobject j
     return Settings::values.current_speed_mode.GetValue() == Settings::SpeedMode::Slow;
 }
 
+jlong Java_org_yuzu_yuzu_1emu_NativeLibrary_prepareLaunchForSettings(JNIEnv* env, jobject,
+                                                                     jstring path,
+                                                                     jboolean switched) {
+    return static_cast<jlong>(EmulationSession::GetInstance().PrepareLaunchForSettings(
+        Common::Android::GetJString(env, path), switched));
+}
+
 void Java_org_yuzu_yuzu_1emu_NativeLibrary_run(JNIEnv* env, jobject jobj, jstring j_path,
                                                jint j_program_index,
                                                jboolean j_frontend_initiated) {
@@ -1355,9 +1378,14 @@ void Java_org_yuzu_yuzu_1emu_NativeLibrary_run(JNIEnv* env, jobject jobj, jstrin
     const Core::SystemResultStatus result{
         RunEmulation(path, j_program_index, j_frontend_initiated)};
     if (result != Core::SystemResultStatus::Success) {
-        env->CallStaticVoidMethod(Common::Android::GetNativeLibraryClass(),
-                                  Common::Android::GetExitEmulationActivity(),
-                                  static_cast<int>(result));
+        env->CallStaticVoidMethod(
+            Common::Android::GetNativeLibraryClass(), Common::Android::GetExitEmulationActivity(),
+            static_cast<int>(result),
+            Common::Android::ToJString(
+                env, result == Core::SystemResultStatus(u32(Core::SystemResultStatus::ErrorLoader) +
+                                                        u32(Loader::ResultStatus::ErrorNoExeFS))
+                         ? EmulationSession::GetInstance().System().GetMissingProgramPackage()
+                         : std::string{}));
     }
 }
 
@@ -1558,14 +1586,7 @@ jobjectArray Java_org_yuzu_yuzu_1emu_NativeLibrary_getPatchesForFile(JNIEnv* env
 
     auto& system = EmulationSession::GetInstance().System();
     auto program_id = EmulationSession::GetProgramId(env, jprogramId);
-    const FileSys::PatchManager pm{program_id, system.GetFileSystemController(),
-                                   system.GetContentProvider()};
-    const auto loader = Loader::GetLoader(system, vFile);
-
-    FileSys::VirtualFile update_raw;
-    loader->ReadUpdateRaw(update_raw);
-
-    auto patches = pm.GetPatches(update_raw, loader->ReadEmbeddedPatches());
+    auto patches = system.GetApplicationPatches(vFile, program_id);
     jobjectArray jpatchArray =
         env->NewObjectArray(patches.size(), Common::Android::GetPatchClass(), nullptr);
     int i = 0;

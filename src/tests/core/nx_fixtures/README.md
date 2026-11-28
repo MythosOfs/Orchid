@@ -61,6 +61,35 @@ nxformat `V1.0.0` release (`c70daf6f`):
 nxconvert add-tree standalone_update.nx update2 --platform switch2 --update-version 131072 --no-trail
 ```
 
+## `standalone_only.nx`
+
+SHA-256 `b242f3d2c0cc101b2d8ec18ce177048087e3b1ad41c143a68719a1d6044f8a51`. `standalone_update.nx`
+without its base and version-1 update, leaving the standalone update 131072 and the add-on. Made with
+nxconvert from the nxformat `V1.0.4` release:
+
+```sh
+nxconvert remove standalone_only.nx 38b78808dce66ad6d71d4b3d1de1799e9e8541f44a226eeb5a483657b7de2579 \
+    a910a779a405daf6d10db01606e8da06335a9f09f3334a35e30b09e38d31cb41
+```
+
+## `native_updates.nx`
+
+SHA-256 `92edb730afc6844f57e7503e6cfcd888208d186d55e4d61a45c379aadfe3011a`. A synthetic Switch 2
+title (`0400ABCD00060000`) whose flat base snapshot holds only `data.bin`. Updates 65536 and 131072
+depend on it and each holds an NSO loop, a native NPDM (main thread stack 0x5000 and 0x6000) and a
+plaintext metadata NCA for `0400ABCD00060800` of its version. Written by
+[`native_updates_nx.py`](native_updates_nx.py) (`python3 native_updates_nx.py native_updates.nx`);
+`nxconvert verify` from nxformat `V1.0.4` accepts it.
+
+## `two_programs_sole_update.nx`
+
+SHA-256 `47bc5127bb1d7085ac0ba862b18ec063cda0a291ee1a9140bba510868f053d44`. One Switch 2 application
+with two programs: program 0 (`0400ABCD00060000`) has only a base snapshot, program 1
+(`0400ABCD00060001`) only a standalone tree update 65536 without dependencies. Both hold an NSO loop
+and a native NPDM, the update under `exefs/`. Written by
+`python3 native_updates_nx.py two_programs_sole_update.nx two-programs`; `nxconvert verify` from
+nxformat `V1.0.4` accepts it.
+
 ## Upstream conformance fixtures
 
 Copied unchanged from nxformat `V1.0.0` `tests/fixtures/` (MIT, fab918); each file matches the

@@ -2,6 +2,7 @@ package org.yuzu.yuzu_emu.model
 
 import java.io.File
 import java.nio.file.Files
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assume.assumeNotNull
@@ -68,7 +69,7 @@ class EmbeddedAddonTest {
             val native = 0x0400ABCD00010000L
             for (bucket in listOf(legacy, legacy + 1, native, native + 1)) {
                 for (oldKey in listOf("Update@65536", "Edition@65536")) {
-                    val external = if (oldKey == "Update@65536") listOf("bucket $legacy ExternalUpdate@65536") else emptyList()
+                    val external = if (oldKey == "Update@65536") listOf("bucket $legacy EmbeddedUpdate@65536", "bucket $legacy ExternalUpdate@65536") else emptyList()
                     var state = load(binary!!, io, listOf("bucket $bucket $oldKey"))
                     assertEquals(legacy, state.id)
                     state = load(binary, io, state.save())
@@ -105,6 +106,42 @@ class EmbeddedAddonTest {
         required.enabled = false
         assertEquals(true, required.enabled)
         assertNull(required.disabledKey())
+    }
+
+    @Test
+    fun blockedRequiredExternalPackageCanBeEnabledExactlyOnce() {
+        val patch = Patch(false, "Update", "1.0.0", PatchType.Update.int, "", "", 65536L,
+            Patch.SOURCE_EXTERNAL, false, true, true)
+        assertEquals(true, patch.canToggle)
+        assertEquals(false, patch.enabled)
+        assertEquals(listOf("ExternalUpdate@65536"), listOf(patch).addonSelection().disabled)
+        patch.enabled = true
+        assertEquals(false, patch.canToggle)
+        patch.enabled = false
+        assertEquals(true, patch.enabled)
+        assertNull(patch.disabledKey())
+    }
+
+    @Test
+    fun allLaunchFormatsPresentTheSameUsageAndPermissionsOnAndroid() {
+        val path = System.getenv("ORCHID_LAUNCH_ROWS")
+        assumeNotNull(path)
+        var count = 0
+        File(path!!).forEachLine { line ->
+            val values = line.split(' ')
+            val row = Patch(values[3] == "1", "Update", "", PatchType.Update.int, "", "",
+                values[1].toLong(), values[0].toInt(), values[2] == "1", values[4] == "1",
+                values[5] == "1")
+            val shown = listOf(row).toAddonRows().single()
+            assertEquals(values[3] == "1", shown.inUse)
+            assertEquals(values[4] == "0", shown.enabled)
+            assertEquals(values[5] == "0" || values[4] == "1", shown.canToggle)
+            assertEquals(listOf(values[6]), listOf(shown).addonSelection().managedUpdates)
+            assertEquals(if (shown.enabled) emptyList() else listOf(values[6]),
+                listOf(shown).addonSelection().disabled)
+            count++
+        }
+        assertTrue(count > 0)
     }
 
     @Test

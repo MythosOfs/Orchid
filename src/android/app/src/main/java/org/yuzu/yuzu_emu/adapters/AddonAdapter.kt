@@ -41,7 +41,7 @@ class AddonAdapter(val addonViewModel: AddonViewModel) :
             binding.version.text = listOfNotNull(model.version.takeIf { it.isNotEmpty() },
                 status?.let { binding.root.context.getString(it) }).joinToString(" · ")
             binding.addonSwitch.setOnCheckedChangeListener(null)
-            binding.addonSwitch.isEnabled = PatchType.from(model.type) != PatchType.Edition && !model.requiredForStart
+            binding.addonSwitch.isEnabled = PatchType.from(model.type) != PatchType.Edition && model.canToggle
             binding.addonCard.isEnabled = binding.addonSwitch.isEnabled
             binding.addonSwitch.isChecked = model.enabled
 
@@ -51,6 +51,10 @@ class AddonAdapter(val addonViewModel: AddonViewModel) :
                     notifyDataSetChanged()
                 } else {
                     model.enabled = checked
+                    if (model.requiredForStart) {
+                        binding.addonSwitch.isEnabled = model.canToggle
+                        binding.addonCard.isEnabled = model.canToggle
+                    }
                 }
             }
 

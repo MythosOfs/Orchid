@@ -23,6 +23,7 @@ class System;
 
 namespace Loader {
 class AppLoader;
+struct LaunchCatalog;
 enum class ResultStatus : u16;
 } // namespace Loader
 
@@ -45,7 +46,7 @@ std::unique_ptr<Process> CreateResolvedApplicationProcess(
     std::vector<u8>& out_control, std::unique_ptr<Loader::AppLoader>& out_loader,
     Loader::ResultStatus& out_load_result, Core::System& system,
     std::optional<FileSys::ContentProviderUnionSlot> base_slot = std::nullopt,
-    bool use_discovered_content = false);
+    bool use_discovered_content = false, const Loader::LaunchCatalog* prepared_catalog = nullptr);
 
 bool ReinitializeProcess(Core::System& system, Process& process, u64 program_id);
 

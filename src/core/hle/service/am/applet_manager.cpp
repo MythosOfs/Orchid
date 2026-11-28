@@ -20,7 +20,20 @@
 #include "hid_core/hid_types.h"
 #include "core/hle/service/am/process_creation.h"
 
+#include "core/loader/loader.h"
+
 namespace Service::AM {
+
+void FrontendAppletParameters::PrepareLaunch(Core::System& system, FileSys::VirtualFile file) {
+    if (launch)
+        return;
+    if (launch_prepared)
+        return;
+    launch_prepared = true;
+    launch = Loader::PrepareProgramLaunch(
+        system, std::move(file), program_id, switched_program_index.value_or(program_index),
+        switched_program_index ? std::optional{target_program_id} : std::nullopt);
+}
 
 namespace {
 

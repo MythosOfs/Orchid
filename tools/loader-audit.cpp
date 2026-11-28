@@ -87,8 +87,7 @@ json Inspect(Core::System &system, const FileSys::VirtualFile &file,
   FileSys::PatchManager manager{id, system.GetFileSystemController(),
                                 system.GetContentProvider()};
   auto rows = json::array();
-  for (const auto &patch :
-       manager.GetPatches(nullptr, loader->ReadEmbeddedPatches())) {
+  for (const auto &patch : loader->ReadPatches(manager)) {
     rows.push_back({patch.name, static_cast<int>(patch.type),
                     patch.numeric_version, patch.version, patch.enabled});
   }

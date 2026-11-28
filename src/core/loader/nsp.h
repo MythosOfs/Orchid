@@ -43,6 +43,7 @@ public:
         return IdentifyType(file);
     }
 
+    void PrepareForLaunch(Core::System& system) override;
     LoadResult Load(Kernel::KProcess& process, Core::System& system) override;
 
     ResultStatus VerifyIntegrity(std::function<bool(size_t, size_t)> progress_callback) override;

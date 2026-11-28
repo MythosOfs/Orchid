@@ -21,23 +21,22 @@
 #include "core/core.h"
 #include "core/arm/debug.h"
 
-#include "launch_timestamp_cache.h"
 #include "core/core_timing.h"
 #include "core/cpu_manager.h"
 #include "core/debugger/debugger.h"
 #include "core/device_memory.h"
 #include "core/file_sys/content_archive.h"
-#include "core/file_sys/fs_filesystem.h"
-#include "core/loader/loose_directory.h"
-#include "core/file_sys/patch_manager.h"
 #include "core/file_sys/control_metadata.h"
-#include "core/file_sys/vfs/vfs_vector.h"
+#include "core/file_sys/fs_filesystem.h"
+#include "core/file_sys/nup_container.h"
+#include "core/file_sys/patch_manager.h"
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/romfs_factory.h"
 #include "core/file_sys/savedata_factory.h"
 #include "core/file_sys/submission_package.h"
 #include "core/file_sys/vfs/vfs_concat.h"
 #include "core/file_sys/vfs/vfs_real.h"
+#include "core/file_sys/vfs/vfs_vector.h"
 #include "core/gpu_dirty_memory_manager.h"
 #include "core/hle/kernel/k_memory_manager.h"
 #include "core/hle/kernel/k_process.h"
@@ -64,6 +63,7 @@
 #include "core/internal_network/network.h"
 #include "core/loader/deconstructed_rom_directory.h"
 #include "core/loader/loader.h"
+#include "core/loader/loose_directory.h"
 #include "core/memory.h"
 #include "core/memory/cheat_engine.h"
 #include "core/perf_stats.h"
@@ -71,6 +71,7 @@
 #include "core/tools/freezer.h"
 #include "core/tools/renderdoc.h"
 #include "hid_core/hid_core.h"
+#include "launch_timestamp_cache.h"
 #include "network/network.h"
 #include "video_core/host1x/host1x.h"
 #include "video_core/renderer_base.h"
@@ -325,11 +326,17 @@ struct System::Impl {
             fs_controller.InitTempStorage();
         }
 
-        const auto switched_index = params.switched_program_index;
-        const auto file = GetGameFileFromPath(virtual_filesystem, filepath);
-        app_loader = Loader::GetLoader(system, file, params.program_id, params.program_index,
-                                       switched_index, params.target_program_id);
-        const bool switch2_program = app_loader && app_loader->IsSwitch2Program();
+        if (!params.launch)
+            params.PrepareLaunch(system, GetGameFileFromPath(virtual_filesystem, filepath));
+        const auto launch = std::exchange(params.launch, {});
+        missing_program_package = launch ? launch->MissingRequiredPackage() : std::string{};
+        if (!missing_program_package.empty()) {
+            LOG_ERROR(Loader, "No ExeFS: enable {} to start", missing_program_package);
+            return SystemResultStatus(u32(SystemResultStatus::ErrorLoader) +
+                                      u32(Loader::ResultStatus::ErrorNoExeFS));
+        }
+        app_loader = launch ? std::move(launch->loader) : nullptr;
+        const bool switch2_program = launch && launch->switch2;
         Settings::SetCurrentProgramIsSwitch2(switch2_program);
         Settings::SetAstcRecompressionOverride(std::nullopt);
 
@@ -362,13 +369,14 @@ struct System::Impl {
             current_application_filepath = filepath;
         }
 
-        params.launch_file = file;
+        params.launch_file = launch ? launch->launch_file : nullptr;
 
         // Create the application process
         Loader::ResultStatus load_result{};
         std::vector<u8> control;
-        auto process =
-            Service::AM::CreateResolvedApplicationProcess(control, app_loader, load_result, system);
+        auto process = Service::AM::CreateResolvedApplicationProcess(
+            control, app_loader, load_result, system, {}, false,
+            launch ? &launch->catalog : nullptr);
         if (load_result != Loader::ResultStatus::Success) {
             LOG_CRITICAL(Core, "Failed to load ROM (Error {})!", load_result);
             process.reset();
@@ -381,8 +389,10 @@ struct System::Impl {
             return SystemResultStatus::ErrorGetLoader;
         }
 
-        if (app_loader->ReadProgramId(params.program_id) != Loader::ResultStatus::Success) {
-            LOG_ERROR(Core, "Failed to find program id for ROM!");
+        params.program_id = launch->id;
+        {
+            std::scoped_lock lock{launch_mutex};
+            active_launch = launch;
         }
 
         std::string name = "Unknown program";
@@ -450,14 +460,9 @@ struct System::Impl {
             perf_stats->BeginSystemFrame();
         }
 
-        const FileSys::PatchManager pm(params.program_id, system.GetFileSystemController(), system.GetContentProvider());
-        auto const metadata = pm.GetControlMetadata();
-        std::string title_version = metadata.first != nullptr ? metadata.first->GetVersionString() : "";
-
-        if (app_loader->ReadProgramId(program_id) != Loader::ResultStatus::Success) {
-            LOG_ERROR(Core, "Failed to find program id for ROM");
-        }
-
+        std::string title_version;
+        app_loader->ReadDisplayVersion(title_version);
+        program_id = launch->id;
         GameSettings::LoadOverrides(program_id, gpu_core->Renderer());
         if (auto room_member = Network::GetRoomMember().lock()) {
             Network::GameInfo game_info;
@@ -495,6 +500,10 @@ struct System::Impl {
         service_manager.reset();
         fs_controller.Reset();
         core_timing.ClearPendingEvents();
+        {
+            std::scoped_lock lock{launch_mutex};
+            active_launch.reset();
+        }
         app_loader.reset();
         audio_core.reset();
         gpu_core.reset();
@@ -590,6 +599,7 @@ struct System::Impl {
     std::array<u8, 0x20> build_id{};
 
     std::string current_application_filepath;
+    std::string missing_program_package;
 
     /// Service manager
     std::shared_ptr<Service::SM::ServiceManager> service_manager;
@@ -598,6 +608,8 @@ struct System::Impl {
         std::make_unique<FileSys::ContentProviderUnion>();
     /// AppLoader used to load the current executing application
     std::unique_ptr<Loader::AppLoader> app_loader;
+    std::mutex launch_mutex;
+    std::shared_ptr<const Loader::ProgramLaunch> active_launch;
     std::stop_source stop_event;
 
     mutable std::mutex suspend_guard;
@@ -881,6 +893,35 @@ Loader::ResultStatus System::GetGameName(std::string& out) const {
     return impl->GetGameName(out);
 }
 
+std::vector<FileSys::Patch> System::GetApplicationPatches(FileSys::VirtualFile file, u64 id) {
+    if (!file)
+        return {};
+    std::shared_ptr<const Loader::ProgramLaunch> active;
+    {
+        std::scoped_lock lock{impl->launch_mutex};
+        active = impl->active_launch;
+    }
+    if (active && (active->launch_file == file ||
+                   (file->GetContainingDirectory() &&
+                    active->launch_file->GetFullPath() == file->GetFullPath()))) {
+        auto rows = active->patches;
+        for (auto& row : rows) {
+            if (row.type == FileSys::PatchType::Update &&
+                (row.source == FileSys::PatchSource::Embedded ||
+                 row.source == FileSys::PatchSource::External)) {
+                const auto prefix = row.source == FileSys::PatchSource::External ? "ExternalUpdate"
+                                    : row.edition_update                         ? "Edition"
+                                                                                 : "EmbeddedUpdate";
+                row.explicitly_disabled =
+                    FileSys::IsUpdateDisabled(id, prefix, row.numeric_version);
+            }
+        }
+        return rows;
+    }
+    auto launch = Loader::PrepareProgramLaunch(*this, std::move(file), 0, 0, {});
+    return launch ? std::move(launch->patches) : std::vector<FileSys::Patch>{};
+}
+
 Loader::AppLoader& System::GetAppLoader() {
     return *impl->app_loader;
 }
@@ -1053,12 +1094,17 @@ void System::RegisterExecuteProgramCallback(ExecuteProgramCallback&& callback) {
     impl->execute_program_callback = std::move(callback);
 }
 
-void System::ExecuteProgram(std::size_t program_index, u64 target_program_id) {
+void System::ExecuteProgram(std::size_t program_index,
+                            std::shared_ptr<Loader::ProgramLaunch> launch) {
     if (impl->execute_program_callback) {
-        impl->execute_program_callback(program_index, target_program_id);
+        impl->execute_program_callback(program_index, std::move(launch));
     } else {
         LOG_CRITICAL(Core, "execute_program_callback must be initialized by the frontend");
     }
+}
+
+const std::string& System::GetMissingProgramPackage() const {
+    return impl->missing_program_package;
 }
 
 const std::string& System::GetCurrentApplicationFilePath() const {

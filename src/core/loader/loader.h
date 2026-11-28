@@ -28,6 +28,7 @@ class System;
 namespace FileSys {
 class NACP;
 class ProgramMetadata;
+enum class ContentProviderUnionSlot;
 } // namespace FileSys
 
 namespace Kernel {
@@ -189,6 +190,12 @@ public:
     explicit AppLoader(FileSys::VirtualFile file_);
     virtual ~AppLoader();
     virtual bool IsSwitch2Program();
+    virtual void PrepareForLaunch(Core::System&) {}
+    bool UsesExternalUpdate(u32 version) const {
+        return used_external_update == version || used_control_update == version;
+    }
+    std::vector<FileSys::Patch> ReadPatches(const FileSys::PatchManager& patches);
+    void UseContainerCatalog(std::vector<FileSys::Patch> catalog);
 
     /**
      * Returns the type of this file
@@ -389,6 +396,13 @@ public:
 protected:
     FileSys::VirtualFile file;
     bool is_loaded = false;
+    void PrepareChild(AppLoader& child, Core::System& system);
+    std::optional<u32> used_external_update;
+    std::optional<u32> used_control_update;
+    std::optional<u32> required_external_update;
+
+private:
+    std::vector<FileSys::Patch> container_catalog;
 };
 
 /**
@@ -404,6 +418,28 @@ std::unique_ptr<AppLoader> GetLoader(Core::System& system, FileSys::VirtualFile 
                                      u64 program_id = 0, std::size_t program_index = 0,
                                      std::optional<std::size_t> switched_index = std::nullopt,
                                      u64 target_program_id = 0);
+
+struct LaunchCatalog {
+    u32 version;
+    std::optional<FileSys::ContentProviderUnionSlot> base_slot;
+    std::optional<FileSys::ContentProviderUnionSlot> update_slot;
+
+    static LaunchCatalog Read(Core::System& system, u64 id);
+};
+
+struct ProgramLaunch {
+    FileSys::VirtualFile launch_file;
+    std::unique_ptr<AppLoader> loader;
+    u64 id{};
+    bool switch2{};
+    std::vector<FileSys::Patch> patches;
+    LaunchCatalog catalog;
+    std::string MissingRequiredPackage() const;
+};
+
+std::shared_ptr<ProgramLaunch> PrepareProgramLaunch(Core::System& system, FileSys::VirtualFile file,
+                                                    u64 running_id, std::size_t index,
+                                                    std::optional<u64> requested_id);
 
 std::unique_ptr<AppLoader> ResolveProgramTarget(Core::System& system, FileSys::VirtualFile file,
                                                 u64 running_id, std::size_t index,

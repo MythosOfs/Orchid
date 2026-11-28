@@ -27,7 +27,8 @@ class AppLoader_DeconstructedRomDirectory;
 /// Loads an NCA file
 class AppLoader_NCA final : public AppLoader {
 public:
-    explicit AppLoader_NCA(FileSys::VirtualFile file_, u64 update_only_program_id = 0);
+    explicit AppLoader_NCA(FileSys::VirtualFile file_, u64 update_only_program_id = 0,
+                           std::optional<u32> version = {}, FileSys::VirtualFile packed = {});
     ~AppLoader_NCA() override;
 
     /**
@@ -58,13 +59,21 @@ public:
 
     ResultStatus ReadNSOModules(Modules& modules) override;
 
+    bool IsRomFSUpdatable() const override {
+        return !prepared;
+    }
     u64 GetProgramId() const;
-    FileSys::VirtualDir ResolveProgramExeFS(const FileSys::ContentProvider& installed);
+    bool MatchesPackageId(u64 id) const;
+    void PrepareForLaunch(Core::System& system) override;
 
 private:
     std::unique_ptr<FileSys::NCA> nca;
     u64 update_only_program_id{};
+    bool prepared{};
+    u64 executable_id{};
     FileSys::VirtualDir program_exefs;
+    FileSys::VirtualFile program_romfs;
+    FileSys::VirtualFile packed_update;
     std::unique_ptr<FileSys::NACP> nacp;
     std::unique_ptr<AppLoader_DeconstructedRomDirectory> directory_loader;
 };

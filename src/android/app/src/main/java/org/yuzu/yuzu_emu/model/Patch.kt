@@ -42,12 +42,15 @@ data class Patch(
             return "$prefix@$numericVersion"
         }
 
-    var enabled = requiredForStart || if (updateKey != null) !explicitlyDisabled else inUse
+    val canToggle: Boolean
+        get() = !requiredForStart || !enabled
+
+    var enabled = if (updateKey != null) !explicitlyDisabled else inUse
         set(value) {
-            field = requiredForStart || value
+            if (canToggle) field = value
         }
 
-    fun disabledKey(): String? = if (enabled || requiredForStart) null else updateKey ?: name
+    fun disabledKey(): String? = if (enabled) null else updateKey ?: name
 
     val isRemovable: Boolean
         get() = source != SOURCE_EXTERNAL && source != SOURCE_PACKED && source != SOURCE_EMBEDDED

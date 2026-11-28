@@ -6912,6 +6912,7 @@ Fehlerbehebungs-Meldung: </translation>
 </context>
 <context>
     <name>MainWindow</name>
+    <message><source>Enable %1 in Add-ons to start this game.</source><translation>Aktiviere %1 unter Add-ons, um dieses Spiel zu starten.</translation></message>
     <message>
         <location filename="../../src/yuzu/main.ui" line="14"/>
         <source>yuzu</source>

@@ -183,6 +183,9 @@ ConfigurePerGameAddons::ConfigurePerGameAddons(Core::System& system_, QWidget* p
 ConfigurePerGameAddons::~ConfigurePerGameAddons() = default;
 
 void ConfigurePerGameAddons::OnItemChanged(QStandardItem* item) {
+    if (item->isEnabled() && item->data(QtCommon::RequiredUpdate).toBool() &&
+        item->checkState() == Qt::Checked)
+        item->setEnabled(false);
     if (item->checkState() != Qt::Checked ||
         std::ranges::find(update_items, item) == update_items.end())
         return;
@@ -423,20 +426,13 @@ void ConfigurePerGameAddons::LoadConfiguration() {
         return;
     }
 
-    const FileSys::PatchManager pm{title_id, system.GetFileSystemController(),
-                                   system.GetContentProvider()};
-    const auto loader = Loader::GetLoader(system, file);
-
-    FileSys::VirtualFile update_raw;
-    loader->ReadUpdateRaw(update_raw);
-
     const auto& disabled = Settings::values.disabled_addons[title_id];
 
     update_items.clear();
     list_items.clear();
     item_model->removeRows(0, item_model->rowCount());
 
-    std::vector<FileSys::Patch> patches = pm.GetPatches(update_raw, loader->ReadEmbeddedPatches());
+    std::vector<FileSys::Patch> patches = system.GetApplicationPatches(file, title_id);
 
     bool has_enabled_update = false;
 

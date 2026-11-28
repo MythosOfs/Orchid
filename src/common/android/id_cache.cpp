@@ -485,8 +485,8 @@ void Initialize(JavaVM* vm, JNIEnv *env) {
     env->DeleteLocalRef(game_dir_class);
 
     // Initialize methods
-    s_exit_emulation_activity =
-        env->GetStaticMethodID(s_native_library_class, "exitEmulationActivity", "(I)V");
+    s_exit_emulation_activity = env->GetStaticMethodID(
+        s_native_library_class, "exitEmulationActivity", "(ILjava/lang/String;)V");
     s_disk_cache_load_progress =
         env->GetStaticMethodID(s_disk_cache_progress_class, "loadProgress", "(III)V");
     s_copy_to_storage = env->GetStaticMethodID(s_native_library_class, "copyFileToStorage",

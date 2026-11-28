@@ -456,8 +456,8 @@ FileSys::VirtualFile FindLooseProgramMain(const FileSys::VirtualFile& main,
         return candidate;
     if (base_romfs_only)
         *base_romfs_only = false;
-    if (!target_id || !main)
-        return matches(main) ? main : nullptr;
+    if (!main)
+        return nullptr;
     const auto exefs = main->GetContainingDirectory();
     if (!exefs)
         return nullptr;
@@ -920,6 +920,30 @@ FileType AppLoader_DeconstructedRomDirectory::IdentifyType(const FileSys::Virtua
     return FileType::Error;
 }
 
+void AppLoader_DeconstructedRomDirectory::PrepareForLaunch(Core::System& system) {
+    if (!dir || !override_update)
+        return;
+    FileSys::ProgramMetadata current;
+    if (ReadProgramMetadata(current) != ResultStatus::Success)
+        return;
+    override_update = false;
+    FileSys::PatchManager patches{current.GetTitleID(), system.GetFileSystemController(),
+                                  system.GetContentProvider()};
+    auto selected = patches.SelectUpdate(FileSys::ContentRecordType::Program);
+    if (selected.file) {
+        FileSys::NCA patch{std::move(selected.file), nullptr, true};
+        const auto exefs = patch.GetExeFS();
+        FileSys::ProgramMetadata update;
+        const auto npdm = exefs ? exefs->GetFile("main.npdm") : nullptr;
+        if (npdm && update.Load(npdm) == ResultStatus::Success &&
+            update.GetTitleID() == current.GetTitleID()) {
+            dir = exefs;
+            used_external_update = selected.version;
+        }
+    }
+    dir = patches.ApplyExeFSMods(std::move(dir));
+}
+
 AppLoader_DeconstructedRomDirectory::LoadResult AppLoader_DeconstructedRomDirectory::Load(
     Kernel::KProcess& process, Core::System& system) {
     if (is_loaded) {
@@ -961,11 +985,7 @@ AppLoader_DeconstructedRomDirectory::LoadResult AppLoader_DeconstructedRomDirect
         }
     }
 
-    if (override_update) {
-        const FileSys::PatchManager patch_manager(
-            metadata.GetTitleID(), system.GetFileSystemController(), system.GetContentProvider());
-        dir = patch_manager.PatchExeFS(dir);
-    }
+    PrepareForLaunch(system);
 
     // Reread in case PatchExeFS affected the main.npdm
     npdm = dir->GetFile("main.npdm");

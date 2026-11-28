@@ -63,7 +63,7 @@ Loader::ResultStatus NSP::GetProgramStatus() const {
 
 u64 NSP::GetProgramTitleID() const {
     if (IsExtractedType()) {
-        return GetExtractedTitleID() + program_index;
+        return GetExtractedTitleID();
     }
 
     auto program_id = expected_program_id;

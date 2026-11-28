@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -17,13 +18,18 @@
 #include "core/core_timing.h"
 #include "core/file_sys/romfs_factory.h"
 #include "core/file_sys/control_metadata.h"
+#include "core/file_sys/program_metadata.h"
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/romfs.h"
 #include "core/file_sys/vfs/vfs_real.h"
 #include "core/file_sys/vfs/vfs_vector.h"
+#include "core/frontend/emu_window.h"
+#include "core/frontend/graphics_context.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_thread.h"
 #include "core/hle/kernel/kernel.h"
+#include "core/hle/service/am/applet_manager.h"
+#include "core/hle/service/os/process.h"
 #include "core/hle/service/filesystem/filesystem.h"
 #include "core/hle/service/filesystem/romfs_controller.h"
 #include "core/loader/loader.h"
@@ -98,6 +104,16 @@ constexpr std::string_view InvalidFixtures[] = {
     "damaged_both_slots.nx",
     "unknown_mandatory_feature.nx",
     "slot_generation_conflict.nx",
+};
+
+class HeadlessWindow final : public Core::Frontend::EmuWindow {
+public:
+    std::unique_ptr<Core::Frontend::GraphicsContext> CreateSharedContext() const override {
+        return std::make_unique<Core::Frontend::GraphicsContext>();
+    }
+    bool IsShown() const override {
+        return true;
+    }
 };
 
 } // Anonymous namespace
@@ -292,6 +308,97 @@ TEST_CASE("NX: a standalone update shows its version and can be disabled", "[cor
     const auto without = display_version();
     Settings::values.disabled_addons.erase(ApplicationId);
     CHECK(without != "v131072");
+}
+
+TEST_CASE("NX: the selected native update supplies the executable and its content",
+          "[core][nx]") {
+    ScopedSystemTestContext environment;
+    Core::System system;
+    constexpr u64 id = 0x0400ABCD00060000;
+    for (const auto& [disabled, stack, version] :
+         {std::tuple{std::vector<std::string>{}, 0x6000u, 131072u},
+          std::tuple{std::vector<std::string>{"EmbeddedUpdate@131072"}, 0x5000u, 65536u}}) {
+        Settings::values.disabled_addons[id] = disabled;
+        Loader::AppLoader_NX loader{system, OpenFixture("native_updates.nx")};
+        FileSys::ProgramMetadata metadata;
+        REQUIRE(loader.ReadProgramMetadata(metadata) == Loader::ResultStatus::Success);
+        CHECK(metadata.GetMainThreadStackSize() == stack);
+        const auto rows = loader.ReadEmbeddedPatches();
+        REQUIRE(rows.size() == 2);
+        for (const auto& row : rows) {
+            CHECK(row.enabled == (row.numeric_version == version));
+            CHECK_FALSE(row.required_for_start);
+        }
+    }
+    Settings::values.disabled_addons.erase(id);
+}
+
+TEST_CASE("NX: only the selected native update is published as content", "[core][nx]") {
+    ScopedSystemTestContext environment;
+    Core::System system;
+    constexpr u64 id = 0x0400ABCD00050000;
+    const auto update_id = FileSys::GetUpdateTitleID(id);
+    for (const bool disabled : {false, true}) {
+        Settings::values.disabled_addons[id] =
+            disabled ? std::vector<std::string>{"EmbeddedUpdate@65536"} : std::vector<std::string>{};
+        Loader::AppLoader_NX loader{system, OpenFixture("home_menu_native_extras.nx")};
+        FileSys::ManualContentProvider provider;
+        loader.RegisterContent(provider);
+        CHECK((provider.GetEntryRaw(update_id, FileSys::ContentRecordType::Meta) == nullptr) ==
+              disabled);
+    }
+    Settings::values.disabled_addons.erase(id);
+}
+
+TEST_CASE("NX: only a sole update without a base is required to start", "[core][nx]") {
+    ScopedSystemTestContext environment;
+    Core::System system;
+    Loader::AppLoader_NX sole{system, OpenFixture("standalone_only.nx")};
+    const auto sole_rows = sole.ReadEmbeddedPatches();
+    REQUIRE(sole_rows.size() == 1);
+    CHECK(sole_rows.front().required_for_start);
+    Loader::AppLoader_NX layered{system, OpenFixture("standalone_update.nx")};
+    const auto layered_rows = layered.ReadEmbeddedPatches();
+    REQUIRE(layered_rows.size() == 2);
+    CHECK(std::ranges::none_of(layered_rows, &FileSys::Patch::required_for_start));
+    Loader::AppLoader_NX secondary{system, OpenFixture("two_programs_sole_update.nx"),
+                                   0x0400ABCD00060000, 1};
+    u64 secondary_id{};
+    REQUIRE(secondary.ReadProgramId(secondary_id) == Loader::ResultStatus::Success);
+    CHECK(secondary_id == 0x0400ABCD00060001);
+    const auto secondary_rows = secondary.ReadEmbeddedPatches();
+    REQUIRE(secondary_rows.size() == 1);
+    CHECK(secondary_rows.front().required_for_start);
+}
+
+TEST_CASE("NX: a cold start publishes the native extras to the frontend slot",
+          "[core][system-load]") {
+    ScopedSystemTestContext environment;
+    const auto previous_renderer = Settings::values.renderer_backend.GetValue();
+    const auto previous_sink = Settings::values.sink_id.GetValue();
+    Settings::values.renderer_backend.SetValue(Settings::RendererBackend::Null);
+    Settings::values.sink_id.SetValue(Settings::AudioEngine::Null);
+    SCOPE_EXIT {
+        Settings::values.renderer_backend.SetValue(previous_renderer);
+        Settings::values.sink_id.SetValue(previous_sink);
+    };
+    FileSys::ManualContentProvider manual;
+    Core::System system;
+    system.Initialize();
+    system.SetContentProvider(std::make_unique<FileSys::ContentProviderUnion>());
+    system.SetFilesystem(std::make_shared<FileSys::RealVfsFilesystem>());
+    system.GetFileSystemController().CreateFactories(*system.GetFilesystem());
+    system.RegisterContentProvider(FileSys::ContentProviderUnionSlot::FrontendManual, &manual);
+    HeadlessWindow window;
+    Service::AM::FrontendAppletParameters params{.applet_id = Service::AM::AppletId::Application};
+    REQUIRE(system.Load(window, std::string(ORCHID_NX_FIXTURE_DIR) + "/home_menu_native_extras.nx",
+                        params) == Core::SystemResultStatus::Success);
+    SCOPE_EXIT {
+        system.GetAppletManager().CreateAndInsertByFrontendAppletParameters(nullptr, params);
+        system.ShutdownMainProcess();
+    };
+    CHECK(manual.HasEntry(FileSys::GetUpdateTitleID(0x0400ABCD00050000),
+                           FileSys::ContentRecordType::Meta));
 }
 
 TEST_CASE("NX: an extracted add-on is listed as add-on content after Load", "[core][nx]") {

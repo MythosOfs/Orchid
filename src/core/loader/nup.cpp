@@ -136,6 +136,9 @@ NupBootProgram SelectNupBootProgram(FileSys::NupContainer& nup,
     NupBootProgram boot;
     const auto& packages = nup.GetPackages();
     const auto updates = nup.EnabledUpdatePackages();
+    boot.eligible.resize(packages.size());
+    for (const auto index : updates)
+        boot.eligible[index] = true;
     boot.base_index = nup.FindBasePackage();
     const bool base_has_program = boot.base_index && nup.HasProgramExeFS(*boot.base_index);
     auto primary = boot.base_index;
@@ -147,7 +150,7 @@ NupBootProgram SelectNupBootProgram(FileSys::NupContainer& nup,
         }
     }
     if (!primary) {
-        return {};
+        return boot;
     }
     const u64 family =
         ExeFSProgramId(nup.GetExeFSDir(*primary)).value_or(packages[*primary].title_id);
@@ -229,7 +232,7 @@ NupBootProgram SelectNupBootProgram(FileSys::NupContainer& nup,
     };
     auto chosen = std::ranges::find_if(candidates, matches);
     if (chosen == candidates.end()) {
-        return {};
+        return boot;
     }
     if (!switched_index) {
         const auto native =
@@ -277,6 +280,7 @@ NupBootProgram SelectNupBootProgram(FileSys::NupContainer& nup,
             boot.update_index = i;
         }
     }
+    boot.edition_data_source = i;
     if (chosen->source == ProgramSource::LegacySibling) {
         boot.update_index = i;
         boot.local_data_index = i;
@@ -306,6 +310,7 @@ NupBootProgram SelectNupBootProgram(FileSys::NupContainer& nup,
             }
         }
     } else if (native && edition && !secondary_base) {
+        boot.edition_data_source = edition;
         auto data = nup.GetEditionRomFSDir(*edition);
         const bool nested = nup.IsEditionProgram(*edition) || data != nullptr;
         if (!nested) {
@@ -324,10 +329,13 @@ NupBootProgram SelectNupBootProgram(FileSys::NupContainer& nup,
         boot.data_update_index.reset();
         boot.local_data_index.reset();
     }
+    if (boot.control)
+        boot.control_source = i;
     if (boot.switch1_program && boot.base_index &&
         (!ordinary || packages[*ordinary].nacp.empty())) {
         if (!boot.control) {
             boot.control = nup.GetLegacyControl(*boot.base_index);
+            boot.control_source = boot.base_index;
         }
     }
     boot.program_index =
@@ -349,6 +357,7 @@ AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_, std::optional<std::size
     }
 
     auto boot = SelectNupBootProgram(*nup, switched_index, target_program_id);
+    eligible_updates = std::move(boot.eligible);
     update_index = boot.update_index;
     if (!boot.program_index || boot.exefs == nullptr) {
         LOG_ERROR(Loader, "NUP container has no package with a usable ExeFS");
@@ -366,7 +375,17 @@ AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_, std::optional<std::size
     base_index = boot.base_index;
     data_update_index = boot.data_update_index;
     local_data_index = boot.local_data_index;
-    code_package = boot.code_package;
+    used_packages.resize(nup->GetPackages().size());
+    executable_package = boot.code_package;
+    if (boot.edition_romfs || boot.edition_overlay) {
+        used_packages[*boot.edition_data_source] = true;
+    }
+    if (!boot.edition_romfs || FileSys::GetBaseTitleID(base_title_id) != base_title_id) {
+        for (const auto index : {boot.local_data_index, boot.data_update_index}) {
+            if (index && nup->GetRomFSDir(*index))
+                used_packages[*index] = true;
+        }
+    }
     edition_romfs = std::move(boot.edition_romfs);
     legacy_edition_overlay = std::move(boot.edition_overlay);
     base_romfs_only = boot.base_romfs_only;
@@ -393,6 +412,10 @@ AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_, std::optional<std::size
                                    base_title_id == FileSys::GetBaseTitleID(base_title_id);
         return matches_platform || ordinary_base ? patch : program;
     }();
+    if (boot.control && boot.control_source)
+        used_packages[*boot.control_source] = true;
+    if (!boot.control && !control_package.nacp.empty())
+        used_packages[&control_package - nup->GetPackages().data()] = true;
     nacp_file = boot.control ? std::make_unique<FileSys::NACP>(boot.control)
                              : BuildNacp(control_package, display_version);
     if (!boot.control && !control_package.nacp.empty()) {
@@ -411,6 +434,12 @@ AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_, std::optional<std::size
             icon_file = std::make_shared<FileSys::VectorVfsFile>(
                 program.localized_icons.front().second, "icon.dat");
         }
+    }
+}
+
+void AppLoader_NUP::PrepareForLaunch(Core::System& system) {
+    if (secondary_loader) {
+        PrepareChild(*secondary_loader, system);
     }
 }
 
@@ -486,17 +515,7 @@ std::vector<FileSys::Patch> AppLoader_NUP::ReadEmbeddedPatches() const {
         return patches;
     }
     const auto& packages = nup->GetPackages();
-    const auto enabled = nup->EnabledUpdatePackages();
     const auto required = nup->RequiredUpdatePackage();
-    std::array<bool, 2> listed{};
-    std::vector<bool> active(packages.size());
-    std::vector<bool> eligible(packages.size());
-    for (const auto i : enabled) {
-        eligible[i] = true;
-        auto& seen = listed[nup->IsEditionUpdate(i)];
-        active[i] = !seen || code_package == i;
-        seen = true;
-    }
 
     // Every update is listed, newest first, so the Add-Ons tab can pick an older one or none.
     std::vector<std::size_t> updates;
@@ -513,7 +532,8 @@ std::vector<FileSys::Patch> AppLoader_NUP::ReadEmbeddedPatches() const {
         // A Switch 2 build packed as the update of a Switch 1 base (Super Mario Galaxy 2) is the
         // game's Switch 2 Edition; switching it off boots the Switch 1 version.
         const bool edition = nup->IsEditionUpdate(index);
-        patches.push_back({.enabled = active[index],
+        patches.push_back({.enabled = (index < used_packages.size() && used_packages[index]) ||
+                                      (executable_package == index && !used_external_update),
                            .name = edition ? "Switch 2 Edition" : "Update",
                            .version = package.display_version.empty()
                                           ? DecodeVersion(package.version)
@@ -524,7 +544,7 @@ std::vector<FileSys::Patch> AppLoader_NUP::ReadEmbeddedPatches() const {
                            .source = FileSys::PatchSource::Embedded,
                            .numeric_version = package.version,
                            .edition_update = edition,
-                           .explicitly_disabled = !eligible[index],
+                           .explicitly_disabled = !eligible_updates[index],
                            .required_for_start = required == index});
     }
     if (has_program && std::ranges::none_of(patches, &FileSys::Patch::edition_update) &&

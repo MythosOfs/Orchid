@@ -97,6 +97,7 @@ struct NupDecompressCache {
 /// Whether the per-game Add-Ons tab switched `key` off for `title_id`.
 bool IsAddonDisabled(u64 title_id, std::string_view key);
 bool IsFamilyAddonDisabled(u64 title_id, std::string_view key);
+bool IsUpdateDisabled(u64 title_id, std::string_view source, u32 version);
 void StoreAddonSelection(u64 title_id, const std::vector<std::string>& disabled,
                          const std::vector<std::string>& managed_updates);
 

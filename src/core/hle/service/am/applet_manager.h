@@ -14,6 +14,10 @@
 #include "core/file_sys/vfs/vfs_types.h"
 #include "core/hle/service/am/am_types.h"
 
+namespace Loader {
+struct ProgramLaunch;
+}
+
 namespace Core {
 class System;
 }
@@ -41,8 +45,15 @@ struct FrontendAppletParameters {
     std::optional<std::size_t> switched_program_index;
     u64 target_program_id{};
     FileSys::VirtualFile launch_file;
+    std::shared_ptr<Loader::ProgramLaunch> launch;
+    bool launch_prepared{};
+
+    void PrepareLaunch(Core::System& system, FileSys::VirtualFile file);
 
     void SetApplicationInitiatedProgramSwitch(s32 index) {
+        launch.reset();
+        launch_prepared = false;
+        target_program_id = 0;
         launch_type = LaunchType::ApplicationInitiated;
         program_index = index;
         switched_program_index = std::nullopt;

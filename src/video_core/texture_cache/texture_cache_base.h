@@ -403,6 +403,8 @@ private:
 
     bool WriteBackImage(const ImageBase& image, std::span<const BufferImageCopy> copies,
                         std::span<const u8> data);
+    template <typename Write>
+    bool WithWriteBackMemory(const ImageBase& image, Write&& write);
     void RefreshContents(Image& image, ImageId image_id);
 
     /// Upload data from guest to an image

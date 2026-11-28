@@ -120,6 +120,19 @@ MapSerial/BeginMapRead, asynchronous translation workers and the EXP63 hit-check
   as before: per-PTE granularity and the `StableMappingGeneration` seqlock cover
   their binding-reuse needs; serialising every translation would cost the hot
   path.
+- `AllocAsEx` computes the whole geometry (big page size, start, split, end and
+  the 4 GiB small-page extension) in `PlanAddressSpace` and publishes it only
+  when start <= split <= end and the page count fits 32 bits. A rejected call
+  leaves the defaults for the next attempt.
+- `AllocateSpace` rejects zero pages before touching an allocator: a fixed
+  zero-page call would otherwise replace the live reservation at that offset.
+- A fixed map on an offset that already holds a mapping releases the old one
+  first (pin, PTEs, indices), so every mapping holds exactly one pin.
+  `FreeMappingLocked` removes the offset from `map_buffer_offsets` as well, so
+  `FreeSpace` leaves no stale offsets behind.
+- `FlatAllocator::Reserve` searches every free block for a gap when the linear
+  cursor overflows, starting at `virt_start` and including the last block up to
+  the VA limit; it used to skip the first and the last free block.
 
 ## Consequences
 

@@ -1215,44 +1215,61 @@ void TextureCache<P>::WriteDmaCopy(
             });
         });
     }
+    const auto merge = [](auto& ranges) {
+        std::ranges::sort(ranges);
+        size_t merged = 0;
+        for (const auto& [dev, length] : ranges) {
+            if (merged != 0 && dev <= ranges.at(merged - 1).first + ranges.at(merged - 1).second) {
+                auto& last = ranges.at(merged - 1);
+                last.second = (std::max)(last.second, dev + length - last.first);
+            } else {
+                ranges.at(merged++) = {dev, length};
+            }
+        }
+        ranges.resize(merged);
+    };
+    const auto first_ending_after = [](const auto& ranges, DAddr dev) {
+        return std::ranges::upper_bound(ranges, dev, {}, [](const auto& range) {
+            return range.first + range.second;
+        });
+    };
     boost::container::small_vector<std::pair<DAddr, size_t>, 32> written;
     for (const auto& piece : pieces) {
         written.emplace_back(piece.dst_dev, piece.size);
     }
-    std::sort(written.begin(), written.end());
-    const auto fully_written = [&written](DAddr dev, size_t view_size) {
-        DAddr cursor = dev;
-        const DAddr end = dev + view_size;
-        for (const auto& [w_dev, w_size] : written) {
-            if (w_dev <= cursor && cursor < w_dev + w_size) {
-                cursor = w_dev + w_size;
+    merge(written);
+    merge(unheld);
+    boost::container::small_vector<std::pair<ImageId, size_t>, 32> hits;
+    for (size_t index = 0; index < pieces.size(); ++index) {
+        ForEachImageInRegion(pieces[index].dst_dev, pieces[index].size,
+                             [&](ImageId image_id, Image&) { hits.emplace_back(image_id, index); });
+    }
+    std::ranges::sort(hits);
+    for (auto group = hits.begin(); group != hits.end();) {
+        const ImageId image_id = group->first;
+        const auto group_end = std::ranges::upper_bound(group, hits.end(), image_id, {},
+                                                        [](const auto& hit) { return hit.first; });
+        Image& image = slot_images[image_id];
+        bool takes_unheld = false;
+        bool fully_covered = true;
+        for_each_view(image_id, image, [&](DAddr seg_dev, size_t seg_size) {
+            const auto range = first_ending_after(unheld, seg_dev);
+            if (range != unheld.end() && range->first < seg_dev + seg_size) {
+                takes_unheld = true;
             }
-            if (cursor >= end) {
-                return true;
-            }
-        }
-        return cursor >= end;
-    };
-    for (const auto& piece : pieces) {
-        ForEachImageInRegion(piece.dst_dev, piece.size, [&](ImageId image_id, Image& image) {
-            bool takes_unheld = false;
-            bool fully_covered = true;
-            for_each_view(image_id, image, [&](DAddr seg_dev, size_t seg_size) {
-                for (const auto& range : unheld) {
-                    if (range.first < seg_dev + seg_size &&
-                        seg_dev < range.first + range.second) {
-                        takes_unheld = true;
-                    }
-                }
-                if (!fully_written(seg_dev, seg_size)) {
-                    fully_covered = false;
-                }
-            });
-            if (!takes_unheld &&
-                (fully_covered || False(image.flags & ImageFlagBits::GpuModified))) {
-                MarkImageWritten(image_id, image, piece.dst_dev, piece.size);
+            const auto cover = first_ending_after(written, seg_dev);
+            if (cover == written.end() || cover->first > seg_dev ||
+                cover->first + cover->second < seg_dev + seg_size) {
+                fully_covered = false;
             }
         });
+        if (!takes_unheld && (fully_covered || False(image.flags & ImageFlagBits::GpuModified))) {
+            for (auto hit = group; hit != group_end; ++hit) {
+                const auto& piece = pieces[hit->second];
+                MarkImageWritten(image_id, image, piece.dst_dev, piece.size);
+            }
+        }
+        group = group_end;
     }
 }
 
@@ -1284,9 +1301,46 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
     if (images.empty()) {
         return;
     }
+    for (size_t index = 0; index < images.size(); ++index) {
+        const ImageBase& selected = slot_images[images[index]];
+        for (const auto& run : selected.mapping_runs) {
+            ForEachImageInRegion(run.device, run.size, [&](ImageId other_id, ImageBase& other) {
+                if (IsDownloadable(other)) {
+                    other.flags &= ~ImageFlagBits::GpuModified;
+                    images.push_back(other_id);
+                }
+            });
+        }
+    }
     std::ranges::sort(images, [this](ImageId lhs, ImageId rhs) {
         return slot_images[lhs].modification_tick < slot_images[rhs].modification_tick;
     });
+    boost::container::small_vector<ImageId, 4> refused;
+    for (const ImageId image_id : images) {
+        if (!WithWriteBackMemory(slot_images[image_id], [](Tegra::MemoryManager&) {})) {
+            refused.push_back(image_id);
+        }
+    }
+    const auto shares_device_bytes = [](const ImageBase& lhs, const ImageBase& rhs) {
+        return std::ranges::any_of(lhs.mapping_runs, [&rhs](const Tegra::GpuMappingRun& run) {
+            return std::ranges::any_of(rhs.mapping_runs, [&run](const Tegra::GpuMappingRun& other) {
+                return run.device < other.device + other.size && other.device < run.device + run.size;
+            });
+        });
+    };
+    const auto behind = std::ranges::remove_if(images, [&](ImageId image_id) {
+        ImageBase& image = slot_images[image_id];
+        const bool behind_refused = std::ranges::any_of(refused, [&](ImageId refused_id) {
+            const ImageBase& newer = slot_images[refused_id];
+            return newer.modification_tick > image.modification_tick &&
+                   shares_device_bytes(image, newer);
+        });
+        if (behind_refused) {
+            image.flags |= ImageFlagBits::GpuModified;
+        }
+        return behind_refused;
+    });
+    images.erase(behind.begin(), behind.end());
     if (gpu_memory->UsesNativeTiling()) {
         const bool accurate = Settings::IsGPULevelHigh();
         static std::array<u32, 2> reports{};
@@ -1405,8 +1459,12 @@ std::optional<VideoCore::RasterizerDownloadArea> TextureCache<P>::GetFlushArea(D
             area->end_address = cpu_addr + size;
             area->preemtive = true;
         }
-        area->start_address = (std::min)(area->start_address, image.cpu_addr);
-        area->end_address = (std::max)(area->end_address, image.cpu_addr_end);
+        for (const auto& run : image.mapping_runs) {
+            if (run.device < cpu_addr + size && cpu_addr < run.device + run.size) {
+                area->start_address = (std::min)(area->start_address, run.device);
+                area->end_address = (std::max)(area->end_address, run.device + run.size);
+            }
+        }
         for (auto image_view_id : image.image_view_ids) {
             auto& image_view = slot_image_views[image_view_id];
             image_view.flags |= ImageViewFlagBits::PreemtiveDownload;
@@ -1438,6 +1496,10 @@ void TextureCache<P>::UnmapGPUMemory(size_t as_id, GPUVAddr gpu_addr, size_t siz
                             [&](ImageId id, Image&) { deleted_images.push_back(id); });
     for (const ImageId id : deleted_images) {
         Image& image = slot_images[id];
+        const auto current = GetFromID(as_id)->LockMapping(image.gpu_addr, image.guest_size_bytes).runs;
+        if (std::ranges::equal(current, image.mapping_runs)) {
+            continue;
+        }
         if (MarkPartialRemap(image, *GetFromID(as_id), gpu_addr, size)) {
             continue;
         }
@@ -2134,6 +2196,14 @@ template <class P>
 bool TextureCache<P>::WriteBackImage(const ImageBase& image,
                                      std::span<const BufferImageCopy> copies,
                                      std::span<const u8> data) {
+    return WithWriteBackMemory(image, [&](Tegra::MemoryManager& memory) {
+        SwizzleImage(memory, image.gpu_addr, image.info, copies, data, swizzle_data_buffer);
+    });
+}
+
+template <class P>
+template <typename Write>
+bool TextureCache<P>::WithWriteBackMemory(const ImageBase& image, Write&& write) {
     const bool sparse = True(image.flags & ImageFlagBits::Sparse);
     boost::container::small_vector<std::shared_ptr<Tegra::MemoryManager>, 4> candidates;
     {
@@ -2148,10 +2218,16 @@ bool TextureCache<P>::WriteBackImage(const ImageBase& image,
             }
         }
     }
+    const auto still_recorded = [&image](const Tegra::GpuMappingRun& run) {
+        return std::ranges::any_of(image.mapping_runs, [&run](const Tegra::GpuMappingRun& recorded) {
+            return recorded.gpu <= run.gpu && run.gpu + run.size <= recorded.gpu + recorded.size &&
+                   run.device - run.gpu == recorded.device - recorded.gpu;
+        });
+    };
     for (const auto& memory : candidates) {
         const auto mapping = memory->LockMapping(image.gpu_addr, image.guest_size_bytes);
-        if (!image.mapping_runs.empty() && std::ranges::equal(mapping.runs, image.mapping_runs)) {
-            SwizzleImage(*memory, image.gpu_addr, image.info, copies, data, swizzle_data_buffer);
+        if (!mapping.runs.empty() && std::ranges::all_of(mapping.runs, still_recorded)) {
+            write(*memory);
             return true;
         }
     }
@@ -3080,6 +3156,9 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
     join_copies_to_do.clear();
     join_alias_indices.clear();
     const bool this_is_linear = info.type == ImageType::Linear;
+    const auto runs = gpu_memory->LockMapping(gpu_addr, size_bytes).runs;
+    ImageBase backing(new_info, gpu_addr, cpu_addr);
+    backing.mapping_runs.assign(runs.begin(), runs.end());
     const auto region_check = [&](ImageId overlap_id, ImageBase& overlap) {
         if (True(overlap.flags & ImageFlagBits::Remapped)) {
             join_ignore_textures.insert(overlap_id);
@@ -3090,7 +3169,8 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
             return;
         }
         if (this_is_linear && overlap_is_linear) {
-            if (info.pitch == overlap.info.pitch && gpu_addr == overlap.gpu_addr) {
+            if (info.pitch == overlap.info.pitch && gpu_addr == overlap.gpu_addr &&
+                SharesBacking(overlap, backing)) {
                 // Alias linear images with the same pitch
                 join_left_aliased_ids.push_back(overlap_id);
             }
@@ -3123,7 +3203,15 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
             join_bad_overlap_ids.push_back(overlap_id);
         }
     };
-    ForEachImageInRegion(cpu_addr, size_bytes, region_check);
+    boost::container::small_vector<ImageId, 16> visited;
+    for (const auto& run : runs) {
+        ForEachImageInRegion(run.device, run.size, [&](ImageId overlap_id, ImageBase& overlap) {
+            if (std::ranges::find(visited, overlap_id) == visited.end()) {
+                visited.push_back(overlap_id);
+                region_check(overlap_id, overlap);
+            }
+        });
+    }
     const auto region_check_gpu = [&](ImageId overlap_id, ImageBase& overlap) {
         if (!join_overlaps_found.contains(overlap_id)) {
             if (True(overlap.flags & ImageFlagBits::Remapped)) {
@@ -4256,6 +4344,15 @@ void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
         other_image.CheckAliasState();
         ASSERT_MSG(num_removed_aliases == 1, "Invalid number of removed aliases: {}",
                    num_removed_aliases);
+        if (other_image.modification_tick < image.modification_tick &&
+            False(other_image.flags & ImageFlagBits::GpuModified)) {
+            if (True(other_image.flags & ImageFlagBits::Tracked)) {
+                UntrackImage(other_image, alias.id);
+            }
+            other_image.flags |= ImageFlagBits::CpuModified;
+            other_image.dirty_layers.clear();
+            other_image.modification_tick = 0;
+        }
     }
     for (const ImageId overlap_id : image.overlapping_images) {
         ImageBase& other_image = slot_images[overlap_id];

@@ -4,6 +4,8 @@
 // SPDX-FileCopyrightText: 2021 Skyline Team and Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
+
 #include "common/address_space.h"
 #include "common/assert.h"
 
@@ -343,19 +345,18 @@ ALLOC_MEMBER(auto)::Reserve(VaType size) -> Reservation {
             ASSERT_MSG(false, "Unexpected allocator state!");
         }
 
-        auto search_predecessor{std::next(this->blocks.begin())};
-        auto search_successor{std::next(search_predecessor)};
-
-        while (search_successor != this->blocks.end() &&
-               (search_successor->virt - search_predecessor->virt < size ||
-                search_predecessor->Mapped())) {
-            search_predecessor = search_successor++;
+        for (auto block = this->blocks.begin(); block != this->blocks.end(); ++block) {
+            const auto successor = std::next(block);
+            const VaType run_start = (std::max)(block->virt, virt_start);
+            const VaType run_end =
+                successor == this->blocks.end() ? this->va_limit : successor->virt;
+            if (block->Unmapped() && run_end > run_start && run_end - run_start >= size) {
+                alloc_start = run_start;
+                break;
+            }
         }
-
-        if (search_successor != this->blocks.end()) {
-            alloc_start = search_predecessor->virt;
-        } else {
-            return {}; // AS is full
+        if (alloc_start == UnmappedVa) {
+            return {};
         }
     }
 

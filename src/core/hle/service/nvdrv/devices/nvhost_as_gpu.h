@@ -224,6 +224,15 @@ private:
         bool initialised{};
         bool absolute_big_page_limit{}; //!< Switch 2 layout: big-page limit is va_range_end
     } vm;
+    struct Geometry {
+        u32 big_page_size;
+        u32 big_page_size_bits;
+        u64 va_range_start;
+        u64 va_range_split;
+        u64 va_range_end;
+        bool absolute_big_page_limit;
+    };
+    static std::optional<Geometry> PlanAddressSpace(Geometry next, const IoctlAllocAsEx& params);
     std::shared_ptr<Tegra::MemoryManager> gmmu;
 
     struct IoctlNx2SyncpointShimInfo {

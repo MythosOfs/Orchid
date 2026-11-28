@@ -5,6 +5,7 @@
 // SPDX-FileCopyrightText: 2021 Skyline Team and Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -420,6 +421,50 @@ NvResult nvhost_as_gpu::Nx2GetSyncpointShimInfo(IoctlNx2SyncpointShimInfo& param
     return NvResult::Success;
 }
 
+std::optional<nvhost_as_gpu::Geometry> nvhost_as_gpu::PlanAddressSpace(
+    Geometry next, const IoctlAllocAsEx& params) {
+    if (params.big_page_size) {
+        if (!std::has_single_bit(params.big_page_size)) {
+            LOG_ERROR(Service_NVDRV, "Non power-of-2 big page size: {:#x}!", params.big_page_size);
+            return std::nullopt;
+        }
+
+        if ((params.big_page_size & VM::SUPPORTED_BIG_PAGE_SIZES) == 0) {
+            LOG_ERROR(Service_NVDRV, "Unsupported big page size: {:#x}!", params.big_page_size);
+            return std::nullopt;
+        }
+
+        next.big_page_size = params.big_page_size;
+        next.big_page_size_bits = static_cast<u32>(std::countr_zero(params.big_page_size));
+
+        next.va_range_start = params.big_page_size << VM::VA_START_SHIFT;
+    }
+
+    // If this is unspecified then default values should be used
+    if (params.va_range_start) {
+        next.va_range_start = params.va_range_start;
+        next.va_range_split = params.va_range_split;
+        next.va_range_end = params.va_range_end;
+        if (next.va_range_split == 0) {
+            // Switch 2 NvRm (flags 5, no big page size) asks for small pages over the whole range
+            // and then reserves 4 KiB VA up to 512 GiB. Keep a small big-page region past the end
+            // so both allocators stay valid.
+            next.va_range_split = next.va_range_end;
+            next.va_range_end += 4ULL << 30;
+            next.absolute_big_page_limit = true;
+            LOG_WARNING(Service_NVDRV, "No VA split given; small pages up to {:#x}", next.va_range_split);
+        }
+    }
+
+    if (next.va_range_start > next.va_range_split || next.va_range_split > next.va_range_end ||
+        (next.va_range_end >> VM::PAGE_SIZE_BITS) > std::numeric_limits<u32>::max()) {
+        LOG_ERROR(Service_NVDRV, "Invalid address space {:#x}/{:#x}/{:#x}", next.va_range_start,
+                  next.va_range_split, next.va_range_end);
+        return std::nullopt;
+    }
+    return next;
+}
+
 NvResult nvhost_as_gpu::AllocAsEx(IoctlAllocAsEx& params) {
     LOG_DEBUG(Service_NVDRV, "called, flags={:#x} big_page_size={:#x} va_range_start={:#x} va_range_end={:#x} va_range_split={:#x}", params.flags, params.big_page_size, params.va_range_start, params.va_range_end, params.va_range_split);
 
@@ -430,42 +475,19 @@ NvResult nvhost_as_gpu::AllocAsEx(IoctlAllocAsEx& params) {
         return NvResult::InvalidState;
     }
 
-    if (params.big_page_size) {
-        if (!std::has_single_bit(params.big_page_size)) {
-            LOG_ERROR(Service_NVDRV, "Non power-of-2 big page size: {:#x}!", params.big_page_size);
-            return NvResult::BadValue;
-        }
-
-        if ((params.big_page_size & VM::SUPPORTED_BIG_PAGE_SIZES) == 0) {
-            LOG_ERROR(Service_NVDRV, "Unsupported big page size: {:#x}!", params.big_page_size);
-            return NvResult::BadValue;
-        }
-
-        vm.big_page_size = params.big_page_size;
-        vm.big_page_size_bits = static_cast<u32>(std::countr_zero(params.big_page_size));
-
-        vm.va_range_start = params.big_page_size << VM::VA_START_SHIFT;
-    }
-
-    // If this is unspecified then default values should be used
-    if (params.va_range_start) {
-        vm.va_range_start = params.va_range_start;
-        vm.va_range_split = params.va_range_split;
-        vm.va_range_end = params.va_range_end;
-        if (vm.va_range_split == 0) {
-            // Switch 2 NvRm (flags 5, no big page size) asks for small pages over the whole range
-            // and then reserves 4 KiB VA up to 512 GiB. Keep a small big-page region past the end
-            // so both allocators stay valid.
-            vm.va_range_split = vm.va_range_end;
-            vm.va_range_end += 4ULL << 30;
-            vm.absolute_big_page_limit = true;
-            LOG_WARNING(Service_NVDRV, "No VA split given; small pages up to {:#x}", vm.va_range_split);
-        }
-    }
-
-    if ((vm.va_range_end >> VM::PAGE_SIZE_BITS) > std::numeric_limits<u32>::max()) {
+    const auto planned =
+        PlanAddressSpace({vm.big_page_size, vm.big_page_size_bits, vm.va_range_start,
+                          vm.va_range_split, vm.va_range_end, vm.absolute_big_page_limit},
+                         params);
+    if (!planned) {
         return NvResult::BadValue;
     }
+    vm.big_page_size = planned->big_page_size;
+    vm.big_page_size_bits = planned->big_page_size_bits;
+    vm.va_range_start = planned->va_range_start;
+    vm.va_range_split = planned->va_range_split;
+    vm.va_range_end = planned->va_range_end;
+    vm.absolute_big_page_limit = planned->absolute_big_page_limit;
 
     const u64 max_big_page_bits = Common::Log2Ceil(vm.va_range_end);
 
@@ -506,6 +528,10 @@ NvResult nvhost_as_gpu::AllocateSpace(IoctlAllocSpace& params) {
         ((params.flags & MappingFlags::Sparse) != MappingFlags::None)) {
         UNIMPLEMENTED_MSG("Sparse small pages are not implemented!");
         return NvResult::NotImplemented;
+    }
+
+    if (params.pages == 0) {
+        return NvResult::BadValue;
     }
 
     const u32 page_size_bits{params.page_size == VM::YUZU_PAGESIZE ? VM::PAGE_SIZE_BITS
@@ -580,6 +606,7 @@ void nvhost_as_gpu::FreeMappingLocked(u64 offset) noexcept {
             gmmu->Unmap(offset, mapping.size);
         }
         mapping_map.erase(offset);
+        map_buffer_offsets.erase(static_cast<s64>(offset));
     }
 }
 
@@ -739,11 +766,15 @@ NvResult nvhost_as_gpu::MapBufferEx(IoctlMapBufferEx& params) {
         }
 
         const bool use_big_pages = alloc->second.big_pages && big_page;
+        FreeMappingLocked(params.offset);
         if (!gmmu->Map(params.offset, device_address, size, Tegra::PTEKind(params.kind), use_big_pages)) {
             return NvResult::BadValue;
         }
 
-        alloc->second.mappings.push_back(params.offset);
+        if (std::ranges::find(alloc->second.mappings, params.offset) ==
+            alloc->second.mappings.end()) {
+            alloc->second.mappings.push_back(params.offset);
+        }
         mapping_map.insert_or_assign(params.offset, Mapping(params.handle, device_address, params.offset, size, true, use_big_pages, alloc->second.sparse));
     } else {
         auto& allocator{big_page ? *vm.big_page_allocator : *vm.small_page_allocator};
@@ -776,14 +807,13 @@ NvResult nvhost_as_gpu::MapBufferEx(IoctlMapBufferEx& params) {
 
 NvResult nvhost_as_gpu::UnmapBuffer(IoctlUnmapBuffer& params) {
     std::scoped_lock lock(mutex);
-    if (auto const offset_it = map_buffer_offsets.find(params.offset); offset_it != map_buffer_offsets.end()) {
+    if (map_buffer_offsets.contains(params.offset)) {
         LOG_DEBUG(Service_NVDRV, "called, offset={:#x}", params.offset);
         if (!vm.initialised) {
             return NvResult::BadValue;
         }
 
         FreeMappingLocked(params.offset);
-        map_buffer_offsets.erase(offset_it);
     }
     return NvResult::Success;
 }

@@ -32,3 +32,60 @@ surface clip. Targets and blit surfaces wider than the clip's right edge by
 padding only are looked up at the clip's width, so target and texture are one
 image. The clip has no dirty flag of its own, so targets are looked up again
 whenever its right edge moves.
+
+## Mapping runs, joins and aliases
+
+An image's backing is the list of GPU/device runs recorded when it is created.
+Every lookup that asks "which images share these bytes" walks those runs, not
+the device interval from the first page onwards: JoinImages searches the runs of
+the new image, so a layer that sits on a second, distant run is joined and its
+GPU-written content is copied in. GetFlushArea widens a flush only to the runs
+of an image that the flush hits; widening to the image's first and last device
+address flushed whole gaps between runs (1 GiB in the review case).
+
+Two linear images with the same address and pitch become aliases only when they
+map the same device bytes over their common range (SharesBacking). Otherwise the
+alias copy at the next PrepareImage would move one image's page into the other
+image's different backing.
+
+DownloadMemory writes images back oldest first and takes every GPU-modified image
+that shares bytes with one it picked, also outside the requested range. An alias
+group is flushed together: a newer image's bytes land last instead of being
+overwritten by an older alias, and an older alias does not stay GPU-modified to
+overwrite them in a later flush.
+
+When DownloadMemory finds an image it cannot write back (a page remapped since
+it was recorded), every older image in the list that shares device bytes with it
+is skipped and stays GPU-modified. Writing the older image would put its bytes
+where the newer, unwritable image holds the latest data.
+
+Deleting an image ends the alias copies into its older aliases. An older alias
+that is not GPU-modified holds no data beyond memory, and memory got the deleted
+image's bytes when it was written back. Such an alias is marked CPU-modified
+with modification tick 0: it reloads from memory on its next use and no longer
+donates its stale bytes to a new alias.
+
+WriteBackImage writes through an address space only where it still maps the
+image's recorded runs: every current run must lie inside a recorded run at the
+same device offset. A page unmapped since the image was recorded is skipped, the
+rest of the image still lands; a page remapped to other memory refuses the whole
+write, as before.
+
+A remap notification can arrive after the GPU thread already created images for
+the new mapping (the page table is published before the cache is told). Such an
+image's recorded runs equal the current translation; UnmapGPUMemory leaves it
+alone instead of marking it remapped and dropping its GPU data.
+
+WriteDmaCopy decides per destination image, not per copy piece: the written and
+GPU-held ranges are sorted and merged once, and each image view is checked with
+a binary search. The cost grows with pieces + views, not pieces × views × ranges.
+
+Known gap from upstream, tracked separately: when the image holding the newest
+data of a linear alias pair is remapped or unmapped on a page the older alias
+does not cover, its data never reaches memory: JoinImages drops a remapped
+GPU-modified image, UnmapMemory drops every image on an unmapped page, and a
+remapped image is CPU-modified, so IsSafeGpuCopy keeps it out of every download.
+The older alias's bytes surface instead. All three paths are unchanged from
+main. The memory-model test marks exactly the seeds that hit it (1269, 3328,
+4219, 4600, 6501, 6776, 6784, 7359, 7542, 7717, 7984, 8112, 8171) as known,
+with their exact failure.

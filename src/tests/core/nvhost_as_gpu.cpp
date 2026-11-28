@@ -1,11 +1,14 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdlib>
 #include <future>
 #include <limits>
 #include <map>
+#include <optional>
 #include <random>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -70,6 +73,50 @@ struct NvhostAsGpuTestAccess {
 
     static bool HasAllocation(const nvhost_as_gpu& device, GPUVAddr address) {
         return device.allocation_map.contains(address);
+    }
+
+    static u64 AllocationSize(const nvhost_as_gpu& device, GPUVAddr address) {
+        const auto it = device.allocation_map.find(address);
+        return it == device.allocation_map.end() ? 0 : it->second.size;
+    }
+
+    static size_t MappingCount(const nvhost_as_gpu& device) {
+        return device.mapping_map.size();
+    }
+
+    static bool BufferOffsetsAreMapped(const nvhost_as_gpu& device) {
+        return device.map_buffer_offsets.size() == device.mapping_map.size() &&
+               std::ranges::all_of(device.map_buffer_offsets, [&](s64 offset) {
+                   return device.mapping_map.contains(static_cast<u64>(offset));
+               });
+    }
+
+    using GeometryTuple = std::tuple<u32, u32, u64, u64, u64, bool, bool>;
+
+    static GeometryTuple Geometry(const nvhost_as_gpu& device) {
+        const auto& vm = device.vm;
+        return {vm.big_page_size,  vm.big_page_size_bits, vm.va_range_start,
+                vm.va_range_split, vm.va_range_end,       vm.absolute_big_page_limit,
+                vm.initialised};
+    }
+
+    static std::optional<GeometryTuple> Plan(u32 big_page_size, u64 start, u64 split, u64 end) {
+        AllocAsEx params{};
+        params.big_page_size = big_page_size;
+        params.va_range_start = start;
+        params.va_range_split = split;
+        params.va_range_end = end;
+        const nvhost_as_gpu::VM defaults{};
+        const auto planned = nvhost_as_gpu::PlanAddressSpace(
+            {defaults.big_page_size, defaults.big_page_size_bits, defaults.va_range_start,
+             defaults.va_range_split, defaults.va_range_end, defaults.absolute_big_page_limit},
+            params);
+        if (!planned) {
+            return std::nullopt;
+        }
+        return GeometryTuple{planned->big_page_size,  planned->big_page_size_bits,
+                             planned->va_range_start, planned->va_range_split,
+                             planned->va_range_end,   planned->absolute_big_page_limit, false};
     }
 
     static void RegisterSparse(nvhost_as_gpu& device, GPUVAddr gpu, DAddr backing) {
@@ -293,8 +340,68 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
         std::span<u8> bytes{reinterpret_cast<u8*>(&space), sizeof(space)};
         Ioctl command{};
         command.raw = 0xc0284109;
+        REQUIRE_FALSE(Access::Plan(space.big_page_size, space.va_range_start, space.va_range_split,
+                                   space.va_range_end));
         CHECK(module.Ioctl1(fresh_fd, command, bytes, bytes) == NvResult::BadValue);
         module.Close(fresh_fd);
+    }
+    SECTION("an address space plan keeps start, split and end in order and in range") {
+        using Geometry = std::tuple<u32, u32, u64, u64, u64, bool, bool>;
+        constexpr u64 four_gib = 4ULL << 30;
+        constexpr u64 last_page = u64{std::numeric_limits<u32>::max()} << 12;
+        CHECK(Access::Plan(0, 0, 0, 0) ==
+              Geometry{0x20000, 17, 0x8000000, u64{1} << 34, u64{1} << 37, false, false});
+        CHECK(Access::Plan(0x10000, 0, 0, 0) ==
+              Geometry{0x10000, 16, 0x4000000, u64{1} << 34, u64{1} << 37, false, false});
+        CHECK(Access::Plan(0x30000, 0, 0, 0) == std::nullopt);
+        CHECK(Access::Plan(0x40000, 0, 0, 0) == std::nullopt);
+        CHECK(Access::Plan(0, 0x100000, 0, u64{1} << 39) ==
+              Geometry{0x20000, 17, 0x100000, u64{1} << 39, (u64{1} << 39) + four_gib, true, false});
+        CHECK(Access::Plan(0, 0x100000, 0x100000, 0x100000) ==
+              Geometry{0x20000, 17, 0x100000, 0x100000, 0x100000, false, false});
+        CHECK(Access::Plan(0, 0x101000, 0x100000, 0x200000) == std::nullopt);
+        CHECK(Access::Plan(0, 0x100000, 0x201000, 0x200000) == std::nullopt);
+        CHECK(Access::Plan(0, 0x100000, 0x200000, last_page + 0xFFF).has_value());
+        CHECK(Access::Plan(0, 0x100000, 0x200000, last_page + 0x1000) == std::nullopt);
+        CHECK(Access::Plan(0, 0x100000, 0, last_page + 0xFFF - four_gib).has_value());
+        CHECK(Access::Plan(0, 0x100000, 0, last_page + 0x1000 - four_gib) == std::nullopt);
+        CHECK(Access::Plan(0, 0x100000, 0, ~u64{0} - 0x1000) == std::nullopt);
+    }
+    SECTION("a rejected address space leaves the geometry for the next attempt") {
+        const auto alloc_as = [&](auto as_fd, Access::AllocAsEx space) {
+            std::span<u8> bytes{reinterpret_cast<u8*>(&space), sizeof(space)};
+            Ioctl command{};
+            command.raw = 0xc0284109;
+            return module.Ioctl1(as_fd, command, bytes, bytes);
+        };
+        constexpr std::array<u32, 4> big_pages{0, 0x10000, 0x20000, 0x30000};
+        constexpr std::array<u64, 3> starts{0x100000, 0x8000000, u64{1} << 35};
+        constexpr std::array<u64, 3> splits{0, 0x200000, u64{1} << 34};
+        constexpr std::array<u64, 3> ends{(u64{1} << 44) + 0x1000, u64{1} << 45,
+                                          (u64{1} << 44) - 0x1000};
+        for (u32 seed = 1; seed <= 100; ++seed) {
+            std::mt19937 rng{seed};
+            const auto as_fd = module.Open("/dev/nvhost-as-gpu", session);
+            const auto as = module.GetDevice<Devices::nvhost_as_gpu>(as_fd);
+            const auto fresh = Access::Geometry(*as);
+            std::string log = fmt::format("seed {}: ", seed);
+            for (int attempt = 0; attempt < 3; ++attempt) {
+                Access::AllocAsEx space{};
+                space.big_page_size = big_pages[rng() % big_pages.size()];
+                space.va_range_start = starts[rng() % starts.size()];
+                space.va_range_split = splits[rng() % splits.size()];
+                space.va_range_end = ends[rng() % (space.va_range_split == 0 ? 3 : 2)];
+                log += fmt::format("{:#x} {:#x}/{:#x}/{:#x}; ", space.big_page_size,
+                                   space.va_range_start, space.va_range_split,
+                                   space.va_range_end);
+                INFO(log);
+                REQUIRE_FALSE(Access::Plan(space.big_page_size, space.va_range_start,
+                                           space.va_range_split, space.va_range_end));
+                CHECK(alloc_as(as_fd, space) == NvResult::BadValue);
+                REQUIRE(Access::Geometry(*as) == fresh);
+            }
+            module.Close(as_fd);
+        }
     }
     SECTION("random reservations and mappings match a reference allocator") {
         constexpr u32 small_begin = 0x100, small_end = 0x140, big_begin = 0x10, big_end = 0x30;
@@ -308,9 +415,15 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
         struct Reservation {
             u32 pages;
             bool big;
-            std::vector<u64> fixed_maps;
+            std::map<u64, u32> fixed_maps;
         };
-        for (u32 seed = 1; seed <= 400; ++seed) {
+        u32 first_seed = 1;
+        u32 sequences = 400;
+        if (const char* seed = std::getenv("ORCHID_NVHOST_MODEL_SEED")) {
+            first_seed = static_cast<u32>(std::strtoul(seed, nullptr, 0));
+            sequences = 1;
+        }
+        for (u32 seed = first_seed; seed < first_seed + sequences; ++seed) {
             std::mt19937 rng{seed};
             Access::ResetAllocators(*device, small_begin, small_end, big_begin, big_end);
             std::array<std::vector<bool>, 2> used{std::vector<bool>(small_end - small_begin),
@@ -345,6 +458,16 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
             };
             const auto check = [&] {
                 INFO(log);
+                size_t live = dynamic_maps.size();
+                for (const auto& [offset, reservation] : reservations) {
+                    INFO("reservation " << offset);
+                    REQUIRE(Access::AllocationSize(*device, offset) ==
+                            u64{reservation.pages} << bits(reservation.big));
+                    live += reservation.fixed_maps.size();
+                }
+                REQUIRE(Access::MappingCount(*device) == live);
+                REQUIRE(Access::BufferOffsetsAreMapped(*device));
+                REQUIRE(handle->pins == static_cast<s64>(1 + live));
                 for (const bool big : {false, true}) {
                     for (u32 index = 0; index < used[big].size(); ++index) {
                         INFO((big ? "big" : "small") << " page " << begin_of(big) + index);
@@ -370,7 +493,7 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
                 case 0: {
                     const bool big = rng() % 2 == 0;
                     Access::AllocSpace params{};
-                    params.pages = 1 + rng() % 4;
+                    params.pages = rng() % 9;
                     params.page_size = big ? big_size : 0x1000;
                     const bool sparse = big && rng() % 2 == 0;
                     const bool fixed = rng() % 2 == 0;
@@ -380,6 +503,13 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
                                           : Devices::MappingFlags::None);
                     const u64 span = used[big].size() + 2;
                     u64 page = begin_of(big) - 1 + rng() % span;
+                    if (params.pages == 0 && !reservations.empty()) {
+                        const auto& [offset, reservation] = *std::next(
+                            reservations.begin(), static_cast<s64>(rng() % reservations.size()));
+                        if (reservation.big == big) {
+                            page = offset >> bits(big);
+                        }
+                    }
                     const u32 kind = rng() % 4;
                     if (kind == 0) {
                         page += u64{1} << 32;
@@ -391,7 +521,9 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
                     const NvResult result = ioctl(0xc0184102, params);
                     log += fmt::format("-> {:#x}; ", params.offset);
                     INFO(log);
-                    if (fixed) {
+                    if (params.pages == 0) {
+                        REQUIRE(result != NvResult::Success);
+                    } else if (fixed) {
                         const bool valid = kind != 1 && range_free(big, page, params.pages);
                         REQUIRE((result == NvResult::Success) == valid);
                     } else if (result != NvResult::Success) {
@@ -448,24 +580,34 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
                 case 3: {
                     std::vector<u64> small;
                     for (const auto& [offset, reservation] : reservations) {
-                        if (!reservation.big && reservation.fixed_maps.empty()) {
+                        if (!reservation.big) {
                             small.push_back(offset);
                         }
                     }
                     if (small.empty()) {
                         break;
                     }
-                    const u64 target = small[rng() % small.size()];
+                    const u64 start = small[rng() % small.size()];
+                    auto& reservation = reservations[start];
+                    u64 target = start + 0x1000 * (rng() % reservation.pages);
+                    if (!reservation.fixed_maps.empty() && rng() % 3 == 0) {
+                        target = std::next(reservation.fixed_maps.begin(),
+                                           static_cast<s64>(rng() % reservation.fixed_maps.size()))
+                                     ->first;
+                    }
+                    const u32 room = (std::min)(
+                        4U, reservation.pages - static_cast<u32>((target - start) >> 12));
                     Access::Map params{};
                     params.handle = handle->id;
                     params.flags = Devices::MappingFlags::Fixed;
-                    params.mapping_size = 0x1000;
+                    params.mapping_size = 0x1000 * (1 + rng() % room);
                     params.offset = static_cast<s64>(target);
-                    auto& reservation = reservations[target];
-                    log += fmt::format("map fixed {:#x}; ", params.offset);
+                    log += fmt::format("map fixed {:#x}+{:#x}; ", params.offset,
+                                       params.mapping_size);
                     INFO(log);
                     REQUIRE(map(params) == NvResult::Success);
-                    reservation.fixed_maps.push_back(static_cast<u64>(params.offset));
+                    reservation.fixed_maps[target] =
+                        static_cast<u32>(params.mapping_size >> 12);
                     break;
                 }
                 default: {
@@ -479,15 +621,22 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
                         dynamic_maps.erase(it);
                         break;
                     }
+                    std::vector<Reservation*> with_maps;
                     for (auto& [offset, reservation] : reservations) {
                         if (!reservation.fixed_maps.empty()) {
-                            log += fmt::format("unmap fixed {:#x}; ", reservation.fixed_maps.back());
-                            INFO(log);
-                            REQUIRE(unmap(reservation.fixed_maps.back()) == NvResult::Success);
-                            reservation.fixed_maps.pop_back();
-                            break;
+                            with_maps.push_back(&reservation);
                         }
                     }
+                    if (with_maps.empty()) {
+                        break;
+                    }
+                    auto& fixed_maps = with_maps[rng() % with_maps.size()]->fixed_maps;
+                    const auto it = std::next(fixed_maps.begin(),
+                                              static_cast<s64>(rng() % fixed_maps.size()));
+                    log += fmt::format("unmap fixed {:#x}; ", it->first);
+                    INFO(log);
+                    REQUIRE(unmap(it->first) == NvResult::Success);
+                    fixed_maps.erase(it);
                     break;
                 }
                 }
@@ -502,6 +651,8 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
                 REQUIRE(free_space(offset, reservation.pages, reservation.big) == NvResult::Success);
                 mark(reservation.big, offset >> bits(reservation.big), reservation.pages, false);
             }
+            dynamic_maps.clear();
+            reservations.clear();
             check();
             CHECK(handle->pins == 1);
         }

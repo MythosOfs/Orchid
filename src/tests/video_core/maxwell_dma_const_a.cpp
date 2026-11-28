@@ -13,6 +13,7 @@
 #include "core/hle/kernel/k_page_table.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/memory.h"
+#include "tests/core/system_test_context.h"
 #include "video_core/gpu.h"
 #include "video_core/engines/maxwell_dma.h"
 #include "video_core/engines/maxwell_dma_const_a.h"
@@ -84,6 +85,7 @@ struct DmaFixture {
     static constexpr u64 phys = 0x80000, guest = 0x200000, dev_base = 0x40000;
     static constexpr u64 guest_span = 0x200000;
 
+    ScopedSystemTestContext context;
     Core::System system;
     std::unique_ptr<Kernel::KProcess> process;
     std::unique_ptr<Tegra::MaxwellDeviceMemoryManager> device;

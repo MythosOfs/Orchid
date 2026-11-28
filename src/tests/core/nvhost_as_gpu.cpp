@@ -229,9 +229,16 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
 
         sparse.flags = Devices::MappingFlags::Sparse;
         sparse.offset = 0;
+        sparse.pages = 0x8000;
+        CHECK(module.Ioctl1(fd, command, bytes, bytes) == NvResult::BadValue);
+
+        sparse.flags = Devices::MappingFlags::None;
+        sparse.pages = 1;
         REQUIRE(module.Ioctl1(fd, command, bytes, bytes) == NvResult::Success);
         CHECK(sparse.offset == 0x200000);
         CHECK(Access::HasAllocation(*device, 0x200000));
+        sparse.pages = 0x10000 - 0x11;
+        CHECK(module.Ioctl1(fd, command, bytes, bytes) == NvResult::Success);
     }
     SECTION("a remap inside a big page is rejected and keeps the page translation") {
         constexpr u64 page = 0x20000;

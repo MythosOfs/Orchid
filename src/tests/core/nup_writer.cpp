@@ -970,6 +970,34 @@ TEST_CASE("NUP preserves edition control metadata and legacy DLC ownership", "[n
             }) == Loader::ResultStatus::ErrorNUPBadFormat);
 }
 
+TEST_CASE("NUP titles a Switch 1 subprogram from its update control metadata", "[nup]") {
+    constexpr u64 Switch1 = 0x0100ABCD00010001ULL;
+    TempDir t;
+    const auto root = t.path / "Game";
+    const auto put_title = [](const fs::path& path, std::string_view name) {
+        FileSys::NACP control;
+        std::copy(name.begin(), name.end(),
+                  control.raw.language_entries.language_entries[0].application_name.begin());
+        const auto bytes = control.GetRawBytes();
+        Put(path, std::string_view{reinterpret_cast<const char*>(bytes.data()), bytes.size()});
+    };
+    Put(root / "base/exefs/main", "base main");
+    Put(root / "base/exefs/main.npdm", Npdm(Switch1));
+    Put(root / "base/romfs/base.bin", "base data");
+    put_title(root / "base/control/control.nacp", "Base title");
+    Put(root / "updates/65536/exefs/main", "update main");
+    Put(root / "updates/65536/exefs/main.npdm", Npdm(Switch1));
+    Put(root / "updates/65536/romfs/update.bin", "update data");
+    put_title(root / "updates/65536/control/control.nacp", "Update title");
+    const auto archive = t.path / "Game.nup";
+    REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+    FileSys::RealVfsFilesystem real;
+    Loader::AppLoader_NUP loader{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+    std::string title;
+    REQUIRE(loader.ReadTitle(title) == Loader::ResultStatus::Success);
+    CHECK(title == "Update title");
+}
+
 TEST_CASE("NUP packs the preferred edition program with its family DLC", "[nup]") {
     TempDir t;
     const auto root = t.path / "Game";

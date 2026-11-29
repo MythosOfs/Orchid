@@ -94,6 +94,14 @@ public:
     bool HasDynamicVertexInput() const noexcept { return key.state.dynamic_vertex_input; }
     /// Hash of a stage's program (0 for an unused stage).
     [[nodiscard]] u64 UniqueHash(size_t stage) const noexcept { return key.unique_hashes[stage]; }
+    VkColorComponentFlags ColorOutputMask(size_t render_target) const noexcept {
+        return (color_output_mask >> (render_target * 4)) & 0xF;
+    }
+
+    u32 ColorOutputMask() const noexcept {
+        return color_output_mask;
+    }
+
     bool SupportsAlphaToCoverage() const noexcept {
         return fragment_has_color0_output;
     }
@@ -198,6 +206,7 @@ private:
     size_t num_image_elements{};
     u32 num_textures{};
     bool fragment_has_color0_output{};
+    u32 color_output_mask{};
 
     vk::DescriptorSetLayout descriptor_set_layout;
     DescriptorAllocator descriptor_allocator;

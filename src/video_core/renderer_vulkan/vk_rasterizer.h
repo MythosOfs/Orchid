@@ -260,6 +260,7 @@ private:
     u32 draw_counter = 0;
     /// Set by PrepareDraw while it configures a draw (DynamicStatePipeline).
     GraphicsPipeline* draw_pipeline = nullptr;
+    u32 last_color_output_mask{};
     bool mesh_draw{}; ///< the draw being prepared uses a task/mesh pipeline
 };
 

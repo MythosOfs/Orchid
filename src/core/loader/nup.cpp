@@ -407,7 +407,7 @@ AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_, std::optional<std::size
             return program;
         }
         const bool edition_update = nup->IsEditionUpdate(*update_index);
-        const bool matches_platform = (base_title_id >> 56) == (edition_update ? 4 : 1);
+        const bool matches_platform = (base_title_id >> 56) == (edition_update ? 4u : 1u);
         const bool ordinary_base = !edition_update && patch.title_id == base_title_id &&
                                    base_title_id == FileSys::GetBaseTitleID(base_title_id);
         return matches_platform || ordinary_base ? patch : program;

@@ -631,10 +631,10 @@ struct AppLoader_NX::Impl {
             const auto update = FileSys::NxSnapshotDirectory(session, patch);
             if (!update)
                 return nullptr;
-            for (const auto& file : update->GetFiles()) {
-                if (std::ranges::find(files, file->GetName(), &FileSys::VfsFile::GetName) ==
+            for (const auto& update_file : update->GetFiles()) {
+                if (std::ranges::find(files, update_file->GetName(), &FileSys::VfsFile::GetName) ==
                     files.end())
-                    files.push_back(file);
+                    files.push_back(update_file);
             }
         }
         std::erase_if(files, [](const FileSys::VirtualFile& entry) {

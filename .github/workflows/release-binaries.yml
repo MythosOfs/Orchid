@@ -545,7 +545,7 @@ jobs:
         run: |
           if command -v ccache > /dev/null; then ccache --zero-stats; else sccache --zero-stats; fi
           SECONDS=0
-          cmake --build build/release --target yuzu yuzu-cmd --parallel
+          cmake --build build/release --target yuzu yuzu-cmd --parallel -- -k 0
           echo "Build (${{ matrix.platform }}): ${SECONDS}s" >> "$GITHUB_STEP_SUMMARY"
           echo '```text' >> "$GITHUB_STEP_SUMMARY"
           if command -v ccache > /dev/null; then ccache --show-stats; else sccache --show-stats; fi | tee -a "$GITHUB_STEP_SUMMARY"

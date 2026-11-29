@@ -1067,9 +1067,9 @@ bool MemoryManager::GetSubmappedRangeImpl(GPUVAddr gpu_addr, std::size_t size, b
             last_segment = std::nullopt;
         }
     };
-    const auto device_span_valid = [&split, &old_page_addr, &valid,
-                                    device_limit](GPUVAddr base_gpu, DAddr dev_addr_base,
-                                                  std::size_t copy_amount) {
+    [[maybe_unused]] const auto device_span_valid = [&split, &old_page_addr, &valid, device_limit](
+                                                        GPUVAddr base_gpu, DAddr dev_addr_base,
+                                                        std::size_t copy_amount) {
         if (dev_addr_base < device_limit && copy_amount <= device_limit - dev_addr_base) {
             return true;
         }

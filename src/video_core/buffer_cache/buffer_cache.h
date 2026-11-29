@@ -726,6 +726,40 @@ void BufferCache<P>::BindHostGeometryBuffers(bool is_indexed) {
 }
 
 template <class P>
+bool BufferCache<P>::CanBindStageTextureBuffers(size_t stage) {
+    return CanBindTextureBuffers(channel_state->enabled_texture_buffers[stage],
+                                 channel_state->texture_buffers[stage]);
+}
+
+template <class P>
+bool BufferCache<P>::CanBindComputeTextureBuffers() {
+    return CanBindTextureBuffers(channel_state->enabled_compute_texture_buffers,
+                                 channel_state->compute_texture_buffers);
+}
+
+template <class P>
+bool BufferCache<P>::CanBindTextureBuffers(u32 enabled,
+                                           std::span<const TextureBufferBinding> bindings) {
+    if constexpr (requires(Buffer& buffer) {
+                      runtime.CanBindTextureBuffer(buffer, u32{}, u32{}, PixelFormat{},
+                                                   TexelBufferUse{});
+                  }) {
+        bool legal = true;
+        ForEachEnabledBit(enabled, [&](u32 index) {
+            const TextureBufferBinding& binding = bindings[index];
+            Buffer& buffer = slot_buffers[binding.buffer_id];
+            if (!runtime.CanBindTextureBuffer(buffer, buffer.Offset(binding.device_addr),
+                                              binding.size, binding.format, binding.use)) {
+                legal = false;
+            }
+        });
+        return legal;
+    } else {
+        return true;
+    }
+}
+
+template <class P>
 void BufferCache<P>::BindHostStageBuffers(size_t stage) {
     BindHostGraphicsUniformBuffers(stage);
     BindHostGraphicsStorageBuffers(stage);
@@ -817,14 +851,14 @@ void BufferCache<P>::UnbindGraphicsTextureBuffers(size_t stage) {
 template <class P>
 void BufferCache<P>::BindGraphicsTextureBuffer(size_t stage, size_t tbo_index, GPUVAddr gpu_addr,
                                                u32 size, PixelFormat format, bool is_written,
-                                               bool is_image) {
+                                               bool is_image, TexelBufferUse use) {
     channel_state->enabled_texture_buffers[stage] |= 1U << tbo_index;
     channel_state->written_texture_buffers[stage] |= (is_written ? 1U : 0U) << tbo_index;
     if constexpr (SEPARATE_IMAGE_BUFFERS_BINDINGS) {
         channel_state->image_texture_buffers[stage] |= (is_image ? 1U : 0U) << tbo_index;
     }
     channel_state->texture_buffers[stage][tbo_index] =
-        GetTextureBufferBinding(gpu_addr, size, format);
+        GetTextureBufferBinding(gpu_addr, size, format, use);
 }
 
 template <class P>
@@ -938,7 +972,8 @@ void BufferCache<P>::UnbindComputeTextureBuffers() {
 
 template <class P>
 void BufferCache<P>::BindComputeTextureBuffer(size_t tbo_index, GPUVAddr gpu_addr, u32 size,
-                                              PixelFormat format, bool is_written, bool is_image) {
+                                              PixelFormat format, bool is_written, bool is_image,
+                                              TexelBufferUse use) {
     if (tbo_index >= channel_state->compute_texture_buffers.size()) [[unlikely]] {
         LOG_ERROR(HW_GPU, "Texture buffer index {} exceeds maximum texture buffer count",
                   tbo_index);
@@ -950,7 +985,7 @@ void BufferCache<P>::BindComputeTextureBuffer(size_t tbo_index, GPUVAddr gpu_add
         channel_state->image_compute_texture_buffers |= (is_image ? 1U : 0U) << tbo_index;
     }
     channel_state->compute_texture_buffers[tbo_index] =
-        GetTextureBufferBinding(gpu_addr, size, format);
+        GetTextureBufferBinding(gpu_addr, size, format, use);
 }
 
 template <class P>
@@ -1842,7 +1877,7 @@ void BufferCache<P>::BindHostGraphicsTextureBuffers(size_t stage) {
                 runtime.BindTextureBuffer(buffer, offset, size, format);
             }
         } else {
-            runtime.BindTextureBuffer(buffer, offset, size, format);
+            runtime.BindTextureBuffer(buffer, offset, size, format, binding.use);
         }
     });
 }
@@ -2028,7 +2063,7 @@ void BufferCache<P>::BindHostComputeTextureBuffers() {
                 runtime.BindTextureBuffer(buffer, offset, size, format);
             }
         } else {
-            runtime.BindTextureBuffer(buffer, offset, size, format);
+            runtime.BindTextureBuffer(buffer, offset, size, format, binding.use);
         }
     });
 }
@@ -3401,20 +3436,21 @@ Binding BufferCache<P>::ResolveStorageBufferBinding(
 
 template <class P>
 TextureBufferBinding BufferCache<P>::GetTextureBufferBinding(GPUVAddr gpu_addr, u32 size,
-                                                             PixelFormat format) {
+                                                             PixelFormat format,
+                                                             TexelBufferUse use) {
     const std::optional<DAddr> device_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
     TextureBufferBinding binding;
     if (!device_addr || size == 0) {
         binding.device_addr = 0;
         binding.size = 0;
         binding.buffer_id = NULL_BUFFER_ID;
-        binding.format = PixelFormat::Invalid;
     } else {
         binding.device_addr = *device_addr;
         binding.size = size;
         binding.buffer_id = BufferId{};
-        binding.format = format;
     }
+    binding.format = format;
+    binding.use = use;
     return binding;
 }
 

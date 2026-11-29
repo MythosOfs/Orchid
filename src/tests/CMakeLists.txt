@@ -289,6 +289,10 @@ target_compile_definitions(tests PRIVATE ORCHID_EXPECT_DIR="${CMAKE_CURRENT_SOUR
 target_compile_definitions(tests PRIVATE
     ORCHID_NX_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/core/nx_fixtures")
 
+# Pipeline ordering tests read the Vulkan sources: the pipelines need a device to run.
+target_compile_definitions(tests PRIVATE
+    ORCHID_VIDEO_CORE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../video_core")
+
 add_test(NAME tests COMMAND tests)
 add_test(NAME service_auto_stub COMMAND tests "[service]")
 add_test(NAME kernel_finish_termination COMMAND tests "[finish_termination]")

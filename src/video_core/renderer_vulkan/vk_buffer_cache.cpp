@@ -33,6 +33,27 @@
 
 namespace Vulkan {
 namespace {
+struct TexelBufferHost {
+    const Device& device;
+
+    VkFormat TexelBufferFormat(VideoCore::Surface::PixelFormat format) const {
+        return MaxwellToVK::SurfaceFormat(device, FormatType::Buffer, false, format).format;
+    }
+    bool SupportsTexelBuffer(VkFormat format, VkFormatFeatureFlags features) const {
+        return device.IsFormatSupported(format, features, FormatType::Buffer);
+    }
+    bool HasNullDescriptor() const {
+        return device.HasNullDescriptor();
+    }
+    u64 TexelBufferAlignment(u32 block_size) const {
+        return device.GetTexelBufferOffsetAlignment(block_size % 3 == 0 ? block_size / 3
+                                                                        : block_size);
+    }
+    u32 MaxTexelBufferElements() const {
+        return device.GetMaxTexelBufferElements();
+    }
+};
+
 VkBufferCopy MakeBufferCopy(const VideoCommon::BufferCopy& copy) {
     return VkBufferCopy{
         .srcOffset = copy.src_offset,
@@ -440,80 +461,30 @@ void BufferCacheRuntime::FlushStagingBuffer(const StagingBufferRef& ref) {
     staging_pool.FlushUpload(ref);
 }
 
-VkFormat BufferCacheRuntime::TexelBufferFormat(VideoCore::Surface::PixelFormat format) const {
-    return MaxwellToVK::SurfaceFormat(device, FormatType::Buffer, false, format).format;
-}
-
 void BufferCacheRuntime::BindTextureBuffer(Buffer& buffer, u32 offset, u32 size,
-                                           VideoCore::Surface::PixelFormat format) {
-    if (format == VideoCore::Surface::PixelFormat::Invalid) {
-        format = VideoCore::Surface::PixelFormat::R8_UNORM;
-    }
-    constexpr VkFormatFeatureFlags features =
-        VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT | VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT;
-    const VkFormat host_format = TexelBufferFormat(format);
-    const u32 block_size = vkuFormatTexelBlockSize(host_format);
-    const bool null_descriptor = device.HasNullDescriptor();
-    Buffer* const dummy = null_descriptor ? nullptr : &NullTexelBuffer();
-    TexelBufferRequest request{
-        .unmapped = buffer.IsNull(),
-        .descriptor_buffer = guest_descriptor_queue.UsesDescriptorBuffer(),
-        .null_descriptor = null_descriptor,
-        .format_supported = device.IsFormatSupported(host_format, features, FormatType::Buffer),
-        .offset = offset,
-        .size = size,
-        .buffer_size = buffer.SizeBytes(),
-        .address = buffer.DeviceAddress(),
-        .dummy_address = dummy ? dummy->DeviceAddress() : 0,
-        .alignment =
-            device.GetTexelBufferOffsetAlignment(block_size % 3 == 0 ? block_size / 3 : block_size),
-        .block_size = block_size,
-        .texels_per_block = vkuFormatTexelsPerBlock(host_format),
-        .max_elements = device.GetMaxTexelBufferElements(),
-    };
-    TexelBufferDescriptor choice = ChooseTexelBufferDescriptor(request);
-    if (choice.source == TexelBufferSource::Guest) {
-        if (request.descriptor_buffer) {
-            guest_descriptor_queue.AddTexelBuffer(VK_NULL_HANDLE, request.address, choice.offset,
-                                                  choice.range, host_format);
-            return;
-        }
-        if (const VkBufferView view = buffer.View(choice.offset, choice.range, host_format)) {
-            guest_descriptor_queue.AddTexelBuffer(view);
-            return;
-        }
-        request.unmapped = true;
-        choice = ChooseTexelBufferDescriptor(request);
-    } else if (!request.unmapped) {
+                                           VideoCore::Surface::PixelFormat format,
+                                           VideoCommon::TexelBufferUse use) {
+    const TexelBufferSource source =
+        WriteTexelBufferDescriptor(TexelBufferHost{device}, guest_descriptor_queue, buffer,
+                                   NullTexelBuffer(), offset, size, format, use);
+    if (source != TexelBufferSource::Guest && !buffer.IsNull()) {
         static std::atomic<u32> logged{};
         if (logged.fetch_add(1, std::memory_order_relaxed) < 32) {
             LOG_ERROR(Render_Vulkan,
                       "Invalid texel buffer binding: format={} offset={} size={} buffer_size={} "
-                      "address={:#x} alignment={} max_elements={}",
-                      host_format, offset, size, request.buffer_size, request.address,
-                      request.alignment, request.max_elements);
+                      "address={:#x} storage={} atomic={}",
+                      format, offset, size, buffer.SizeBytes(), buffer.DeviceAddress(),
+                      use.storage, use.atomic);
         }
     }
-    switch (choice.source) {
-    case TexelBufferSource::NullDescriptor:
-        guest_descriptor_queue.AddTexelBuffer(VK_NULL_HANDLE, 0, 0, 0, VK_FORMAT_UNDEFINED);
-        return;
-    case TexelBufferSource::Dummy:
-        if (request.descriptor_buffer) {
-            guest_descriptor_queue.AddTexelBuffer(VK_NULL_HANDLE, request.dummy_address, 0,
-                                                  choice.range, host_format);
-            return;
-        }
-        if (const VkBufferView view = dummy->View(0, choice.range, host_format)) {
-            guest_descriptor_queue.AddTexelBuffer(view);
-            return;
-        }
-        break;
-    case TexelBufferSource::Guest:
-    case TexelBufferSource::None:
-        break;
-    }
-    guest_descriptor_queue.RejectTexelBuffer();
+}
+
+bool BufferCacheRuntime::CanBindTextureBuffer(Buffer& buffer, u32 offset, u32 size,
+                                              VideoCore::Surface::PixelFormat format,
+                                              VideoCommon::TexelBufferUse use) {
+    TexelBufferProbe probe{guest_descriptor_queue.UsesDescriptorBuffer()};
+    return WriteTexelBufferDescriptor(TexelBufferHost{device}, probe, buffer, NullTexelBuffer(),
+                                      offset, size, format, use) != TexelBufferSource::None;
 }
 
 Buffer& BufferCacheRuntime::NullTexelBuffer() {

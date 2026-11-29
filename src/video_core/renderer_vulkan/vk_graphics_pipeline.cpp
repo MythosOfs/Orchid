@@ -385,6 +385,10 @@ void GraphicsPipeline::AddTransition(GraphicsPipeline* transition) {
 
 template <typename Spec>
 bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
+    if (descriptor_set_layout && uses_descriptor_buffer &&
+        !descriptor_buffer_ring.CanAllocate(descriptor_buffer_layout.size)) {
+        return false;
+    }
     boost::container::small_vector<VideoCommon::ImageViewInOut, 64> views;
     boost::container::small_vector<VideoCommon::SamplerId, 64> samplers;
     views.reserve(num_image_elements);
@@ -528,7 +532,7 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
                 }
                 buffer_cache.BindGraphicsTextureBuffer(stage, index, image_view.GpuAddr(),
                                                        image_view.BufferSize(), format,
-                                                       is_written, is_image);
+                                                       is_written, is_image, TexelBufferUseOf(desc));
                 ++index;
                 ++texture_buffer_it;
             }
@@ -577,12 +581,20 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     {
         Profile::Scope scope{Profile::Zone::UpdateBuffers};
         buffer_cache.UpdateGraphicsBuffers(is_indexed);
-        buffer_cache.BindHostGeometryBuffers(is_indexed);
     }
 
     {
         Profile::Scope scope{Profile::Zone::DescriptorAcquire};
         guest_descriptor_queue.Acquire(scheduler, num_descriptor_entries, uses_descriptor_buffer);
+    }
+    for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
+        if (Spec::enabled_stages[stage] && !buffer_cache.CanBindStageTextureBuffers(stage)) {
+            return false;
+        }
+    }
+    {
+        Profile::Scope scope{Profile::Zone::UpdateBuffers};
+        buffer_cache.BindHostGeometryBuffers(is_indexed);
     }
 
     RescalingPushConstant rescaling;
@@ -664,10 +676,6 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
         } else {
             const DescriptorBufferRing::Allocation alloc{
                 descriptor_buffer_ring.Allocate(scheduler, descriptor_buffer_layout.size)};
-            if (!alloc.host) {
-                LOG_DEBUG(Render_Vulkan, "Failed to reserve descriptor memory, skipping draw");
-                return false;
-            }
             WriteDescriptorBuffer(device, descriptor_buffer_layout, entries, alloc.host);
             descriptor_buffer_offset = alloc.offset;
             descriptor_buffer_chunk = alloc.chunk;
@@ -1159,7 +1167,7 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
         .requiredSubgroupSize = GuestWarpSize,
     };
     static_vector<VkPipelineShaderStageCreateInfo, 5> shader_stages;
-    for (size_t stage = 0; stage < Maxwell::MaxShaderStage; ++stage) {
+    for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
         if (!(*spv_modules)[stage]) {
             continue;
         }

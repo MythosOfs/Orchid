@@ -285,7 +285,11 @@ public:
     }
 
     void BindTextureBuffer(Buffer& buffer, u32 offset, u32 size,
-                           VideoCore::Surface::PixelFormat format);
+                           VideoCore::Surface::PixelFormat format, VideoCommon::TexelBufferUse use);
+
+    [[nodiscard]] bool CanBindTextureBuffer(Buffer& buffer, u32 offset, u32 size,
+                                            VideoCore::Surface::PixelFormat format,
+                                            VideoCommon::TexelBufferUse use);
 
     bool ShouldLimitDynamicStorageBuffers() const {
         return limit_dynamic_storage_buffers;
@@ -304,8 +308,6 @@ private:
             guest_descriptor_queue.AddBuffer(handle, buffer.DeviceAddress(), offset, size);
         }
     }
-
-    VkFormat TexelBufferFormat(VideoCore::Surface::PixelFormat format) const;
 
     void ReserveNullBuffer();
     vk::Buffer CreateNullBuffer();

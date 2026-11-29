@@ -304,7 +304,8 @@ void MemoryManager::BindRasterizer(VideoCore::RasterizerInterface* rasterizer_) 
     rasterizer = rasterizer_;
 }
 
-bool MemoryManager::Map(GPUVAddr gpu_addr, DAddr dev_addr, std::size_t size, PTEKind kind, bool is_big_pages) {
+bool MemoryManager::CanMap(GPUVAddr gpu_addr, DAddr dev_addr, std::size_t size,
+                           bool is_big_pages) const {
     constexpr DAddr device_limit = DAddr{1} << MaxwellDeviceMemoryManager::AS_BITS;
     const u64 granularity = is_big_pages ? big_page_size : page_size;
     const DAddr floor_dev = dev_addr & ~DAddr{0xFFF};
@@ -319,6 +320,21 @@ bool MemoryManager::Map(GPUVAddr gpu_addr, DAddr dev_addr, std::size_t size, PTE
                   "device space",
                   gpu_addr, size, dev_addr, device_limit);
         return false;
+    }
+    if (!IsWithinGPUAddressRange(gpu_addr) || size > address_space_size - gpu_addr) {
+        LOG_ERROR(HW_GPU, "GPU mapping {:#x}+{:#x} is outside the {:#x}-byte address space",
+                  gpu_addr, size, address_space_size);
+        return false;
+    }
+    return true;
+}
+
+bool MemoryManager::Map(GPUVAddr gpu_addr, DAddr dev_addr, std::size_t size, PTEKind kind, bool is_big_pages) {
+    if (!CanMap(gpu_addr, dev_addr, size, is_big_pages)) {
+        return false;
+    }
+    if (size == 0) {
+        return true;
     }
     if (is_big_pages)
         return BigPageTableOp(gpu_addr, dev_addr, size, kind, EntryType::Mapped);

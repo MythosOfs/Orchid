@@ -183,6 +183,8 @@ public:
     [[nodiscard]] boost::container::small_vector<SubmappedCopyPiece, 32>
     GetSubmappedCopyPieces(GPUVAddr src_gpu, GPUVAddr dst_gpu, std::size_t size) const;
 
+    bool CanMap(GPUVAddr gpu_addr, DAddr dev_addr, std::size_t size,
+                bool is_big_pages = true) const;
     bool Map(GPUVAddr gpu_addr, DAddr dev_addr, std::size_t size,
                  PTEKind kind = PTEKind::INVALID, bool is_big_pages = true);
     bool MapSparse(GPUVAddr gpu_addr, std::size_t size, bool is_big_pages = true);

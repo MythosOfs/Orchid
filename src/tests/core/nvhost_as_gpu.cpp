@@ -430,6 +430,7 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
                                                   std::vector<bool>(big_end - big_begin)};
             std::map<u64, Reservation> reservations;
             std::map<u64, u32> dynamic_maps;
+            std::map<GPUVAddr, std::optional<DAddr>> translations;
             std::string log = fmt::format("seed {}: ", seed);
             const auto bits = [](bool big) { return big ? 17U : 12U; };
             const auto begin_of = [&](bool big) { return big ? big_begin : small_begin; };
@@ -456,8 +457,19 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
                     used[big][page - begin_of(big) + index] = taken;
                 }
             };
+            const auto publish = [&](u64 offset, u32 pages, bool mapped) {
+                for (u32 index = 0; index < pages; ++index) {
+                    translations[offset + index * 0x1000] =
+                        mapped ? std::optional<DAddr>{handle->d_address + index * 0x1000}
+                               : std::nullopt;
+                }
+            };
             const auto check = [&] {
                 INFO(log);
+                for (const auto& [address, expected] : translations) {
+                    INFO("translation of " << address);
+                    REQUIRE(memory->GpuToCpuAddress(address) == expected);
+                }
                 size_t live = dynamic_maps.size();
                 for (const auto& [offset, reservation] : reservations) {
                     INFO("reservation " << offset);
@@ -555,6 +567,9 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
                             NvResult::Success);
                     mark(reservation.big, offset >> bits(reservation.big), reservation.pages,
                          false);
+                    for (const auto& [map_offset, pages] : reservation.fixed_maps) {
+                        publish(map_offset, pages, false);
+                    }
                     reservations.erase(it);
                     break;
                 }
@@ -575,6 +590,7 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
                     REQUIRE(range_free(false, page, pages));
                     mark(false, page, pages, true);
                     dynamic_maps[static_cast<u64>(params.offset)] = pages;
+                    publish(static_cast<u64>(params.offset), pages, true);
                     break;
                 }
                 case 3: {
@@ -602,12 +618,23 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
                     params.flags = Devices::MappingFlags::Fixed;
                     params.mapping_size = 0x1000 * (1 + rng() % room);
                     params.offset = static_cast<s64>(target);
-                    log += fmt::format("map fixed {:#x}+{:#x}; ", params.offset,
-                                       params.mapping_size);
+                    const bool beyond_device = rng() % 4 == 0;
+                    params.buffer_offset = beyond_device ? static_cast<s64>(device_limit) : 0;
+                    log += fmt::format("map fixed {:#x}+{:#x}{}; ", params.offset,
+                                       params.mapping_size, beyond_device ? " beyond device" : "");
                     INFO(log);
+                    if (beyond_device) {
+                        REQUIRE(map(params) == NvResult::BadValue);
+                        break;
+                    }
                     REQUIRE(map(params) == NvResult::Success);
-                    reservation.fixed_maps[target] =
-                        static_cast<u32>(params.mapping_size >> 12);
+                    if (const auto old = reservation.fixed_maps.find(target);
+                        old != reservation.fixed_maps.end()) {
+                        publish(target, old->second, false);
+                    }
+                    const u32 pages = static_cast<u32>(params.mapping_size >> 12);
+                    reservation.fixed_maps[target] = pages;
+                    publish(target, pages, true);
                     break;
                 }
                 default: {
@@ -618,6 +645,7 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
                         INFO(log);
                         REQUIRE(unmap(it->first) == NvResult::Success);
                         mark(false, it->first >> 12, it->second, false);
+                        publish(it->first, it->second, false);
                         dynamic_maps.erase(it);
                         break;
                     }
@@ -636,6 +664,7 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
                     log += fmt::format("unmap fixed {:#x}; ", it->first);
                     INFO(log);
                     REQUIRE(unmap(it->first) == NvResult::Success);
+                    publish(it->first, it->second, false);
                     fixed_maps.erase(it);
                     break;
                 }
@@ -645,11 +674,15 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
             for (const auto& [offset, pages] : dynamic_maps) {
                 REQUIRE(unmap(offset) == NvResult::Success);
                 mark(false, offset >> 12, pages, false);
+                publish(offset, pages, false);
             }
             for (const auto& [offset, reservation] : reservations) {
                 INFO(log);
                 REQUIRE(free_space(offset, reservation.pages, reservation.big) == NvResult::Success);
                 mark(reservation.big, offset >> bits(reservation.big), reservation.pages, false);
+                for (const auto& [map_offset, pages] : reservation.fixed_maps) {
+                    publish(map_offset, pages, false);
+                }
             }
             dynamic_maps.clear();
             reservations.clear();
@@ -698,6 +731,13 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
         CHECK(memory->GpuToCpuAddress(address) == device_limit - 0x1000);
         CHECK_FALSE(memory->GpuToCpuAddress(address + 0x1000));
         CHECK(handle->pins == 2);
+        params.flags = Devices::MappingFlags::Fixed;
+        params.buffer_offset = device_limit;
+        CHECK(map(params) == NvResult::BadValue);
+        CHECK(memory->GpuToCpuAddress(address) == device_limit - 0x1000);
+        CHECK(handle->pins == 2);
+        CHECK(Access::MappingCount(*device) == 1);
+        CHECK(Access::BufferOffsetsAreMapped(*device));
     }
     SECTION("a remap starting on the final page must fit in the remaining mapping") {
         constexpr GPUVAddr address = 0x600000;

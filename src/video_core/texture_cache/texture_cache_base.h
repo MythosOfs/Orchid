@@ -470,6 +470,9 @@ private:
     void RecordMapping(ImageBase& image);
 
     [[nodiscard]] static bool SharesBacking(const ImageBase& lhs, const ImageBase& rhs);
+    [[nodiscard]] bool MapsCurrentBacking(const ImageBase& image, const ImageInfo& info,
+                                          GPUVAddr gpu_addr);
+    [[nodiscard]] static bool RecordsRun(const ImageBase& image, const Tegra::GpuMappingRun& run);
 
     /// Find or create an image view in the given image with the passed parameters
     [[nodiscard]] ImageViewId FindOrEmplaceImageView(ImageId image_id, const ImageViewInfo& info);

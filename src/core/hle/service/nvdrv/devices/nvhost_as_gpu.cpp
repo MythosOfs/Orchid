@@ -766,10 +766,11 @@ NvResult nvhost_as_gpu::MapBufferEx(IoctlMapBufferEx& params) {
         }
 
         const bool use_big_pages = alloc->second.big_pages && big_page;
-        FreeMappingLocked(params.offset);
-        if (!gmmu->Map(params.offset, device_address, size, Tegra::PTEKind(params.kind), use_big_pages)) {
+        if (!gmmu->CanMap(params.offset, device_address, size, use_big_pages)) {
             return NvResult::BadValue;
         }
+        FreeMappingLocked(params.offset);
+        gmmu->Map(params.offset, device_address, size, Tegra::PTEKind(params.kind), use_big_pages);
 
         if (std::ranges::find(alloc->second.mappings, params.offset) ==
             alloc->second.mappings.end()) {

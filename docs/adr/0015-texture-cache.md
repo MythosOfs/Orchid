@@ -21,6 +21,12 @@ manager while it runs. When the space is closed, another live space that maps
 the image's GPU address to the same device address takes the write. Sparse
 images are dropped instead, they are not shared between spaces.
 
+FindImage and FindDMAImage return an image registered in another address space
+only when the current space maps the requested range to the same device bytes
+(MapsCurrentBacking, the same SharesBacking check a join uses). The same GPU
+address in another space can point at different memory; without the check a
+lookup returned the other space's image and its contents.
+
 ## Clears and padded targets
 
 A clear covers an image only inside the render area (the surface clip) and the
@@ -58,6 +64,10 @@ When DownloadMemory finds an image it cannot write back (a page remapped since
 it was recorded), every older image in the list that shares device bytes with it
 is skipped and stays GPU-modified. Writing the older image would put its bytes
 where the newer, unwritable image holds the latest data.
+The refused image itself stays GPU-modified too, so a second flush skips the
+same older images again instead of writing them over the newer bytes: any image
+whose write-back fails stays GPU-modified, the refused one and one remapped
+between its download and its write-back alike.
 
 Deleting an image ends the alias copies into its older aliases. An older alias
 that is not GPU-modified holds no data beyond memory, and memory got the deleted
@@ -79,6 +89,9 @@ alone instead of marking it remapped and dropping its GPU data.
 WriteDmaCopy decides per destination image, not per copy piece: the written and
 GPU-held ranges are sorted and merged once, and each image view is checked with
 a binary search. The cost grows with pieces + views, not pieces × views × ranges.
+The source side works the same way: the GPU-modified source images are grouped,
+each image's views are merged once, and each piece looks up only the views it
+overlaps.
 
 Known gap from upstream, tracked separately: when the image holding the newest
 data of a linear alias pair is remapped or unmapped on a page the older alias
@@ -89,3 +102,22 @@ The older alias's bytes surface instead. All three paths are unchanged from
 main. The memory-model test marks exactly the seeds that hit it (1269, 3328,
 4219, 4600, 6501, 6776, 6784, 7359, 7542, 7717, 7984, 8112, 8171) as known,
 with their exact failure.
+
+The memory-model test also runs 1000 seeds with two address spaces that share
+device memory. That mode keeps linear and block images on separate device
+pages: the cache does not keep a linear image and a block image on the same
+bytes in sync (JoinImages skips mixed pairs, unchanged from main), so such seeds
+would only report that known gap.
+It also maps a device page in both spaces only at the same GPU page: a page
+shared at different offsets puts the two images in a bad overlap, which the cache
+does not synchronise (unchanged from main).
+
+Known gap, tracked separately: images of two spaces that share only part of
+their backing stay incoherent. A lookup from the other space no longer returns
+such an image (MapsCurrentBacking), so JoinImages meets it instead and either
+copies it whole into the new image or, when kept apart, both images hold their
+own copy of the shared pages with one modification tick each. Keeping the old
+image out of the join made more seeds fail, not fewer. Main has no backing check
+in either path. The remaining two-space failures are recorded seed by seed in
+src/tests/expect/texture_cache_two_space_gaps.txt; a change in that file shows
+up as an expect diff.

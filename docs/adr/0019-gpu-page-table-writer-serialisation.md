@@ -130,6 +130,9 @@ MapSerial/BeginMapRead, asynchronous translation workers and the EXP63 hit-check
   first (pin, PTEs, indices), so every mapping holds exactly one pin.
   `FreeMappingLocked` removes the offset from `map_buffer_offsets` as well, so
   `FreeSpace` leaves no stale offsets behind.
+  The new mapping is checked with `MemoryManager::CanMap` (device limit, GPU
+  range) before the old one is released, so a rejected replace returns
+  `BadValue` and keeps the old PTE, pin and indices.
 - `FlatAllocator::Reserve` searches every free block for a gap when the linear
   cursor overflows, starting at `virt_start` and including the last block up to
   the VA limit; it used to skip the first and the last free block.

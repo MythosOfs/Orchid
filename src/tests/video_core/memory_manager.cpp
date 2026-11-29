@@ -112,6 +112,8 @@ TEST_CASE("MemoryManager: out-of-range page table ops leave the table and listen
     f.memory.Unmap(ADDRESS_SPACE, 0x1000);
     f.memory.Unmap(ADDRESS_SPACE - 0x1000, 0x4000);
     CHECK_FALSE(f.memory.Map(ADDRESS_SPACE + 0x100000, 0x90000, 0x10000));
+    CHECK_FALSE(f.memory.CanMap(ADDRESS_SPACE - 0x10000, 0x90000, 0x20000, false));
+    CHECK(f.memory.CanMap(ADDRESS_SPACE - 0x10000, 0x90000, 0x10000, false));
     f.memory.Map(ADDRESS_SPACE - 0x10000, 0x90000, 0x20000, Tegra::PTEKind::Z16);
     f.memory.Map(ADDRESS_SPACE + 0x2000, 0xA0000, 0x1000, Tegra::PTEKind::INVALID, false);
     f.memory.Map(ADDRESS_SPACE - 0x1000, 0xB0000, 0x2000, Tegra::PTEKind::Z16, false);

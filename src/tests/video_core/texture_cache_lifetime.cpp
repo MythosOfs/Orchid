@@ -28,6 +28,7 @@
 #include "core/hle/kernel/k_page_table.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/memory.h"
+#include "tests/expect.h"
 #include "video_core/control/channel_state.h"
 #include "video_core/gpu.h"
 #include "video_core/renderer_null/null_rasterizer.h"
@@ -47,6 +48,7 @@ struct TestImage;
 struct ContentObserver {
     virtual void Uploaded(TestImage& image) = 0;
     virtual void Copied() = 0;
+    virtual void Downloaded() {}
 };
 
 ContentObserver* content_observer{};
@@ -57,6 +59,9 @@ struct TestImage : VideoCommon::ImageBase {
         : ImageBase(info, gpu_addr, cpu_addr) {}
     template <class Copies>
     void DownloadMemory(TestStagingMap& map, const Copies&) {
+        if (content_observer) {
+            content_observer->Downloaded();
+        }
         const auto destination = map.mapped_span.subspan(map.offset);
         if (content.empty()) {
             std::fill(destination.begin(), destination.end(), u8{0x5A});
@@ -325,6 +330,14 @@ struct TextureCacheTestAccess {
 
     static ImageId FindOrInsert(Cache& cache, const ImageInfo& info, GPUVAddr gpu_addr) {
         return cache.FindOrInsertImage(info, gpu_addr);
+    }
+
+    static ImageId Find(Cache& cache, const ImageInfo& info, GPUVAddr gpu_addr) {
+        return cache.FindImage(info, gpu_addr, RelaxedOptions{});
+    }
+
+    static ImageId FindDma(Cache& cache, const ImageInfo& info, GPUVAddr gpu_addr) {
+        return cache.FindDMAImage(info, gpu_addr);
     }
 
     template <typename F>
@@ -1001,6 +1014,76 @@ TEST_CASE("TextureCache: WriteDmaCopy stays fast over many pieces, runs and writ
     CHECK_FALSE(Access::HasFlag(f.cache, image, ImageFlagBits::CpuModified));
 }
 
+TEST_CASE("TextureCache: WriteDmaCopy stays fast over a fragmented GPU-modified source",
+          "[video_core][texture_cache][dma_copy]") {
+    using Access = VideoCommon::TextureCacheTestAccess;
+    using VideoCommon::ImageFlagBits;
+    Fixture f;
+    f.CreateChannels();
+    f.cache.BindToChannel(1);
+    constexpr u64 page = 0x1000, pages = 8192;
+    constexpr GPUVAddr src_gpu = 0x400000, dst_gpu = 0x10000000;
+    constexpr DAddr src_dev = 0x100000, dst_dev = 0x10000000;
+    for (u64 index = 0; index < pages; ++index) {
+        f.memory.Map(src_gpu + index * page, src_dev + 2 * index * page, page,
+                     Tegra::PTEKind::PITCH, false);
+        f.memory.Map(dst_gpu + index * page, dst_dev + 2 * index * page, page,
+                     Tegra::PTEKind::PITCH, false);
+    }
+    auto info = MakeImageInfo();
+    info.type = VideoCommon::ImageType::Linear;
+    info.pitch = page;
+    info.size = {page / 4, pages, 1};
+    const auto source = Access::Register(f.cache, info, src_gpu, src_dev);
+    Access::SetFlag(f.cache, source, ImageFlagBits::GpuModified);
+    Access::ClearFlag(f.cache, source, ImageFlagBits::CpuModified);
+    const auto pieces = f.memory.GetSubmappedCopyPieces(src_gpu, dst_gpu, pages * page);
+    REQUIRE(pieces.size() == pages);
+
+    const auto begin = std::chrono::steady_clock::now();
+    f.cache.WriteDmaCopy(src_gpu, dst_gpu, pages * page, pieces, {});
+    const auto elapsed = std::chrono::steady_clock::now() - begin;
+
+    CHECK(elapsed < std::chrono::milliseconds{40});
+    CHECK(Access::HasFlag(f.cache, source, ImageFlagBits::GpuModified));
+}
+
+TEST_CASE("TextureCache: an image from another address space is found only on the same backing",
+          "[video_core][texture_cache]") {
+    using Access = VideoCommon::TextureCacheTestAccess;
+    Fixture f;
+    f.CreateChannels();
+    f.cache.BindToChannel(1);
+    constexpr u64 page = 0x1000;
+    constexpr GPUVAddr gpu = 0x400000;
+    constexpr DAddr dev = 0x100000;
+    f.memory.Map(gpu, dev, 2 * page, Tegra::PTEKind::PITCH, false);
+    f.other_memory.Map(gpu, dev, page, Tegra::PTEKind::PITCH, false);
+    f.other_memory.Map(gpu + page, dev + 2 * page, page, Tegra::PTEKind::PITCH, false);
+    auto linear = MakeImageInfo();
+    linear.type = VideoCommon::ImageType::Linear;
+    linear.pitch = page;
+    linear.size = {page / 4, 2, 1};
+    auto block = MakeImageInfo();
+    block.size = {16, 128, 1};
+    REQUIRE(VideoCommon::CalculateGuestSizeInBytes(block) == 2 * page);
+    for (const auto& info : {linear, block}) {
+        f.cache.BindToChannel(1);
+        const auto image = Access::Register(f.cache, info, gpu, dev);
+        CHECK(Access::Find(f.cache, info, gpu) == image);
+        CHECK(Access::FindDma(f.cache, info, gpu) == image);
+
+        f.cache.BindToChannel(2);
+        CHECK_FALSE(Access::Find(f.cache, info, gpu));
+        CHECK_FALSE(Access::FindDma(f.cache, info, gpu));
+        f.other_memory.Map(gpu + page, dev + page, page, Tegra::PTEKind::PITCH, false);
+        CHECK(Access::Find(f.cache, info, gpu) == image);
+        CHECK(Access::FindDma(f.cache, info, gpu) == image);
+        f.other_memory.Map(gpu + page, dev + 2 * page, page, Tegra::PTEKind::PITCH, false);
+        Access::Unregister(f.cache, image);
+    }
+}
+
 TEST_CASE("TextureCache: WriteDmaCopy merges touching pieces and overlapping held ranges",
           "[video_core][texture_cache][dma_copy]") {
     using Access = VideoCommon::TextureCacheTestAccess;
@@ -1182,9 +1265,10 @@ struct TextureCacheModel : ContentObserver {
     };
 
     TextureCacheModel(Core::System& system_, Tegra::MaxwellDeviceMemoryManager& device_,
-                      Common::PageTable& table_, u64 guest_base_, u32 seed)
+                      Common::PageTable& table_, u64 guest_base_, u32 seed, bool two_spaces_)
         : system{system_}, device{device_}, table{table_}, guest_base{guest_base_}, rng{seed},
-          gpu{system, false, false}, rasterizer{gpu}, cache{runtime, device} {
+          two_spaces{two_spaces_}, gpu{system, false, false}, rasterizer{gpu},
+          cache{runtime, device} {
         memory = std::make_shared<Tegra::MemoryManager>(system, device);
         memory->BindRasterizer(&rasterizer);
         rasterizer.cache = &cache;
@@ -1203,10 +1287,28 @@ struct TextureCacheModel : ContentObserver {
         std::iota(parent.begin(), parent.end(), 0U);
         pages_per_layer = 1 + rng() % 2;
         for (u32 page = 0; page < gpu_pages; ++page) {
-            const u32 target = FreeDevicePage();
+            const u32 target = *FreeDevicePage(page);
             memory->Map(GpuPage(page), DevicePage(target), page_size, Tegra::PTEKind::PITCH, false);
-            current[page] = target;
+            current()[page] = target;
             log += fmt::format("g{}->d{} ", page, target);
+        }
+        if (two_spaces) {
+            second_memory = std::make_shared<Tegra::MemoryManager>(system, device);
+            second_memory->BindRasterizer(&rasterizer);
+            second_channel.memory_manager = second_memory.get();
+            second_channel.Init(system, 0);
+            cache.CreateChannel(second_channel);
+            active = 1;
+            log += "s1 ";
+            for (u32 page = 0; page < gpu_pages; ++page) {
+                const u32 target = *FreeDevicePage(page);
+                second_memory->Map(GpuPage(page), DevicePage(target), page_size,
+                                   Tegra::PTEKind::PITCH, false);
+                current()[page] = target;
+                log += fmt::format("g{}->d{} ", page, target);
+            }
+            active = 0;
+            cache.BindToChannel(1);
         }
         log += "; ";
         content_observer = this;
@@ -1224,12 +1326,26 @@ struct TextureCacheModel : ContentObserver {
         return gpu_base + page * page_size;
     }
 
-    static u32 GpuNode(u32 page) {
-        return page;
+    u32 GpuNode(u32 page) const {
+        return active * gpu_pages + page;
     }
 
     static u32 DeviceNode(u32 page) {
-        return gpu_pages + page;
+        return 2 * gpu_pages + page;
+    }
+
+    std::array<std::optional<u32>, gpu_pages>& current() {
+        return spaces[active];
+    }
+
+    Tegra::MemoryManager& ActiveMemory() {
+        return active == 0 ? *memory : *second_memory;
+    }
+
+    void SwitchSpace() {
+        active ^= 1;
+        Log("switch to s{}", active);
+        cache.BindToChannel(active + 1);
     }
 
     static VideoCommon::ImageInfo Info(const Shape& shape) {
@@ -1262,12 +1378,22 @@ struct TextureCacheModel : ContentObserver {
         return shape;
     }
 
-    u32 FreeDevicePage() {
+    std::optional<u32> FreeDevicePage(u32 gpu_page) {
+        const bool block_page = gpu_page < block_pages;
+        const auto& other_space = spaces[active ^ 1];
         std::vector<u32> free;
         for (u32 page = 0; page < device_pages; ++page) {
-            if (std::ranges::find(current, std::optional<u32>{page}) == current.end()) {
+            const bool same_format_side = !two_spaces || (page < device_pages / 2) == block_page;
+            const auto other_gpu_page = std::ranges::find(other_space, std::optional<u32>{page});
+            const bool same_offset_in_other_space =
+                other_gpu_page == other_space.end() || other_gpu_page - other_space.begin() == gpu_page;
+            if (same_format_side && same_offset_in_other_space &&
+                std::ranges::find(current(), std::optional<u32>{page}) == current().end()) {
                 free.push_back(page);
             }
+        }
+        if (free.empty()) {
+            return std::nullopt;
         }
         return free[rng() % free.size()];
     }
@@ -1287,8 +1413,8 @@ struct TextureCacheModel : ContentObserver {
         for (u32 index = 0; index < shape.Pages(); ++index) {
             const u32 page = shape.first_page + index;
             Join(GpuNode(page), GpuNode(shape.first_page));
-            if (current[page]) {
-                Join(DeviceNode(*current[page]), GpuNode(page));
+            if (current()[page]) {
+                Join(DeviceNode(*current()[page]), GpuNode(page));
             }
         }
     }
@@ -1327,20 +1453,22 @@ struct TextureCacheModel : ContentObserver {
 
     void RandomRemap() {
         const u32 page = rng() % gpu_pages;
-        const bool unmap = rng() % 4 == 0;
-        const u32 target = FreeDevicePage();
+        const bool unmap_roll = rng() % 4 == 0;
+        const std::optional<u32> target = FreeDevicePage(page);
+        const bool unmap = unmap_roll || !target;
         Loosen(GpuNode(page));
-        if (current[page]) {
-            Loosen(DeviceNode(*current[page]));
+        if (current()[page]) {
+            Loosen(DeviceNode(*current()[page]));
         }
         if (unmap) {
             Log("unmap g{}", page);
-            memory->Unmap(GpuPage(page), page_size);
-            current[page].reset();
+            ActiveMemory().Unmap(GpuPage(page), page_size);
+            current()[page].reset();
         } else {
-            Log("map g{}->d{}", page, target);
-            memory->Map(GpuPage(page), DevicePage(target), page_size, Tegra::PTEKind::PITCH, false);
-            current[page] = target;
+            Log("map g{}->d{}", page, *target);
+            ActiveMemory().Map(GpuPage(page), DevicePage(*target), page_size, Tegra::PTEKind::PITCH,
+                               false);
+            current()[page] = target;
         }
     }
 
@@ -1402,10 +1530,10 @@ struct TextureCacheModel : ContentObserver {
         const u64 offset = GpuPage(shape.first_page) - image.gpu_addr;
         for (u32 index = 0; index < shape.Pages(); ++index) {
             const u32 page = shape.first_page + index;
-            if (!current[page]) {
+            if (!current()[page]) {
                 continue;
             }
-            const u32 target = *current[page];
+            const u32 target = *current()[page];
             const size_t begin = offset + index * page_size;
             const bool present = image.content.size() >= begin + page_size;
             const u8 value = present ? image.content[begin] : u8{0x5A};
@@ -1439,7 +1567,7 @@ struct TextureCacheModel : ContentObserver {
         }
         std::fill(image.content.begin() + offset, image.content.begin() + end, value);
         for (u32 index = 0; index < shape.Pages(); ++index) {
-            if (const auto target = current[shape.first_page + index]) {
+            if (const auto target = current()[shape.first_page + index]) {
                 truth[*target] = value;
                 accepted[*target] = {value};
             }
@@ -1459,6 +1587,22 @@ struct TextureCacheModel : ContentObserver {
         }
         cache.DownloadMemory(begin, end - begin);
         CheckWrites();
+        std::array<std::vector<u8>, device_pages> flushed;
+        std::array<bool, device_pages> modified{};
+        for (u32 index = 0; index < device_pages; ++index) {
+            flushed[index] = Bytes(index);
+            modified[index] = cache.IsRegionGpuModified(DevicePage(index), page_size);
+        }
+        cache.DownloadMemory(begin, end - begin);
+        for (u32 index = 0; index < device_pages; ++index) {
+            Expect(Bytes(index) == flushed[index], [&] {
+                return fmt::format("a repeated flush rewrote d{} from {:#x} to {:#x}", index,
+                                   flushed[index][0], Bytes(index)[0]);
+            });
+            Expect(cache.IsRegionGpuModified(DevicePage(index), page_size) == modified[index], [&] {
+                return fmt::format("a repeated flush changed whether d{} is GPU-modified", index);
+            });
+        }
         if (!settled) {
             return;
         }
@@ -1520,6 +1664,9 @@ struct TextureCacheModel : ContentObserver {
     }
 
     void Step() {
+        if (two_spaces && rng() % 8 == 0) {
+            SwitchSpace();
+        }
         switch (rng() % 12) {
         case 0:
         case 1:
@@ -1576,17 +1723,21 @@ struct TextureCacheModel : ContentObserver {
     Common::PageTable& table;
     u64 guest_base;
     std::mt19937 rng;
+    bool two_spaces;
     Tegra::GPU gpu;
     DeferringRasterizer rasterizer;
     TestRuntime runtime;
     std::shared_ptr<Tegra::MemoryManager> memory;
     Tegra::Control::ChannelState channel{1};
+    std::shared_ptr<Tegra::MemoryManager> second_memory;
+    Tegra::Control::ChannelState second_channel{2};
     Cache cache;
-    std::array<std::optional<u32>, gpu_pages> current{};
+    std::array<std::array<std::optional<u32>, gpu_pages>, 2> spaces{};
+    u32 active{};
     std::array<u8, device_pages> truth{};
     std::array<u8, device_pages> device_value{};
     std::array<std::set<u8>, device_pages> accepted{};
-    std::array<u32, gpu_pages + device_pages> parent{};
+    std::array<u32, 2 * gpu_pages + device_pages> parent{};
     u32 pages_per_layer{1};
     bool inject{};
     u8 next_value{0x80};
@@ -1668,25 +1819,48 @@ TEST_CASE("TextureCache: a flush writes every sharer of a picked image, except b
     const auto c = image(4, {4}, 3, 0xC0);
     const auto d = image(5, {5}, 4, 0xD0);
     const auto f = image(7, {2}, 5, 0xF0);
-    image(6, {2}, 9, 0xE0);
+    const auto e = image(6, {2}, 9, 0xE0);
     map(6, 9);
 
-    cache.DownloadMemory(device_base, 3 * page);
+    for (int flush = 0; flush < 2; ++flush) {
+        INFO("flush " << flush);
+        cache.DownloadMemory(device_base, 3 * page);
 
-    CHECK(at(0) == 0xA0);
-    CHECK(at(1) == 0xB0);
-    CHECK(at(4) == 0xC0);
-    CHECK(at(5) == 0xD0);
-    CHECK(at(2) == 0x12);
-    CHECK(at(9) == 0x19);
-    for (const auto id : {a, b, c, d}) {
-        CHECK_FALSE(Access::HasFlag(cache, id, ImageFlagBits::GpuModified));
+        CHECK(at(0) == 0xA0);
+        CHECK(at(1) == 0xB0);
+        CHECK(at(4) == 0xC0);
+        CHECK(at(5) == 0xD0);
+        CHECK(at(2) == 0x12);
+        CHECK(at(9) == 0x19);
+        for (const auto id : {a, b, c, d}) {
+            CHECK_FALSE(Access::HasFlag(cache, id, ImageFlagBits::GpuModified));
+        }
+        CHECK(Access::HasFlag(cache, e, ImageFlagBits::GpuModified));
+        CHECK(Access::HasFlag(cache, f, ImageFlagBits::GpuModified));
     }
-    CHECK(Access::HasFlag(cache, f, ImageFlagBits::GpuModified));
+
+    struct RemapOnDownload : ContentObserver {
+        std::function<void()> remap;
+        void Uploaded(TestImage&) override {}
+        void Copied() override {}
+        void Downloaded() override {
+            if (remap) {
+                std::exchange(remap, nullptr)();
+            }
+        }
+    } observer;
+    content_observer = &observer;
+    SCOPE_EXIT { content_observer = nullptr; };
+    const auto g = image(8, {3}, 10, 0x30);
+    observer.remap = [&] { map(8, 6); };
+    cache.DownloadMemory(device_base + 3 * page, page);
+    CHECK(at(3) == 0x13);
+    CHECK(at(6) == 0x16);
+    CHECK(Access::HasFlag(cache, g, ImageFlagBits::GpuModified));
 }
 
 TEST_CASE("TextureCache: random remaps keep sampled and flushed bytes equal to a memory model",
-          "[video_core][texture_cache][model]") {
+          "[video_core][texture_cache][model][expect]") {
     const bool old_multi_core = Settings::values.use_multi_core.GetValue();
     SCOPE_EXIT { Settings::values.use_multi_core.SetValue(old_multi_core); };
     Settings::values.use_multi_core.SetValue(false);
@@ -1712,8 +1886,17 @@ TEST_CASE("TextureCache: random remaps keep sampled and flushed bytes equal to a
     std::iota(seeds.begin(), seeds.end(), 1U);
     seeds.insert(seeds.end(), {3328, 4219, 4600, 4690, 5124, 5387, 6501, 6776, 6784, 7359, 7542,
                                7717, 7984, 8112, 8171});
+    std::vector<u32> two_space_seeds(1000);
+    std::iota(two_space_seeds.begin(), two_space_seeds.end(), 1U);
+    bool full_two_space_run = true;
     if (const char* seed = std::getenv("ORCHID_TEXTURE_MODEL_SEED")) {
         seeds = {static_cast<u32>(std::strtoul(seed, nullptr, 0))};
+        two_space_seeds.clear();
+    }
+    if (const char* seed = std::getenv("ORCHID_TEXTURE_MODEL_TWO_SPACE_SEED")) {
+        two_space_seeds = {static_cast<u32>(std::strtoul(seed, nullptr, 0))};
+        seeds.clear();
+        full_two_space_run = false;
     }
     const std::map<u32, std::string> lossy_alias_seeds{
         {1269, "sampled g4 (d1) holds 0x81, the model accepts 0x11 0x82 "},
@@ -1730,8 +1913,9 @@ TEST_CASE("TextureCache: random remaps keep sampled and flushed bytes equal to a
         {8112, "d5 changed to 0x82, the model accepts 0x15 0x83 "},
         {8171, "d4 changed to 0x80, the model accepts 0x14 0x84 "},
     };
-    for (const u32 seed : seeds) {
-        TextureCacheModel model{system, device, table, guest, seed};
+    std::string two_space_gaps;
+    const auto run = [&](u32 seed, bool two_spaces, const std::map<u32, std::string>& lossy) {
+        TextureCacheModel model{system, device, table, guest, seed, two_spaces};
         std::optional<TextureCacheModel::Violation> violation;
         try {
             for (int step = 0; step < 32; ++step) {
@@ -1742,14 +1926,32 @@ TEST_CASE("TextureCache: random remaps keep sampled and flushed bytes equal to a
             violation = found;
             model.Release();
         }
-        const auto known = lossy_alias_seeds.find(seed);
+        if (two_spaces && full_two_space_run) {
+            if (violation) {
+                const auto& detail = violation->detail;
+                two_space_gaps += fmt::format("{}: {}\n", seed,
+                                              detail.substr(0, detail.find_last_not_of(' ') + 1));
+            }
+            return;
+        }
+        const auto known = lossy.find(seed);
+        INFO((two_spaces ? "two address spaces" : "one address space"));
         INFO((violation ? violation->log : std::string{}));
         INFO((violation ? violation->detail : std::string{"no violation"}));
-        if (known == lossy_alias_seeds.end()) {
+        if (known == lossy.end()) {
             REQUIRE_FALSE(violation);
         } else {
             REQUIRE(violation);
             REQUIRE(violation->detail == known->second);
         }
+    };
+    for (const u32 seed : seeds) {
+        run(seed, false, lossy_alias_seeds);
+    }
+    for (const u32 seed : two_space_seeds) {
+        run(seed, true, {});
+    }
+    if (full_two_space_run) {
+        Tests::CheckExpect("texture_cache_two_space_gaps.txt", two_space_gaps);
     }
 }

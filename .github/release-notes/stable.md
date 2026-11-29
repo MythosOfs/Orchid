@@ -1,52 +1,54 @@
 > [!IMPORTANT]
 > ## Please read first
 > - **Kirby Air Riders:** races can still hang the GPU. Please don't play it on Orchid yet.
-> - **New user folder:** new installs keep their settings, saves and cache in `orchid` folders (`~/.local/share/orchid`, `~/.config/orchid`, `~/.cache/orchid` on Linux, `%APPDATA%\orchid` on Windows). If you already use Orchid, nothing changes: your existing `eden` folders stay in use and nothing is moved. To switch, rename them to `orchid`; the log says how ([#154](https://github.com/MythosOfs/Orchid/issues/154)).
+> - **Yoshi and the Mysterious Book:** the 4K checkbox in the game's System tab is gone. The patch is now the add-on "Fixed resolution (built-in, by Walnutoast830)" in the game's **Add-Ons** tab, with 1080p, 1440p or 4K and a choice of no anti-aliasing, FXAA or DLAA. Your on/off setting carries over.
 > - Found a problem? Use **Help > Report an Issue on GitHub** inside Orchid. It fills in your build, system, GPU, driver and recent game log for you.
 
-# Orchid 0.12.0
+# Orchid 0.13.0
 
-HDR output, a 4K option for Yoshi, smoother Donkey Kong Bananza and Star Fox, and many fixes for crashes, controllers and game files.
+Switch 2 games start from the Home Menu, more Yoshi resolution options, a large batch of GPU memory and DMA fixes, steadier audio when your sound device changes, and a fresh PGO profile.
 
 ## New
 
-- **HDR output:** Switch 2 games with an HDR mode can now show it in HDR. Turn it on in **Graphics > HDR output** (Off, Auto, On; Off by default, Vulkan only). HDR10 and scRGB are supported. Auto works on Windows; on Linux use On and run Orchid as a Wayland client. While a frame is in HDR, anti-aliasing, post-processing, FSR upscaling and frame generation are paused ([#178](https://github.com/MythosOfs/Orchid/issues/178)).
-- **Yoshi and the Mysterious Book:** a built-in 4K game patch makes the game sharp instead of blurry. Turn on **Internal resolution 4K (game patch)** in the game's properties. Off by default, for game version 1.0.2; an installed resolution mod takes precedence. Patch by Walnutoast830 ([#144](https://github.com/MythosOfs/Orchid/issues/144)).
-- **NXFormat game archives** (`.nx`) can be opened and show up in the game list ([#166](https://github.com/MythosOfs/Orchid/issues/166)).
+- **Home Menu:** start Switch 2 games from the Switch 2 Home Menu. Run `orchid --home-menu` or choose **Tools > Launch Applet > Home Menu**. This needs Switch 2 Home Menu firmware, and your Switch 2 game folder must be in the game list. In-game restart and program switching are not available for games started this way yet.
+- **Yoshi and the Mysterious Book:** all nine fixed-resolution variants of Walnutoast830's patch are built in (1080p, 1440p or 4K, each with no AA, FXAA or DLAA). Open the add-on with a double-click or Enter to pick resolution and anti-aliasing ([#144](https://github.com/MythosOfs/Orchid/issues/144)).
 
 ## What's better in your games
 
-- **Donkey Kong Bananza:** breaking terrain runs smoother (in our test scene about 50 → 56 FPS) ([#182](https://github.com/MythosOfs/Orchid/issues/182)), and the game no longer drops to 30 FPS when the CPU clock is set to Boost ([#180](https://github.com/MythosOfs/Orchid/issues/180)).
-- **Star Fox:** runs at about 58 FPS again instead of 39 when the CPU clock is set to Boost ([#180](https://github.com/MythosOfs/Orchid/issues/180)).
-- **Yoshi and the Mysterious Book:** loading a save no longer ends the game with error 2162-0001 ([#181](https://github.com/MythosOfs/Orchid/issues/181)).
-- **Kirby and the Forgotten Land:** the fog in the first Star-Crossed World stage is back on NVIDIA RTX 20 series and newer ([#179](https://github.com/MythosOfs/Orchid/issues/179)).
-- **Super Mario Bros. Wonder:** no longer freezes the PC on 12 GB graphics cards when video memory runs out ([#123](https://github.com/MythosOfs/Orchid/issues/123)).
-- **Hyrule Warriors: Age of Imprisonment:** no more tearing line near the top of the screen. Game presets no longer change your VSync mode ([#167](https://github.com/MythosOfs/Orchid/issues/167)).
-- **Hyrule Warriors: Age of Imprisonment:** less GPU-thread work in fights when textures are uploaded ([#143](https://github.com/MythosOfs/Orchid/issues/143)).
-- **Game videos:** when the GPU video decoder can't play a video, Orchid now plays it on the CPU instead of showing nothing.
-- **Standalone updates (`.nup`)** that carry the Switch 2 program start that program instead of the Switch 1 one ([#153](https://github.com/MythosOfs/Orchid/issues/153)).
+- **Switch 2 Edition games:** the selected edition (Switch 1 or Switch 2 program) is kept across restarts and NUP packing, and games that switch programs at runtime load the right program, data and add-ons. By D-Pyro (GitLab MR !162).
+- **Orbitals:** compute shaders that subtract a register operand are translated correctly.
+- **Donkey Kong Bananza:** character render targets that the game pads to whole GOBs are no longer copied on every character draw.
+- **Pokémon Pokopia:** uses the same selective GPU downloads as the other Switch 2 games instead of its own full-download rule ([#190](https://github.com/MythosOfs/Orchid/issues/190)).
+- **Switch 2 games:** several Switch 2 system commands (display layers, timestamps, camera and video shutdown, GPU timeslices) now answer like the console ([#187](https://github.com/MythosOfs/Orchid/issues/187), [#188](https://github.com/MythosOfs/Orchid/issues/188)).
+- **Switch 2 games with CPU Boost or Overclock:** game time no longer runs at the wrong speed; the Switch 2 clock stays at its real rate.
+- **GPU memory and DMA:** a large set of fixes for DMA copies and clears across mapped memory, page tables, buffer deletion across channels and indirect dispatch, so GPU-written data and textures stay in step with guest memory.
+- **Textures:** images are unregistered and written back through their own GPU address space, clears are judged by what they really cover, and small native compressed mips uploaded inline land in the right place.
+- **Shaders:** fixes for native mesh shaders, 64-bit texture-handle reads, the output stage buffer readback, slope depth bias on rescaled targets, bitfield folding and some IMAD forms. Bindless handles stored at unaligned storage buffer addresses are read from the right word.
+- **Vulkan:** a refused sampler allocation borrows a matching cached sampler instead of failing the draw; a lost device is reported instead of crashing at present; dropped compute pipeline builds no longer stall the shader progress.
+- **CPU:** recompiled code no longer keeps running stale instructions after an invalidation on another core.
+
+## Audio
+
+- Sound comes back after your playback device disconnects or changes (SDL and Cubeb).
+- A game started while Orchid's volume was at 0 no longer stays silent after you turn it up.
 
 ## Controllers
 
-- A Pro Controller with vibration on no longer stops responding after a while ([#55](https://github.com/MythosOfs/Orchid/issues/55)).
-- Vibration queries for a controller Orchid doesn't know no longer make a game abort ([#111](https://github.com/MythosOfs/Orchid/issues/111)).
-- Linux: when a Bluetooth controller connects but sends no input because Orchid can't open its device, the input settings say so and show the udev rule that fixes it.
-- Tab can be bound to a button.
+- A lone Joy-Con added later gets the right single assignment.
+- Motion controls no longer drift and swing over time.
+- **Cancel** in Configure really discards unapplied controller changes.
 
 ## Orchid itself
 
-- Stopping a game gives its memory back (about 3 GB after Donkey Kong Bananza).
-- Windows: Orchid starts from a folder with accented or other non-English letters in its path (PGO build) ([#116](https://github.com/MythosOfs/Orchid/issues/116)).
-- Windows: installed game files are no longer locked against a second read ([#113](https://github.com/MythosOfs/Orchid/issues/113)), and the game log opens again on a second game start.
-- Settings and game properties scroll when they don't fit on the screen.
-- Missing keys are named clearly: the error points to **Tools > Install Decryption Keys** or says which title key is missing, instead of "bad NCA header, redump".
-- Loose dumps get the same name in the game list and the window title.
-- **Dump RomFS** works on a loose `.nup` game.
-- NVIDIA: a wrong driver-version check no longer turns off a Vulkan feature, so fewer shaders are compiled while playing.
-- Stopping and restarting a game quickly no longer acts on the wrong session.
-- The shader cache is saved safely, so an interrupted exit can't damage it.
-- Damaged keys files, cheats, NCZ files and game metadata are rejected instead of crashing Orchid.
-- The multiplayer ban lists are saved correctly.
+- Switch 1 add-ons show up for Switch 2 Edition titles in the game list.
+- Updates (`.nup`) keep the control data they carry, and a legacy update no longer replaces a native Switch 2 base program. A cancelled rescan keeps the registered updates, so Restart boots the updated version.
+- Settings are saved safely (written to a temporary file, then renamed), and play time is no longer overwritten by a second instance.
+- Borderless fullscreen works from a maximized window. Toggling **Show Game Name** no longer rescans your game folders.
+- Windows: page protections survive partial unmaps.
+- Fixes for shutdown order and thread clean-up that could crash Orchid when a game stops.
+- Damaged KIP files, a missing NPDM and duplicated XTS keys are rejected instead of crashing.
+- Less log noise from would-block network reads and unmapped writes.
+- **PGO builds:** retrained profile on the current code (see below).
 
 ## Downloads
 
@@ -54,4 +56,17 @@ The release files are also on GitLab: https://gitlab.com/MythosOfs/Orchid/-/rele
 
 ## Thanks
 
-Many fixes in this release come from other Eglantine forks: zortos293/Eglantine, Lichii and its forks, astraea-emu/nx2 and Eglantine Community. Thanks to Zortos, Daniel Jesús Martín Flores, Matt Artist, 999sian, Carlos Lopez, 101Leafy, SmileyTatsu, Delio Azeredo, Luke Evanson, RomainROCH, Amix and everyone else whose work went in, to Walnutoast830 for the Yoshi patch, and to everyone who sent logs and tested builds.
+Most fixes in this release come from other forks. Each ported commit names its source; the README lists them all.
+
+- [zortos293/Eglantine](https://github.com/zortos293/Eglantine): Zortos (zortos293), Daniel Jesús Martín Flores, Kaj, RomainROCH, DuskDarf1, goof787lord, Luke Evanson, Reiixan, atk3001, cerroverb, Dimitris Zervas, pete842 with Pierre Kohler
+- [Takoroka/Eglantine](https://github.com/Takoroka/Eglantine): Takoroka (`be573e405`, CPU page-entry writes ordered against unmap, ported in `5ad594b051`)
+- [Djihads80/Eglantine](https://github.com/Djihads80/Eglantine): zortos293 (pending Vulkan pipelines built on first use)
+- [astraea-emu/nx2](https://github.com/astraea-emu/nx2): astraea-emu
+- [rikomusicx-lgtm/Ocarina2](https://github.com/rikomusicx-lgtm/Ocarina2): rikomusicx-lgtm
+- [javocsoft/Kaichii](https://github.com/javocsoft/Kaichii): zortos293 with godpow and AManWithAPlan
+- [Amnesia1000/Fritchii](https://github.com/Amnesia1000/Fritchii) and [Frizti/Fritchii](https://github.com/Frizti/Fritchii): Frizti
+- [luizIK/Kizuna](https://github.com/luizIK/Kizuna): Frizti
+- Lichii forks: [tomvita](https://github.com/tomvita/Lichii) (tomvita), [atmanli](https://github.com/atmanli/Lichii) (Luke Evanson), [gamehhh7](https://github.com/gamehhh7/Lichii) (SmileyTatsu), [kurebeyashi-noah](https://github.com/kurebeyashi-noah/Lichii) (Kurebayashi), [SokolskyNikita](https://github.com/SokolskyNikita/Lichii) (Nikita Sokolsky), [mariohbd](https://github.com/mariohbd/Lichii) (Mario), [Lancito01](https://github.com/Lancito01/Lichii) (Andy), [dzervas](https://github.com/dzervas/Lichii) (Dimitris Zervas), [inxomnyaa](https://github.com/inxomnyaa/Lichii) (inxomnyaa), [RomainROCH](https://github.com/RomainROCH/Lichii) (RomainROCH), [FrsrG](https://github.com/FrsrG/Lichii) (FrsrG), [myshadowww](https://github.com/myshadowww/Lichii) (Zortos), [zortos293/Lichii](https://github.com/zortos293/Lichii) (Zortos, with ZeroOneTV's variant), [ThatGuyMcd/Lichii-TGM](https://github.com/ThatGuyMcd/Lichii-TGM) (ThatGuyMcd)
+- Also behind ported fixes: rdenno (relanded upstream as `8820bb79aa`), Duck912, HeyListen (Yanis Manseur), Hokkaido, joebenberry-afk (`5a374c3a8`, repository deleted)
+- D-Pyro for the Switch 2 Edition program selection and program switches (GitLab MR !162)
+- Walnutoast830 for the Yoshi patches, GameplaysconElPepe for the Kirby 100 % showcase screenshots, and everyone who sent logs and tested builds.

@@ -135,12 +135,7 @@ void Buffer::MarkUsage(u64 offset, u64 size) noexcept {
 
 VkBufferView Buffer::View(VkDeviceSize offset, VkDeviceSize size, VkFormat format) {
     if (!device) {
-        // Null buffer supported, return a null descriptor
         return VK_NULL_HANDLE;
-    } else if (is_null) {
-        // Null buffer not supported, adjust offset and size
-        offset = 0;
-        size = 0;
     }
     const ViewKey key{offset, size, format};
     if (const auto it = views.find(key); it != views.end()) {
@@ -454,52 +449,78 @@ void BufferCacheRuntime::BindTextureBuffer(Buffer& buffer, u32 offset, u32 size,
     if (format == VideoCore::Surface::PixelFormat::Invalid) {
         format = VideoCore::Surface::PixelFormat::R8_UNORM;
     }
-    const bool descriptor_buffer = guest_descriptor_queue.UsesDescriptorBuffer();
-    const VkDeviceAddress address = buffer.DeviceAddress();
-    const VkFormat host_format = TexelBufferFormat(format);
-    if (buffer.IsNull()) {
-        if (descriptor_buffer) {
-            guest_descriptor_queue.AddTexelBuffer(VK_NULL_HANDLE, address, offset, size,
-                                                  address == 0 ? VK_FORMAT_UNDEFINED
-                                                               : host_format);
-        } else {
-            guest_descriptor_queue.AddTexelBuffer(buffer.View(offset, size, host_format));
-        }
-        return;
-    }
     constexpr VkFormatFeatureFlags features =
         VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT | VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT;
+    const VkFormat host_format = TexelBufferFormat(format);
     const u32 block_size = vkuFormatTexelBlockSize(host_format);
-    const u32 texels_per_block = vkuFormatTexelsPerBlock(host_format);
-    const VkDeviceSize alignment =
-        device.GetTexelBufferOffsetAlignment(block_size % 3 == 0 ? block_size / 3 : block_size);
-    const VkDeviceSize range = ClampTexelBufferRange(
-        offset, size, buffer.SizeBytes(), descriptor_buffer ? 1 : alignment, block_size,
-        texels_per_block, device.GetMaxTexelBufferElements());
-    const bool invalid_address =
-        descriptor_buffer && (address == 0 || alignment == 0 || (address + offset) % alignment != 0);
-    if (range == 0 || invalid_address ||
-        !device.IsFormatSupported(host_format, features, FormatType::Buffer)) {
+    const bool null_descriptor = device.HasNullDescriptor();
+    Buffer* const dummy = null_descriptor ? nullptr : &NullTexelBuffer();
+    TexelBufferRequest request{
+        .unmapped = buffer.IsNull(),
+        .descriptor_buffer = guest_descriptor_queue.UsesDescriptorBuffer(),
+        .null_descriptor = null_descriptor,
+        .format_supported = device.IsFormatSupported(host_format, features, FormatType::Buffer),
+        .offset = offset,
+        .size = size,
+        .buffer_size = buffer.SizeBytes(),
+        .address = buffer.DeviceAddress(),
+        .dummy_address = dummy ? dummy->DeviceAddress() : 0,
+        .alignment =
+            device.GetTexelBufferOffsetAlignment(block_size % 3 == 0 ? block_size / 3 : block_size),
+        .block_size = block_size,
+        .texels_per_block = vkuFormatTexelsPerBlock(host_format),
+        .max_elements = device.GetMaxTexelBufferElements(),
+    };
+    TexelBufferDescriptor choice = ChooseTexelBufferDescriptor(request);
+    if (choice.source == TexelBufferSource::Guest) {
+        if (request.descriptor_buffer) {
+            guest_descriptor_queue.AddTexelBuffer(VK_NULL_HANDLE, request.address, choice.offset,
+                                                  choice.range, host_format);
+            return;
+        }
+        if (const VkBufferView view = buffer.View(choice.offset, choice.range, host_format)) {
+            guest_descriptor_queue.AddTexelBuffer(view);
+            return;
+        }
+        request.unmapped = true;
+        choice = ChooseTexelBufferDescriptor(request);
+    } else if (!request.unmapped) {
         static std::atomic<u32> logged{};
         if (logged.fetch_add(1, std::memory_order_relaxed) < 32) {
             LOG_ERROR(Render_Vulkan,
                       "Invalid texel buffer binding: format={} offset={} size={} buffer_size={} "
                       "address={:#x} alignment={} max_elements={}",
-                      host_format, offset, size, buffer.SizeBytes(), address, alignment,
-                      device.GetMaxTexelBufferElements());
+                      host_format, offset, size, request.buffer_size, request.address,
+                      request.alignment, request.max_elements);
         }
-        guest_descriptor_queue.RejectTexelBuffer();
+    }
+    switch (choice.source) {
+    case TexelBufferSource::NullDescriptor:
+        guest_descriptor_queue.AddTexelBuffer(VK_NULL_HANDLE, 0, 0, 0, VK_FORMAT_UNDEFINED);
         return;
+    case TexelBufferSource::Dummy:
+        if (request.descriptor_buffer) {
+            guest_descriptor_queue.AddTexelBuffer(VK_NULL_HANDLE, request.dummy_address, 0,
+                                                  choice.range, host_format);
+            return;
+        }
+        if (const VkBufferView view = dummy->View(0, choice.range, host_format)) {
+            guest_descriptor_queue.AddTexelBuffer(view);
+            return;
+        }
+        break;
+    case TexelBufferSource::Guest:
+    case TexelBufferSource::None:
+        break;
     }
-    if (descriptor_buffer) {
-        guest_descriptor_queue.AddTexelBuffer(VK_NULL_HANDLE, address, offset, range, host_format);
-        return;
+    guest_descriptor_queue.RejectTexelBuffer();
+}
+
+Buffer& BufferCacheRuntime::NullTexelBuffer() {
+    if (!null_texel_buffer) {
+        null_texel_buffer = std::make_unique<Buffer>(*this, VideoCommon::NullBufferParams{});
     }
-    if (const VkBufferView view = buffer.View(offset, range, host_format)) {
-        guest_descriptor_queue.AddTexelBuffer(view);
-    } else {
-        guest_descriptor_queue.RejectTexelBuffer();
-    }
+    return *null_texel_buffer;
 }
 
 void BufferCacheRuntime::FreeDeferredStagingBuffer(StagingBufferRef& ref) {
@@ -923,9 +944,11 @@ vk::Buffer BufferCacheRuntime::CreateNullBuffer() {
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
         .pNext = nullptr,
         .flags = 0,
-        .size = 4,
+        .size = NullTexelBufferSize,
         .usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-                 VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+                 VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                 VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT |
+                 VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT,
         .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
         .queueFamilyIndexCount = 0,
         .pQueueFamilyIndices = nullptr,

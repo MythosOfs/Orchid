@@ -1892,6 +1892,7 @@ TEST_CASE("TextureCache: random remaps keep sampled and flushed bytes equal to a
     if (const char* seed = std::getenv("ORCHID_TEXTURE_MODEL_SEED")) {
         seeds = {static_cast<u32>(std::strtoul(seed, nullptr, 0))};
         two_space_seeds.clear();
+        full_two_space_run = false;
     }
     if (const char* seed = std::getenv("ORCHID_TEXTURE_MODEL_TWO_SPACE_SEED")) {
         two_space_seeds = {static_cast<u32>(std::strtoul(seed, nullptr, 0))};

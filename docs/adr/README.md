@@ -22,5 +22,6 @@ Decisions and facts the code cannot show. Code in `src/` carries no comments ([0
 | [0016](0016-guest-memory-spans.md) | Guest address-space span lookup |
 | [0017](0017-switch-2-guest-counter-rate.md) | Switch 2 guest counter rate across CPU clock settings |
 | [0019](0019-switch-2-edition-program-selection.md) | Switch 2 Edition restarts, program indices and loose or packed update data |
+| [0021](0021-texel-buffer-descriptor-fallback.md) | Texel buffer bindings fall back to a legal descriptor instead of skipping the draw |
 | [0023](0023-cubeb-recovery-clock-and-watchdog-test-seam.md) | Cubeb recovery clock and the watchdog test seam |
 | [0024](0024-reactive-flushing-per-title.md) | Titles that keep reactive flushing on instead of read traps (Yoshi, Kirby, Pokopia) |

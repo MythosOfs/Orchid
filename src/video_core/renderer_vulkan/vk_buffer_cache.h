@@ -309,6 +309,7 @@ private:
 
     void ReserveNullBuffer();
     vk::Buffer CreateNullBuffer();
+    Buffer& NullTexelBuffer();
 
     const Device& device;
     MemoryAllocator& memory_allocator;
@@ -320,6 +321,7 @@ private:
     std::shared_ptr<QuadStripIndexBuffer> quad_strip_index_buffer;
 
     vk::Buffer null_buffer;
+    std::unique_ptr<Buffer> null_texel_buffer;
 
     std::unique_ptr<Uint8Pass> uint8_pass;
     std::unique_ptr<VertexRepackPass> vertex_repack_pass;

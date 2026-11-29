@@ -87,3 +87,12 @@ applications so their in-game restart and same-title program transition requests
 before touching the frontend or transferring the user channel. Frontend Restart is disabled during
 native qlaunch. The Home Menu can create the title again after exit. Ordinary frontend launches and
 legacy Home Menu sessions retain the existing transition behavior.
+
+Switch 2 firmware carries only `0400` system titles: SystemVersion `0400000000000809`, MiiEdit
+`0400000000001009`, qlaunch `0400000000001000` (23.0.1 dump: 150 titles, none `0100`). Firmware
+presence accepts either MiiEdit, and the firmware version reads the Switch 2 SystemVersion before
+the Switch 1 one; otherwise a Switch 2 NAND reported "No firmware available" and the built-in
+version (two v0.13.0 user reports, 2026-11-29). The Home Menu entry stays enabled without
+firmware so it can explain that Switch 2 firmware is needed. With only Switch 1 firmware it asks
+before starting the Switch 1 qlaunch, which cannot start Switch 2 games. The other applet entries
+still need the Switch 1 applets.

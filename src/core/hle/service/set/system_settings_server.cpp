@@ -64,6 +64,7 @@ void SyncGlobalRegionFromCode(SystemRegionCode region_code) {
 Result GetFirmwareVersionImpl(FirmwareVersionFormat& out_firmware, Core::System& system,
                               GetFirmwareVersionType type) {
     constexpr u64 FirmwareVersionSystemDataId = 0x0100000000000809;
+    constexpr u64 Switch2FirmwareVersionSystemDataId = 0x0400000000000809;
     auto& fsc = system.GetFileSystemController();
 
     // Attempt to load version data from disk
@@ -73,7 +74,12 @@ Result GetFirmwareVersionImpl(FirmwareVersionFormat& out_firmware, Core::System&
 
     bis_system = fsc.GetSystemNANDContents();
     if (bis_system) {
-        nca = bis_system->GetEntry(FirmwareVersionSystemDataId, FileSys::ContentRecordType::Data);
+        nca = bis_system->GetEntry(Switch2FirmwareVersionSystemDataId,
+                                   FileSys::ContentRecordType::Data);
+        if (!nca) {
+            nca = bis_system->GetEntry(FirmwareVersionSystemDataId,
+                                       FileSys::ContentRecordType::Data);
+        }
     }
     if (nca) {
         if (auto nca_romfs = nca->GetRomFS(); nca_romfs) {

@@ -2,24 +2,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "common/common_funcs.h"
+#include "common/fs/path_util.h"
+#include "common/hex_util.h"
 #include "core/core.h"
 #include "core/crypto/key_manager.h"
 #include "core/file_sys/content_archive.h"
 #include "core/file_sys/fssystem/fssystem_nca_header.h"
 #include "core/file_sys/nca_metadata.h"
 #include "core/file_sys/registered_cache.h"
+#include "core/file_sys/romfs.h"
+#include "core/file_sys/vfs/vfs_real.h"
 #include "core/file_sys/vfs/vfs_vector.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/loader/loader.h"
 #include "core/loader/nsp.h"
+#include "frontend_common/firmware_manager.h"
 #include "tests/core/system_test_context.h"
 
 namespace {
@@ -77,8 +85,8 @@ std::vector<u8> MakePartition(const Files& files) {
     return bytes;
 }
 
-std::vector<u8> MakeNca(u64 title_id, NcaHeader::ContentType type, const Files& contents) {
-    const auto pfs = MakePartition(contents);
+std::vector<u8> MakeNcaWithSection(u64 title_id, NcaHeader::ContentType type,
+                                   NcaFsHeader::FsType fs_type, const std::vector<u8>& pfs) {
     std::vector<u8> partition(0x1000);
     partition.insert(partition.end(), pfs.begin(), pfs.end());
     NcaHeader header{};
@@ -90,7 +98,7 @@ std::vector<u8> MakeNca(u64 title_id, NcaHeader::ContentType type, const Files& 
     header.fs_info[0].end_sector = 6 + static_cast<u32>((partition.size() + 0x1FF) / 0x200);
     NcaFsHeader fs{};
     fs.version = 2;
-    fs.fs_type = NcaFsHeader::FsType::PartitionFs;
+    fs.fs_type = fs_type;
     fs.hash_type = NcaFsHeader::HashType::HierarchicalSha256Hash;
     fs.encryption_type = NcaFsHeader::EncryptionType::None;
     auto& sha = fs.hash_data.hierarchical_sha256_data;
@@ -105,6 +113,33 @@ std::vector<u8> MakeNca(u64 title_id, NcaHeader::ContentType type, const Files& 
     bytes.insert(bytes.end(), partition.begin(), partition.end());
     bytes.resize(std::size_t{header.fs_info[0].end_sector} * 0x200);
     return bytes;
+}
+
+std::vector<u8> MakeNca(u64 title_id, NcaHeader::ContentType type, const Files& contents) {
+    return MakeNcaWithSection(title_id, type, NcaFsHeader::FsType::PartitionFs,
+                              MakePartition(contents));
+}
+
+void InstallSystemTitle(const std::filesystem::path& registered, u64 title_id, TitleType title_type,
+                        ContentRecordType record_type, u8 nca_id, const std::vector<u8>& content) {
+    CNMTHeader header{};
+    header.title_id = title_id;
+    header.type = title_type;
+    header.table_offset = sizeof(OptionalHeader);
+    header.number_content_entries = 1;
+    ContentRecord record{};
+    record.nca_id.fill(nca_id);
+    record.type = record_type;
+    const CNMT cnmt{header, {}, {record}, {}};
+    const auto write = [&registered](const std::string& name, const std::vector<u8>& bytes) {
+        std::ofstream{registered / name, std::ios::binary}.write(
+            reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    };
+    write(Common::HexToString(record.nca_id, false) + ".nca", content);
+    NcaID meta_id;
+    meta_id.fill(static_cast<u8>(~nca_id));
+    write(Common::HexToString(meta_id, false) + ".cnmt.nca",
+          MakeNca(title_id, NcaHeader::ContentType::Meta, {{"title.cnmt", cnmt.Serialize()}}));
 }
 
 Loader::ResultStatus LoadNsp(const Files& files) {
@@ -248,4 +283,45 @@ TEST_CASE("Direct NCA application registration excludes both firmware namespaces
         manual.RegisterApplicationNca(*loader, file);
         CHECK(manual.HasEntry(id, FileSys::ContentRecordType::Program) == (id == 0x0100123456780000ULL));
     }
+}
+
+TEST_CASE("Firmware of either platform counts as installed with its own version", "[home-menu]") {
+    const auto [platform, major, minor, micro, display_version] =
+        GENERATE(table<u64, u8, u8, u8, std::string>(
+            {{0x0400000000000000, 23, 0, 1, "23.0.1"}, {0x0100000000000000, 22, 1, 0, "22.1.0"}}));
+    ScopedSystemTestContext environment;
+    const auto registered =
+        Common::FS::GetEdenPath(Common::FS::EdenPath::NANDDir) / "system/Contents/registered";
+    std::filesystem::create_directories(registered);
+    Service::Set::FirmwareVersionFormat version{};
+    version.major = major;
+    version.minor = minor;
+    version.micro = micro;
+    std::memcpy(version.display_version.data(), display_version.data(), display_version.size());
+    std::vector<u8> version_file(sizeof(version));
+    std::memcpy(version_file.data(), &version, sizeof(version));
+    const auto romfs = CreateRomFS(std::make_shared<VectorVfsDirectory>(
+        std::vector<VirtualFile>{std::make_shared<VectorVfsFile>(std::move(version_file), "file")},
+        std::vector<VirtualDir>{}));
+    InstallSystemTitle(registered, platform | 0x809, TitleType::SystemDataArchive,
+                       ContentRecordType::Data, 0x31,
+                       MakeNcaWithSection(platform | 0x809, NcaHeader::ContentType::Data,
+                                          NcaFsHeader::FsType::RomFs, romfs->ReadAllBytes()));
+    InstallSystemTitle(registered, platform | 0x1009, TitleType::SystemProgram,
+                       ContentRecordType::Program, 0x32,
+                       MakeNca(platform | 0x1009, NcaHeader::ContentType::Program,
+                               {{"main", {1}}, {"main.npdm", {2}}}));
+
+    Core::System system;
+    system.SetFilesystem(std::make_shared<RealVfsFilesystem>());
+    system.GetFileSystemController().CreateFactories(*system.GetFilesystem());
+
+    INFO("platform " << std::hex << platform);
+    CHECK(FirmwareManager::VerifyFirmware(system) == FirmwareManager::FirmwareGood);
+    const auto [firmware, result] = FirmwareManager::GetFirmwareVersion(system);
+    REQUIRE(result.IsSuccess());
+    CHECK(firmware.major == version.major);
+    CHECK(firmware.minor == version.minor);
+    CHECK(firmware.micro == version.micro);
+    CHECK(std::string(firmware.display_version.data()) == display_version);
 }

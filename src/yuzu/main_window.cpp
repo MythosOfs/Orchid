@@ -1675,6 +1675,9 @@ void MainWindow::UpdateMenuState() {
     const bool has_nx2_home_menu = system_nand &&
         system_nand->HasEntry(u64(Service::AM::AppletProgramId::QLaunchNx2),
                               FileSys::ContentRecordType::Program);
+    const bool has_switch1_applets = system_nand &&
+        system_nand->HasEntry(u64(Service::AM::AppletProgramId::MiiEdit),
+                              FileSys::ContentRecordType::Program);
 
     const std::array running_actions{
         ui->action_Stop,
@@ -1701,13 +1704,11 @@ void MainWindow::UpdateMenuState() {
     ui->action_Install_Keys->setEnabled(!emulation_running);
 
     for (QAction* action : applet_actions) {
-        action->setEnabled(is_firmware_available && !emulation_running);
+        action->setEnabled(has_switch1_applets && !emulation_running);
     }
 
-    ui->menu_Applets->setEnabled(is_firmware_available || has_nx2_home_menu);
     ui->menu_Create_Shortcuts->setEnabled(is_firmware_available || has_nx2_home_menu);
-    ui->action_Launch_QLaunch->setEnabled(
-        (is_firmware_available || has_nx2_home_menu) && !emulation_running);
+    ui->action_Launch_QLaunch->setEnabled(!emulation_running);
 
     ui->action_Capture_Screenshot->setEnabled(emulation_running && !is_paused);
 
@@ -4683,6 +4684,19 @@ void MainWindow::LaunchFirmwareApplet(u64 raw_program_id,
             bis_system->HasEntry(u64(AppletProgramId::QLaunchNx2),
                                  FileSys::ContentRecordType::Program)) {
             program_id = AppletProgramId::QLaunchNx2;
+        } else if (!CheckFirmwarePresence()) {
+            QMessageBox::warning(this, tr("No firmware available"),
+                                 tr("The Home Menu needs Switch 2 firmware. Install it with "
+                                    "Tools > Install Firmware."));
+            return;
+        } else if (QMessageBox::question(
+                       this, tr("Switch 2 firmware missing"),
+                       tr("The installed firmware has no Switch 2 Home Menu. The Switch 1 Home "
+                          "Menu cannot start Switch 2 games. Install Switch 2 firmware with "
+                          "Tools > Install Firmware to use the Switch 2 Home Menu.\n\n"
+                          "Start the Switch 1 Home Menu anyway?"),
+                       QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) {
+            return;
         }
     }
 

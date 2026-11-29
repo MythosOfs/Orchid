@@ -66,19 +66,15 @@ enum FirmwareCheckResult {
 inline bool CheckFirmwarePresence(Core::System &system)
 {
     constexpr u64 MiiEditId = static_cast<u64>(Service::AM::AppletProgramId::MiiEdit);
+    constexpr u64 Switch2MiiEditId = 0x0400000000001009;
 
     auto bis_system = system.GetFileSystemController().GetSystemNANDContents();
     if (!bis_system) {
         return false;
     }
 
-    auto mii_applet_nca = bis_system->GetEntry(MiiEditId, FileSys::ContentRecordType::Program);
-
-    if (!mii_applet_nca) {
-        return false;
-    }
-
-    return true;
+    return bis_system->GetEntry(MiiEditId, FileSys::ContentRecordType::Program) ||
+           bis_system->GetEntry(Switch2MiiEditId, FileSys::ContentRecordType::Program);
 }
 
 /**

@@ -39,7 +39,11 @@ public:
     explicit Buffer(BufferCacheRuntime& runtime, VAddr cpu_addr_, u64 size_bytes_,
                     bool sparse_compatible_);
 
-    [[nodiscard]] VkBufferView View(u32 offset, u32 size, VideoCore::Surface::PixelFormat format);
+    [[nodiscard]] VkBufferView View(VkDeviceSize offset, VkDeviceSize size, VkFormat format);
+
+    [[nodiscard]] bool IsNull() const noexcept {
+        return is_null || !device;
+    }
 
     [[nodiscard]] VkBuffer Handle() const noexcept {
         return *buffer;
@@ -77,14 +81,14 @@ public:
 
 private:
     struct ViewKey {
-        u32 offset;
-        u32 size;
-        VideoCore::Surface::PixelFormat format;
+        VkDeviceSize offset;
+        VkDeviceSize size;
+        VkFormat format;
         bool operator==(const ViewKey&) const = default;
     };
     struct ViewKeyHash {
         size_t operator()(const ViewKey& key) const noexcept {
-            return ((static_cast<u64>(key.offset) << 32) ^ key.size ^
+            return ((key.offset << 32) ^ key.size ^
                     (static_cast<u64>(key.format) << 20)) *
                    0x9E3779B97F4A7C15ULL;
         }
@@ -281,19 +285,7 @@ public:
     }
 
     void BindTextureBuffer(Buffer& buffer, u32 offset, u32 size,
-                           VideoCore::Surface::PixelFormat format) {
-        // An unmapped texture buffer has no format; its view is the null buffer's anyway.
-        if (format == VideoCore::Surface::PixelFormat::Invalid) {
-            format = VideoCore::Surface::PixelFormat::R8_UNORM;
-        }
-        if (guest_descriptor_queue.UsesDescriptorBuffer()) {
-            const VkDeviceAddress address = buffer.DeviceAddress();
-            const VkFormat vk_format = address == 0 ? VK_FORMAT_UNDEFINED : TexelBufferFormat(format);
-            guest_descriptor_queue.AddTexelBuffer(VK_NULL_HANDLE, address, offset, size, vk_format);
-        } else {
-            guest_descriptor_queue.AddTexelBuffer(buffer.View(offset, size, format));
-        }
-    }
+                           VideoCore::Surface::PixelFormat format);
 
     bool ShouldLimitDynamicStorageBuffers() const {
         return limit_dynamic_storage_buffers;

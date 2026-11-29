@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <cstdlib>
@@ -21,11 +22,14 @@
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
+#include "video_core/renderer_vulkan/vk_texel_buffer_range.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 #include "video_core/texture_cache/util.h"
+
+#include <vulkan/utility/vk_format_utils.h>
 
 namespace Vulkan {
 namespace {
@@ -129,7 +133,7 @@ void Buffer::MarkUsage(u64 offset, u64 size) noexcept {
     last_usage_tick = scheduler->CurrentTick();
 }
 
-VkBufferView Buffer::View(u32 offset, u32 size, VideoCore::Surface::PixelFormat format) {
+VkBufferView Buffer::View(VkDeviceSize offset, VkDeviceSize size, VkFormat format) {
     if (!device) {
         // Null buffer supported, return a null descriptor
         return VK_NULL_HANDLE;
@@ -142,16 +146,32 @@ VkBufferView Buffer::View(u32 offset, u32 size, VideoCore::Surface::PixelFormat 
     if (const auto it = views.find(key); it != views.end()) {
         return *it->second;
     }
-    const auto [it, inserted] = views.emplace(key, device->GetLogical().CreateBufferView({
+    try {
+        const auto [it, inserted] = views.emplace(key, device->GetLogical().CreateBufferView({
             .sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO,
             .pNext = nullptr,
             .flags = 0,
             .buffer = *buffer,
-            .format = MaxwellToVK::SurfaceFormat(*device, FormatType::Buffer, false, format).format,
+            .format = format,
             .offset = offset,
             .range = size,
         }));
-    return *it->second;
+        return *it->second;
+    } catch (const vk::Exception& exception) {
+        static std::atomic<u32> logged{};
+        const auto result = exception.GetResult();
+        if (logged.fetch_add(1, std::memory_order_relaxed) < 32 || result == VK_ERROR_DEVICE_LOST) {
+            LOG_ERROR(Render_Vulkan,
+                      "vkCreateBufferView failed: VkResult={} buffer={:#x} format={} offset={} "
+                      "range={}",
+                      static_cast<s32>(result), reinterpret_cast<u64>(*buffer), format, offset,
+                      size);
+        }
+        if (result == VK_ERROR_DEVICE_LOST) {
+            device->ReportLoss();
+        }
+        return VK_NULL_HANDLE;
+    }
 }
 
 class QuadIndexBuffer {
@@ -427,6 +447,59 @@ void BufferCacheRuntime::FlushStagingBuffer(const StagingBufferRef& ref) {
 
 VkFormat BufferCacheRuntime::TexelBufferFormat(VideoCore::Surface::PixelFormat format) const {
     return MaxwellToVK::SurfaceFormat(device, FormatType::Buffer, false, format).format;
+}
+
+void BufferCacheRuntime::BindTextureBuffer(Buffer& buffer, u32 offset, u32 size,
+                                           VideoCore::Surface::PixelFormat format) {
+    if (format == VideoCore::Surface::PixelFormat::Invalid) {
+        format = VideoCore::Surface::PixelFormat::R8_UNORM;
+    }
+    const bool descriptor_buffer = guest_descriptor_queue.UsesDescriptorBuffer();
+    const VkDeviceAddress address = buffer.DeviceAddress();
+    const VkFormat host_format = TexelBufferFormat(format);
+    if (buffer.IsNull()) {
+        if (descriptor_buffer) {
+            guest_descriptor_queue.AddTexelBuffer(VK_NULL_HANDLE, address, offset, size,
+                                                  address == 0 ? VK_FORMAT_UNDEFINED
+                                                               : host_format);
+        } else {
+            guest_descriptor_queue.AddTexelBuffer(buffer.View(offset, size, host_format));
+        }
+        return;
+    }
+    constexpr VkFormatFeatureFlags features =
+        VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT | VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT;
+    const u32 block_size = vkuFormatTexelBlockSize(host_format);
+    const u32 texels_per_block = vkuFormatTexelsPerBlock(host_format);
+    const VkDeviceSize alignment =
+        device.GetTexelBufferOffsetAlignment(block_size % 3 == 0 ? block_size / 3 : block_size);
+    const VkDeviceSize range = ClampTexelBufferRange(
+        offset, size, buffer.SizeBytes(), descriptor_buffer ? 1 : alignment, block_size,
+        texels_per_block, device.GetMaxTexelBufferElements());
+    const bool invalid_address =
+        descriptor_buffer && (address == 0 || alignment == 0 || (address + offset) % alignment != 0);
+    if (range == 0 || invalid_address ||
+        !device.IsFormatSupported(host_format, features, FormatType::Buffer)) {
+        static std::atomic<u32> logged{};
+        if (logged.fetch_add(1, std::memory_order_relaxed) < 32) {
+            LOG_ERROR(Render_Vulkan,
+                      "Invalid texel buffer binding: format={} offset={} size={} buffer_size={} "
+                      "address={:#x} alignment={} max_elements={}",
+                      host_format, offset, size, buffer.SizeBytes(), address, alignment,
+                      device.GetMaxTexelBufferElements());
+        }
+        guest_descriptor_queue.RejectTexelBuffer();
+        return;
+    }
+    if (descriptor_buffer) {
+        guest_descriptor_queue.AddTexelBuffer(VK_NULL_HANDLE, address, offset, range, host_format);
+        return;
+    }
+    if (const VkBufferView view = buffer.View(offset, range, host_format)) {
+        guest_descriptor_queue.AddTexelBuffer(view);
+    } else {
+        guest_descriptor_queue.RejectTexelBuffer();
+    }
 }
 
 void BufferCacheRuntime::FreeDeferredStagingBuffer(StagingBufferRef& ref) {

@@ -1067,10 +1067,9 @@ bool MemoryManager::GetSubmappedRangeImpl(GPUVAddr gpu_addr, std::size_t size, b
             last_segment = std::nullopt;
         }
     };
-    const auto device_span_valid = [this, &split, &old_page_addr, &valid,
-                                    device_limit](GPUVAddr base_gpu,
-                                                                        DAddr dev_addr_base,
-                                                                        std::size_t copy_amount) {
+    const auto device_span_valid = [&split, &old_page_addr, &valid,
+                                    device_limit](GPUVAddr base_gpu, DAddr dev_addr_base,
+                                                  std::size_t copy_amount) {
         if (dev_addr_base < device_limit && copy_amount <= device_limit - dev_addr_base) {
             return true;
         }
@@ -1082,9 +1081,8 @@ bool MemoryManager::GetSubmappedRangeImpl(GPUVAddr gpu_addr, std::size_t size, b
         split(0, 0, 0);
         return false;
     };
-    const auto extend_size_big = [this, &split, &old_page_addr, &last_segment,
-                                  &device_span_valid](std::size_t page_index, std::size_t offset,
-                                                      std::size_t copy_amount) {
+    const auto extend_size_big = [&, this](std::size_t page_index, std::size_t offset,
+                                           std::size_t copy_amount) {
         const DAddr dev_addr_base =
             (static_cast<DAddr>(big_page_table_dev[page_index]) << cpu_page_bits) + offset;
         if constexpr (!is_gpu_address) {
@@ -1110,9 +1108,8 @@ bool MemoryManager::GetSubmappedRangeImpl(GPUVAddr gpu_addr, std::size_t size, b
             last_segment->second += copy_amount;
         }
     };
-    const auto extend_size_short = [this, &split, &old_page_addr, &last_segment,
-                                    &device_span_valid](std::size_t page_index, std::size_t offset,
-                                                        std::size_t copy_amount) {
+    const auto extend_size_short = [&, this](std::size_t page_index, std::size_t offset,
+                                             std::size_t copy_amount) {
         const DAddr dev_addr_base =
             (static_cast<DAddr>(page_table[page_index]) << cpu_page_bits) + offset;
         if constexpr (!is_gpu_address) {

@@ -1202,7 +1202,8 @@ void TextureCache<P>::WriteDmaCopy(
         for (const auto& [dev, length] : ranges) {
             if (merged != 0 && dev <= ranges.at(merged - 1).first + ranges.at(merged - 1).second) {
                 auto& last = ranges.at(merged - 1);
-                last.second = (std::max)(last.second, dev + length - last.first);
+                last.second =
+                    (std::max)(last.second, static_cast<size_t>(dev + length - last.first));
             } else {
                 ranges.at(merged++) = {dev, length};
             }

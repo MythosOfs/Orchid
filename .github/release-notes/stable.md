@@ -48,7 +48,7 @@ Switch 2 games start from the Home Menu, more Yoshi resolution options, a large 
 - Fixes for shutdown order and thread clean-up that could crash Orchid when a game stops.
 - Damaged KIP files, a missing NPDM and duplicated XTS keys are rejected instead of crashing.
 - Less log noise from would-block network reads and unmapped writes.
-- **PGO builds:** retrained profile on the current code (see below).
+- **PGO builds:** retrained profile on this version's code. It was trained in gameplay of Mario Tennis Fever, Donkey Kong Bananza, Super Mario Bros. Wonder, Kirby and the Forgotten Land and Xenoblade Chronicles 2 and X; for the other games it covers start-up and menus.
 
 ## Downloads
 
@@ -58,7 +58,7 @@ The release files are also on GitLab: https://gitlab.com/MythosOfs/Orchid/-/rele
 
 Most fixes in this release come from other forks. Each ported commit names its source; the README lists them all.
 
-- [zortos293/Eglantine](https://github.com/zortos293/Eglantine): Zortos (zortos293), Daniel Jesús Martín Flores, Kaj, RomainROCH, DuskDarf1, goof787lord, Luke Evanson, Reiixan, atk3001, cerroverb, Dimitris Zervas, pete842 with Pierre Kohler
+- [zortos293/Eglantine](https://github.com/zortos293/Eglantine): zortos293, danieljesus, Kajcsi, RomainROCH, DuskDarf1, goof787lord, GoatTech-42, Reiixan, atk3001, cerroverb, dzervas, pete842 and co-author
 - [Takoroka/Eglantine](https://github.com/Takoroka/Eglantine): Takoroka (`be573e405`, CPU page-entry writes ordered against unmap, ported in `5ad594b051`)
 - [Djihads80/Eglantine](https://github.com/Djihads80/Eglantine): zortos293 (pending Vulkan pipelines built on first use)
 - [astraea-emu/nx2](https://github.com/astraea-emu/nx2): astraea-emu
@@ -66,7 +66,7 @@ Most fixes in this release come from other forks. Each ported commit names its s
 - [javocsoft/Kaichii](https://github.com/javocsoft/Kaichii): zortos293 with godpow and AManWithAPlan
 - [Amnesia1000/Fritchii](https://github.com/Amnesia1000/Fritchii) and [Frizti/Fritchii](https://github.com/Frizti/Fritchii): Frizti
 - [luizIK/Kizuna](https://github.com/luizIK/Kizuna): Frizti
-- Lichii forks: [tomvita](https://github.com/tomvita/Lichii) (tomvita), [atmanli](https://github.com/atmanli/Lichii) (Luke Evanson), [gamehhh7](https://github.com/gamehhh7/Lichii) (SmileyTatsu), [kurebeyashi-noah](https://github.com/kurebeyashi-noah/Lichii) (Kurebayashi), [SokolskyNikita](https://github.com/SokolskyNikita/Lichii) (Nikita Sokolsky), [mariohbd](https://github.com/mariohbd/Lichii) (Mario), [Lancito01](https://github.com/Lancito01/Lichii) (Andy), [dzervas](https://github.com/dzervas/Lichii) (Dimitris Zervas), [inxomnyaa](https://github.com/inxomnyaa/Lichii) (inxomnyaa), [RomainROCH](https://github.com/RomainROCH/Lichii) (RomainROCH), [FrsrG](https://github.com/FrsrG/Lichii) (FrsrG), [myshadowww](https://github.com/myshadowww/Lichii) (Zortos), [zortos293/Lichii](https://github.com/zortos293/Lichii) (Zortos, with ZeroOneTV's variant), [ThatGuyMcd/Lichii-TGM](https://github.com/ThatGuyMcd/Lichii-TGM) (ThatGuyMcd)
-- Also behind ported fixes: rdenno (relanded upstream as `8820bb79aa`), Duck912, HeyListen (Yanis Manseur), Hokkaido, joebenberry-afk (`5a374c3a8`, repository deleted)
+- Lichii forks: [tomvita](https://github.com/tomvita/Lichii) (tomvita), [atmanli](https://github.com/atmanli/Lichii) (GoatTech-42), [gamehhh7](https://github.com/gamehhh7/Lichii) (SmileyTatsu), [kurebeyashi-noah](https://github.com/kurebeyashi-noah/Lichii) (kurebeyashi-noah), [SokolskyNikita](https://github.com/SokolskyNikita/Lichii) (SokolskyNikita), [mariohbd](https://github.com/mariohbd/Lichii) (mariohbd), [Lancito01](https://github.com/Lancito01/Lichii) (Lancito01), [dzervas](https://github.com/dzervas/Lichii) (dzervas), [inxomnyaa](https://github.com/inxomnyaa/Lichii) (inxomnyaa), [RomainROCH](https://github.com/RomainROCH/Lichii) (RomainROCH), [FrsrG](https://github.com/FrsrG/Lichii) (FrsrG), [myshadowww](https://github.com/myshadowww/Lichii) (zortos293), [zortos293/Lichii](https://github.com/zortos293/Lichii) (zortos293, with ZeroOneTV's variant), [ThatGuyMcd/Lichii-TGM](https://github.com/ThatGuyMcd/Lichii-TGM) (ThatGuyMcd)
+- Also behind ported fixes: rdenno (relanded upstream as `8820bb79aa`), Duck912, HeyListen, Hokkaido, joebenberry-afk (`5a374c3a8`, repository deleted)
 - D-Pyro for the Switch 2 Edition program selection and program switches (GitLab MR !162)
 - Walnutoast830 for the Yoshi patches, GameplaysconElPepe for the Kirby 100 % showcase screenshots, and everyone who sent logs and tested builds.

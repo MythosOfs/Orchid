@@ -6158,3 +6158,86 @@ TEST_CASE("NUP converts a dump whose folder name contains dots", "[nup]") {
         REQUIRE(FileSys::Nup::ReadNupMetadata(archive).has_value());
     }
 }
+
+TEST_CASE("NUP packs an update folder named by a dotted version", "[nup]") {
+    TempDir t;
+    const auto root = t.path / "Wonder 1.2.1";
+    Put(root / "base/exefs/main", "base main");
+    Put(root / "base/exefs/main.npdm", Npdm(TitleId));
+    Put(root / "base/romfs/file", "rom");
+    Put(root / "updates/1.2.1/exefs/main", "update main");
+    Put(root / "updates/1.2.1/exefs/main.npdm", Npdm(TitleId));
+    Put(root / "updates/1.2.1/romfs/file", "update rom");
+    const auto archive = FileSys::Nup::DefaultArchivePath(root);
+    std::string error;
+    REQUIRE(FileSys::Nup::PackDump(root, archive, {}, {}, nullptr, &error) ==
+            FileSys::Nup::PackResult::Success);
+    INFO(error);
+    FileSys::RealVfsFilesystem real;
+    NupContainer nup{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+    REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
+    REQUIRE(nup.GetPackages().size() == 2);
+    REQUIRE(nup.GetPackages()[1].kind == NupContainer::PackageKind::Update);
+    REQUIRE(nup.GetPackages()[1].version == ((1u << 26) | (2u << 20) | (1u << 16)));
+}
+
+TEST_CASE("NUP names the update folder whose version cannot be determined", "[nup]") {
+    TempDir t;
+    const auto root = t.path / "Wonder";
+    Put(root / "base/exefs/main", "base main");
+    Put(root / "base/exefs/main.npdm", Npdm(TitleId));
+    Put(root / "base/romfs/file", "rom");
+    Put(root / "updates/latest/exefs/main", "update main");
+    Put(root / "updates/latest/exefs/main.npdm", Npdm(TitleId));
+    Put(root / "updates/latest/romfs/file", "update rom");
+    const auto archive = t.path / "Wonder.nup";
+    std::string error;
+    REQUIRE(FileSys::Nup::PackDump(root, archive, {}, {}, nullptr, &error) ==
+            FileSys::Nup::PackResult::InvalidSource);
+    REQUIRE(error.find("latest") != std::string::npos);
+    REQUIRE_FALSE(fs::exists(archive));
+}
+
+TEST_CASE("NUP reads dotted update folder names at their limits", "[nup]") {
+    struct Row {
+        const char* name;
+        std::optional<u32> version;
+    };
+    const Row rows[] = {
+        {"327680", 327680u},
+        {"1.0", 1u << 26},
+        {"1.2.3", (1u << 26) | (2u << 20) | (3u << 16)},
+        {"1.2.3.4", (1u << 26) | (2u << 20) | (3u << 16) | 4u},
+        {"63.63.15.65535", 0xFFFFFFFFu},
+        {"64.0", std::nullopt},
+        {"1.64", std::nullopt},
+        {"1.0.16", std::nullopt},
+        {"1.0.0.65536", std::nullopt},
+        {"1.2.3.4.5", std::nullopt},
+        {"1..2", std::nullopt},
+        {"1.2.", std::nullopt},
+        {"v1.2", std::nullopt},
+    };
+    for (const auto& row : rows) {
+        TempDir t;
+        const auto root = t.path / "Game";
+        Put(root / "base/exefs/main", "base main");
+        Put(root / "base/exefs/main.npdm", Npdm(TitleId));
+        Put(root / "base/romfs/file", "rom");
+        Put(root / "updates" / row.name / "exefs/main", "update main");
+        Put(root / "updates" / row.name / "exefs/main.npdm", Npdm(TitleId));
+        Put(root / "updates" / row.name / "romfs/file", "update rom");
+        const auto archive = t.path / "Game.nup";
+        INFO(row.name);
+        const auto result = FileSys::Nup::PackDump(root, archive);
+        if (!row.version) {
+            REQUIRE(result == FileSys::Nup::PackResult::InvalidSource);
+            continue;
+        }
+        REQUIRE(result == FileSys::Nup::PackResult::Success);
+        FileSys::RealVfsFilesystem real;
+        NupContainer nup{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
+        REQUIRE(nup.GetPackages().size() == 2);
+        REQUIRE(nup.GetPackages()[1].version == *row.version);
+    }
+}

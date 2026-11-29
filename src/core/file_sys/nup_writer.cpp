@@ -148,6 +148,27 @@ std::optional<u64> ParseDecimal(const std::string& name) {
     return value;
 }
 
+std::optional<u64> ParseVersionName(const std::string& name) {
+    if (const auto plain = ParseDecimal(name)) {
+        return plain;
+    }
+    constexpr std::array<u64, 4> limits{63, 63, 15, 65535};
+    constexpr std::array<int, 4> shifts{26, 20, 16, 0};
+    u64 version = 0;
+    size_t part = 0;
+    size_t start = 0;
+    while (start <= name.size()) {
+        const auto dot = std::min(name.find('.', start), name.size());
+        const auto value = ParseDecimal(name.substr(start, dot - start));
+        if (!value || part == limits.size() || *value > limits[part]) {
+            return std::nullopt;
+        }
+        version |= *value << shifts[part++];
+        start = dot + 1;
+    }
+    return part >= 2 ? std::optional{version} : std::nullopt;
+}
+
 // Whether the selected program is a variant from the multi-program edition layout.
 bool IsProgramVariant(const fs::path& main) {
     const auto package = main.parent_path().parent_path();
@@ -680,11 +701,16 @@ public:
                 continue;
             }
             for (const auto& entry : fs::directory_iterator(storage, ec)) {
-                const auto version = ParseDecimal(ToUtf8(entry.path().filename()));
+                const auto version = ParseVersionName(ToUtf8(entry.path().filename()));
                 const auto edition = EditionProgramDir(entry.path());
-                if (!version || !entry.is_directory(ec) ||
+                if (!entry.is_directory(ec) ||
                     !(HasContent(entry.path()) || HasContent(edition))) {
                     continue;
+                }
+                if (!version) {
+                    throw PackError(PackResult::InvalidSource,
+                                    "cannot tell the version of " + ToUtf8(entry.path()) +
+                                        "; name the folder by its version number");
                 }
                 if (*version > std::numeric_limits<u32>::max()) {
                     throw PackError(PackResult::InvalidSource,
@@ -721,7 +747,7 @@ public:
             }
             std::ranges::sort(addons);
             for (const auto& [name, path] : addons) {
-                const auto version = ParseDecimal(name.substr(17)).value_or(0);
+                const auto version = ParseVersionName(name.substr(17)).value_or(0);
                 if (version > std::numeric_limits<u32>::max()) {
                     throw PackError(PackResult::InvalidSource, "add-on content version exceeds u32");
                 }
@@ -780,7 +806,7 @@ private:
         std::error_code ec;
         for (const auto& patch :
              fs::directory_iterator(FindDirectory(version_dir, "updates"), ec)) {
-            const auto number = ParseDecimal(ToUtf8(patch.path().filename()));
+            const auto number = ParseVersionName(ToUtf8(patch.path().filename()));
             const auto dir = program_zero(patch.path());
             if (number && *number >= best_patch && HasContent(dir)) {
                 found = dir;
@@ -1726,7 +1752,7 @@ Metadata ProbeMetadata(const fs::path& dump_root) {
     std::error_code ec;
     if (!updates.empty()) {
         for (const auto& entry : fs::directory_iterator(updates, ec)) {
-            const auto version = ParseDecimal(ToUtf8(entry.path().filename()));
+            const auto version = ParseVersionName(ToUtf8(entry.path().filename()));
             if (version && entry.is_directory(ec)) {
                 update_dirs.emplace_back(*version, entry.path());
             }

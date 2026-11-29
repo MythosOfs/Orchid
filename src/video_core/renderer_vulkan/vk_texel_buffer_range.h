@@ -6,6 +6,11 @@
 #include <algorithm>
 #include <cstdint>
 
+#include <vulkan/utility/vk_format_utils.h>
+
+#include "video_core/surface.h"
+#include "video_core/vulkan_common/vulkan.h"
+
 namespace Vulkan {
 
 [[nodiscard]] constexpr std::uint64_t ClampTexelBufferRange(
@@ -78,4 +83,91 @@ struct TexelBufferDescriptor {
     return {TexelBufferSource::None, 0, 0};
 }
 
+[[nodiscard]] constexpr VkFormatFeatureFlags TexelBufferFeatures(bool storage, bool atomic) {
+    if (!storage) {
+        return VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT;
+    }
+    return VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT |
+           (atomic ? VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_ATOMIC_BIT : 0);
+}
+
+struct TexelBufferProbe {
+    bool descriptor_buffer;
+
+    [[nodiscard]] bool UsesDescriptorBuffer() const noexcept {
+        return descriptor_buffer;
+    }
+    void AddTexelBuffer(VkBufferView) noexcept {}
+    void AddTexelBuffer(VkBufferView, VkDeviceAddress, VkDeviceSize, VkDeviceSize,
+                        VkFormat) noexcept {}
+    void RejectTexelBuffer() noexcept {}
+};
+
+template <class Host, class Queue, class Buffer, class Use>
+TexelBufferSource WriteTexelBufferDescriptor(const Host& host, Queue& queue, Buffer& buffer,
+                                             Buffer& dummy, std::uint32_t offset,
+                                             std::uint32_t size,
+                                             VideoCore::Surface::PixelFormat format,
+                                             const Use& use) {
+    const bool descriptor_buffer = queue.UsesDescriptorBuffer();
+    const auto request_for = [&](VkFormat host_format) {
+        const std::uint32_t block_size = vkuFormatTexelBlockSize(host_format);
+        return TexelBufferRequest{
+            .unmapped = buffer.IsNull(),
+            .descriptor_buffer = descriptor_buffer,
+            .null_descriptor = host.HasNullDescriptor(),
+            .format_supported =
+                host.SupportsTexelBuffer(host_format, TexelBufferFeatures(use.storage, use.atomic)),
+            .offset = offset,
+            .size = size,
+            .buffer_size = buffer.SizeBytes(),
+            .address = buffer.DeviceAddress(),
+            .dummy_address = dummy.DeviceAddress(),
+            .alignment = host.TexelBufferAlignment(block_size),
+            .block_size = block_size,
+            .texels_per_block = vkuFormatTexelsPerBlock(host_format),
+            .max_elements = host.MaxTexelBufferElements(),
+        };
+    };
+    const VkFormat guest_format = host.TexelBufferFormat(
+        format == VideoCore::Surface::PixelFormat::Invalid ? use.replacement : format);
+    const TexelBufferRequest guest = request_for(guest_format);
+    TexelBufferDescriptor choice = ChooseTexelBufferDescriptor(guest);
+    if (choice.source == TexelBufferSource::Guest) {
+        if (descriptor_buffer) {
+            queue.AddTexelBuffer(VK_NULL_HANDLE, guest.address, choice.offset, choice.range,
+                                 guest_format);
+            return TexelBufferSource::Guest;
+        }
+        if (const VkBufferView view = buffer.View(choice.offset, choice.range, guest_format)) {
+            queue.AddTexelBuffer(view);
+            return TexelBufferSource::Guest;
+        }
+    }
+    const VkFormat fallback_format = host.TexelBufferFormat(use.replacement);
+    TexelBufferRequest fallback = request_for(fallback_format);
+    fallback.unmapped = true;
+    choice = ChooseTexelBufferDescriptor(fallback);
+    switch (choice.source) {
+    case TexelBufferSource::NullDescriptor:
+        queue.AddTexelBuffer(VK_NULL_HANDLE, 0, 0, 0, VK_FORMAT_UNDEFINED);
+        return TexelBufferSource::NullDescriptor;
+    case TexelBufferSource::Dummy:
+        if (descriptor_buffer) {
+            queue.AddTexelBuffer(VK_NULL_HANDLE, fallback.dummy_address, 0, choice.range,
+                                 fallback_format);
+            return TexelBufferSource::Dummy;
+        }
+        if (const VkBufferView view = dummy.View(0, choice.range, fallback_format)) {
+            queue.AddTexelBuffer(view);
+            return TexelBufferSource::Dummy;
+        }
+        break;
+    case TexelBufferSource::Guest:
+    case TexelBufferSource::None:
+        break;
+    }
+    queue.RejectTexelBuffer();
+    return TexelBufferSource::None;
+}
 }

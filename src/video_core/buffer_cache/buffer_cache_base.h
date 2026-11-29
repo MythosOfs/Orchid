@@ -120,8 +120,15 @@ struct MultiRangeSegment {
     bool native_compute{};
 };
 
+struct TexelBufferUse {
+    PixelFormat replacement{PixelFormat::Invalid};
+    bool storage{};
+    bool atomic{};
+};
+
 struct TextureBufferBinding : Binding {
     PixelFormat format;
+    TexelBufferUse use;
 };
 
 static constexpr Binding NULL_BINDING{
@@ -303,6 +310,10 @@ public:
 
     void BindHostGeometryBuffers(bool is_indexed);
 
+    [[nodiscard]] bool CanBindStageTextureBuffers(size_t stage);
+
+    [[nodiscard]] bool CanBindComputeTextureBuffers();
+
     void BindHostStageBuffers(size_t stage);
 
     void BindHostComputeBuffers();
@@ -320,7 +331,8 @@ public:
     void UnbindGraphicsTextureBuffers(size_t stage);
 
     void BindGraphicsTextureBuffer(size_t stage, size_t tbo_index, GPUVAddr gpu_addr, u32 size,
-                                   PixelFormat format, bool is_written, bool is_image);
+                                   PixelFormat format, bool is_written, bool is_image,
+                                   TexelBufferUse use = {});
 
     void UnbindComputeStorageBuffers();
 
@@ -330,7 +342,7 @@ public:
     void UnbindComputeTextureBuffers();
 
     void BindComputeTextureBuffer(size_t tbo_index, GPUVAddr gpu_addr, u32 size, PixelFormat format,
-                                  bool is_written, bool is_image);
+                                  bool is_written, bool is_image, TexelBufferUse use = {});
 
     [[nodiscard]] std::pair<Buffer*, u32> ObtainBuffer(GPUVAddr gpu_addr, u32 size,
                                                        ObtainBufferSynchronize sync_info,
@@ -682,7 +694,11 @@ private:
     [[nodiscard]] u64 MaxStorageBufferRange() const;
 
     [[nodiscard]] TextureBufferBinding GetTextureBufferBinding(GPUVAddr gpu_addr, u32 size,
-                                                               PixelFormat format);
+                                                               PixelFormat format,
+                                                               TexelBufferUse use);
+
+    [[nodiscard]] bool CanBindTextureBuffers(u32 enabled,
+                                             std::span<const TextureBufferBinding> bindings);
 
     [[nodiscard]] std::span<const u8> ImmediateBufferWithData(DAddr device_addr, size_t size,
                                                               bool sparse_uniform = false);

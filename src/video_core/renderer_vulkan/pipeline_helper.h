@@ -14,6 +14,7 @@
 #include "common/common_types.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/shader_info.h"
+#include "video_core/buffer_cache/buffer_cache_base.h"
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
 #include "video_core/surface.h"
@@ -45,6 +46,22 @@ using Shader::Backend::SPIRV::NUM_TEXTURE_AND_IMAGE_SCALING_WORDS;
         return PixelFormat::R32G32B32A32_UINT;
     }
     return std::nullopt;
+}
+
+[[nodiscard]] inline VideoCommon::TexelBufferUse TexelBufferUseOf(
+    const Shader::TextureBufferDescriptor&) {
+    return {.replacement = PixelFormat::R32_FLOAT};
+}
+
+[[nodiscard]] inline VideoCommon::TexelBufferUse TexelBufferUseOf(
+    const Shader::ImageBufferDescriptor& desc) {
+    if (const auto format = PixelFormatFromImageFormat(desc.format)) {
+        return {.replacement = *format,
+                .storage = true,
+                .atomic = *format == PixelFormat::R32_UINT && desc.is_read && desc.is_written};
+    }
+    return {.replacement = desc.is_integer ? PixelFormat::R32_UINT : PixelFormat::R32_FLOAT,
+            .storage = true};
 }
 
 [[nodiscard]] inline VkDeviceSize DescriptorSizeForType(const Device& device,

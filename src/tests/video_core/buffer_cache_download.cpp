@@ -28,6 +28,7 @@
 #include "video_core/compute_binding_diagnostic.h"
 #include "video_core/control/channel_state.h"
 #include "video_core/engines/kepler_compute.h"
+#include "video_core/engines/maxwell_3d.h"
 #include "video_core/gpu.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/memory_manager.h"
@@ -103,11 +104,23 @@ struct FixtureRuntime {
         return 256;
     }
     void BindUniformBuffer(const FixtureBuffer&, u32, u32) {}
-    std::span<u8> BindMappedUniformBuffer(u32, u32, u32) {
-        return {};
+    std::span<u8> BindMappedUniformBuffer(u32, u32, u32 size) {
+        mapped_uniform.assign(size, 0);
+        return mapped_uniform;
     }
-    void BindTextureBuffer(const FixtureBuffer&, u32, u32,
-                           VideoCore::Surface::PixelFormat) {}
+    std::vector<u8> mapped_uniform;
+    template <class... Use>
+    void BindTextureBuffer(const FixtureBuffer&, u32, u32, VideoCore::Surface::PixelFormat format,
+                           Use&&...) {
+        texel_formats.push_back(format);
+    }
+    template <class... Use>
+    bool CanBindTextureBuffer(const FixtureBuffer&, u32, u32, VideoCore::Surface::PixelFormat,
+                              Use&&...) {
+        return !reject_texel;
+    }
+    std::vector<VideoCore::Surface::PixelFormat> texel_formats;
+    bool reject_texel{};
     bool out_of_bounds{};
     std::vector<std::pair<u64, u64>> copied;
     struct DeferredStage {
@@ -296,6 +309,9 @@ struct NativeFixtureCache : VideoCommon::BufferCache<FixtureParams> {
     void SetKeplerCompute(Tegra::Engines::KeplerCompute* kepler) {
         kepler_compute = kepler;
     }
+    void SetMaxwell3D(Tegra::Engines::Maxwell3D* maxwell) {
+        maxwell3d = maxwell;
+    }
     void EnableChannelState() {
         channel.emplace(0);
         channel_info.emplace(*channel);
@@ -324,6 +340,15 @@ struct NativeFixtureCache : VideoCommon::BufferCache<FixtureParams> {
     std::optional<Tegra::Control::ChannelState> channel;
     std::optional<VideoCommon::BufferCacheChannelInfo> channel_info;
 };
+
+template <class Cache>
+bool TexelBindingsLegal(Cache& cache, bool compute) {
+    if constexpr (requires { cache.CanBindComputeTextureBuffers(); }) {
+        return compute ? cache.CanBindComputeTextureBuffers() : cache.CanBindStageTextureBuffers(0);
+    } else {
+        return true;
+    }
+}
 
 struct BindingRasterizer : Null::RasterizerNull {
     using Null::RasterizerNull::RasterizerNull;
@@ -2722,4 +2747,126 @@ TEST_CASE("BufferCache: DMACopy snapshots guest writes when device ranges share 
     manager.ReadBlockUnsafe(dst_dev, out.data(), out.size());
     CHECK(out == payload);
     CHECK_FALSE(runtime.out_of_bounds);
+}
+
+TEST_CASE("BufferCache: texel bindings keep the shader format and rejected work writes nothing",
+          "[video_core][buffer_cache][texel_reject]") {
+    const bool old_multi_core = Settings::values.use_multi_core.GetValue();
+    SCOPE_EXIT {
+        Settings::values.use_multi_core.SetValue(old_multi_core);
+    };
+    Settings::values.use_multi_core.SetValue(false);
+    Core::System system;
+    system.Initialize();
+    Kernel::KProcess process(system.Kernel());
+    SCOPE_EXIT {
+        system.Kernel().UnregisterKernelObject(&process);
+    };
+    auto& cpu = process.GetMemory();
+    auto& table = process.GetPageTable().GetImpl();
+    table.Resize(32, 12);
+    cpu.SetCurrentPageTable(process);
+    constexpr u64 phys = 0x80000, guest = 0x200000, dev = 0x40000, extent = 0x10000;
+    system.DeviceMemory().buffer.ClearBackingRegion(phys, extent, 0);
+    cpu.MapMemoryRegion(table, Common::ProcessAddress{guest}, extent,
+                        Common::PhysicalAddress{Core::DramMemoryMap::Base + phys},
+                        Common::MemoryPermission::ReadWrite, false);
+    Tegra::MaxwellDeviceMemoryManager manager(system.DeviceMemory());
+    manager.Map(dev, guest, extent, manager.RegisterProcess(&cpu));
+    Tegra::GPU gpu(system, false, false);
+    BindingRasterizer rasterizer(gpu);
+    Tegra::MemoryManager address_space(system, manager);
+    address_space.BindRasterizer(&rasterizer);
+    constexpr GPUVAddr storage_gpu = 0x100000, texel_gpu = 0x200000, unmapped_gpu = 0x900000;
+    constexpr DAddr storage_dev = dev, texel_dev = dev + 0x4000;
+    address_space.Map(storage_gpu, storage_dev, 0x1000);
+    address_space.Map(texel_gpu, texel_dev, 0x1000);
+    FixtureRuntime runtime;
+    runtime.current_tick = 7;
+    auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+    cache->SetAddressSpace(address_space);
+    cache->EnableChannelState();
+    auto maxwell = std::make_unique<Tegra::Engines::Maxwell3D>(address_space);
+    maxwell->dirty.flags.reset();
+    cache->SetMaxwell3D(maxwell.get());
+
+    const bool old_ampere = Tegra::g_nx2_ampere.load();
+    SCOPE_EXIT {
+        Tegra::g_nx2_ampere.store(old_ampere);
+    };
+    Tegra::g_nx2_ampere.store(true);
+    const auto nx2_bit = [](DAddr addr) {
+        const u64 page = addr >> Tegra::Nx2WrittenPageBits;
+        return std::pair<std::atomic<u64>&, u64>{Tegra::g_nx2_gpu_written_pages[page / 64],
+                                                 u64{1} << (page % 64)};
+    };
+    for (const DAddr addr : {storage_dev, texel_dev}) {
+        auto [word, bit] = nx2_bit(addr);
+        word.fetch_and(~bit);
+    }
+    SCOPE_EXIT {
+        for (const DAddr addr : {storage_dev, texel_dev}) {
+            auto [word, bit] = nx2_bit(addr);
+            word.fetch_and(~bit);
+        }
+    };
+
+    const bool compute = GENERATE(true, false);
+    CAPTURE(compute);
+    auto& channel = cache->Channel();
+    const VideoCommon::Binding storage{.device_addr = storage_dev, .size = 0x100};
+    const auto dispatch = [&](GPUVAddr texel_addr, VideoCore::Surface::PixelFormat format) {
+        if (compute) {
+            cache->UnbindComputeStorageBuffers();
+            cache->UnbindComputeTextureBuffers();
+            channel.enabled_compute_storage_buffers = 1;
+            channel.written_compute_storage_buffers = 1;
+            channel.compute_storage_buffers[0] = storage;
+            cache->BindComputeTextureBuffer(0, texel_addr, 0x100, format, true, true);
+            cache->UpdateComputeBuffers();
+        } else {
+            cache->UnbindGraphicsStorageBuffers(0);
+            cache->UnbindGraphicsTextureBuffers(0);
+            channel.enabled_storage_buffers[0] = 1;
+            channel.written_storage_buffers[0] = 1;
+            channel.storage_buffers[0][0] = storage;
+            cache->BindGraphicsTextureBuffer(0, 0, texel_addr, 0x100, format, true, true);
+            cache->UpdateGraphicsBuffers(false);
+        }
+        if (!TexelBindingsLegal(*cache, compute)) {
+            return false;
+        }
+        if (compute) {
+            cache->BindHostComputeBuffers();
+        } else {
+            cache->BindHostStageBuffers(0);
+        }
+        return true;
+    };
+
+    SECTION("an unmapped typed storage binding reaches the runtime with the shader's format") {
+        REQUIRE(dispatch(unmapped_gpu, VideoCore::Surface::PixelFormat::R32_UINT));
+        REQUIRE(runtime.texel_formats.size() == 1);
+        CHECK(runtime.texel_formats[0] == VideoCore::Surface::PixelFormat::R32_UINT);
+    }
+
+    SECTION("a rejected texel binding leaves no write marks") {
+        runtime.reject_texel = true;
+        CHECK_FALSE(dispatch(texel_gpu, VideoCore::Surface::PixelFormat::R32_UINT));
+        const auto storage_id = compute ? channel.compute_storage_buffers[0].buffer_id
+                                        : channel.storage_buffers[0][0].buffer_id;
+        const auto texel_id = compute ? channel.compute_texture_buffers[0].buffer_id
+                                      : channel.texture_buffers[0][0].buffer_id;
+        CHECK(cache->BoundBufferById(storage_id).getWriteTick() == 0);
+        CHECK(cache->BoundBufferById(texel_id).getWriteTick() == 0);
+        CHECK(runtime.storage_binds.empty());
+        CHECK(runtime.texel_formats.empty());
+        CHECK_FALSE(cache->HasUncommittedFlushes());
+        CHECK_FALSE(cache->IsRegionGpuModified(storage_dev, 0x100));
+        CHECK_FALSE(cache->IsRegionGpuModified(texel_dev, 0x100));
+        for (const DAddr addr : {storage_dev, texel_dev}) {
+            auto [word, bit] = nx2_bit(addr);
+            CHECK((word.load() & bit) == 0);
+        }
+    }
 }

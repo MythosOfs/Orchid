@@ -9,6 +9,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "core/hle/service/nvdrv/devices/ioctl_serialization.h"
+#include "video_core/dma_pusher.h"
 
 namespace {
 
@@ -115,4 +116,14 @@ TEST_CASE("Inline ioctl input buffers pass every entry and write them back", "[i
 TEST_CASE("Inline ioctl inline-input buffers pass every entry", "[ioctl_serialization]") {
     CheckFixedInlIn<0>();
     CheckFixedInlIn<4>();
+}
+
+TEST_CASE("Default-initialised command lists own the requested header count",
+          "[ioctl_serialization]") {
+    for (const size_t entries : {size_t{0}, size_t{1}, size_t{512}, size_t{513}}) {
+        CAPTURE(entries);
+        Tegra::CommandList list(entries, boost::container::default_init);
+        REQUIRE(list.command_lists.size() == entries);
+        REQUIRE(list.prefetch_command_list.empty());
+    }
 }

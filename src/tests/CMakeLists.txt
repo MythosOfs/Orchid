@@ -30,6 +30,7 @@ add_executable(tests
     common/queue_lifetime.cpp
     common/range_map.cpp
     common/range_set_move.cpp
+    common/range_set_subtract.cpp
     common/ring_buffer.cpp
     common/scratch_buffer.cpp
     common/session_counter.cpp

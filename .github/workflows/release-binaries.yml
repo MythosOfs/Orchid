@@ -427,9 +427,11 @@ jobs:
             -DUSE_CCACHE=ON
           )
           if [ '${{ matrix.pgo }}' = 'true' ]; then
-            # Same flags Eden's CI passes for its clang PGO build.
+            # Same flags Eden's CI passes for its clang PGO build. The strip option names static
+            # functions by file name only, as in the profile, so no checkout path is involved.
             profile="-fprofile-use=$PWD/orchid.profdata -Wno-backend-plugin \
-              -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date"
+              -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date \
+              -mllvm -static-func-strip-dirname-prefix=1000"
             flags+=(
               "-DCMAKE_C_COMPILER=$PGO_LLVM_ROOT/bin/clang"
               "-DCMAKE_CXX_COMPILER=$PGO_LLVM_ROOT/bin/clang++"
@@ -500,7 +502,8 @@ jobs:
         run: |
           set -euo pipefail
           profile="-fprofile-use=$(cygpath -m "$PWD/orchid.profdata") -Wno-backend-plugin \
-            -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date"
+            -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date \
+            -mllvm -static-func-strip-dirname-prefix=1000"
           cmake -S . -B build/release -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_TESTING=OFF \

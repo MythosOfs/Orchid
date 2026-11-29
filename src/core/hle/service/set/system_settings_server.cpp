@@ -76,7 +76,7 @@ Result GetFirmwareVersionImpl(FirmwareVersionFormat& out_firmware, Core::System&
     };
     const auto holds_version = [](const FileSys::VirtualDir& archive) {
         const auto file = archive->GetFile("file");
-        return file && file->GetSize() == sizeof(FirmwareVersionFormat);
+        return file && file->ReadAllBytes().size() == sizeof(FirmwareVersionFormat);
     };
 
     FileSys::VirtualDir romfs{};

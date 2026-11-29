@@ -290,7 +290,7 @@ namespace {
 constexpr u64 Switch1 = 0x0100000000000000;
 constexpr u64 Switch2 = 0x0400000000000000;
 
-enum class VersionArchive { None, Valid, NoRomFS, WrongSize };
+enum class VersionArchive { None, Valid, NoRomFS, WrongSize, ShortRead };
 
 Service::Set::FirmwareVersionFormat PlatformVersion(u64 platform) {
     Service::Set::FirmwareVersionFormat version{};
@@ -318,13 +318,20 @@ void InstallSystemVersion(const std::filesystem::path& registered, u64 platform,
                            MakeNca(title_id, NcaHeader::ContentType::Data, {{"file", file}}));
         return;
     }
-    const auto romfs = CreateRomFS(std::make_shared<VectorVfsDirectory>(
-        std::vector<VirtualFile>{std::make_shared<VectorVfsFile>(std::move(file), "file")},
-        std::vector<VirtualDir>{}));
+    auto romfs = CreateRomFS(std::make_shared<VectorVfsDirectory>(
+                                 std::vector<VirtualFile>{
+                                     std::make_shared<VectorVfsFile>(std::move(file), "file")},
+                                 std::vector<VirtualDir>{}))
+                     ->ReadAllBytes();
+    if (kind == VersionArchive::ShortRead) {
+        constexpr std::size_t data_offset_field = 0x48;
+        const u64 past_the_end = 0x100000;
+        std::memcpy(romfs.data() + data_offset_field, &past_the_end, sizeof(past_the_end));
+    }
     InstallSystemTitle(registered, title_id, TitleType::SystemDataArchive, ContentRecordType::Data,
                        nca_id,
                        MakeNcaWithSection(title_id, NcaHeader::ContentType::Data,
-                                          NcaFsHeader::FsType::RomFs, romfs->ReadAllBytes()));
+                                          NcaFsHeader::FsType::RomFs, romfs));
 }
 
 void InstallHomeMenu(const std::filesystem::path& registered, u64 platform, bool readable) {
@@ -365,6 +372,8 @@ TEST_CASE("Firmware version comes from the first readable SystemVersion", "[home
             {VersionArchive::WrongSize, VersionArchive::Valid, Switch1},
             {VersionArchive::Valid, VersionArchive::WrongSize, Switch2},
             {VersionArchive::WrongSize, VersionArchive::None, 0},
+            {VersionArchive::ShortRead, VersionArchive::Valid, Switch1},
+            {VersionArchive::ShortRead, VersionArchive::None, 0},
         }));
     ScopedSystemTestContext environment;
     const auto registered = SystemRegistered();

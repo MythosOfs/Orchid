@@ -4700,10 +4700,11 @@ void MainWindow::LaunchFirmwareApplet(u64 raw_program_id,
         case FirmwareManager::HomeMenu::Unreadable:
             QMessageBox::warning(
                 this, tr("Firmware cannot be read"),
-                tr("Firmware is installed, but Orchid cannot read its Home Menu. The decryption "
-                   "keys are probably missing or do not match the firmware. Install the keys "
-                   "from the same Switch 2 console with Tools > Install Decryption Keys, then "
-                   "install its firmware again with Tools > Install Firmware."));
+                tr("Orchid cannot read a Home Menu from the installed firmware files. Either the "
+                   "decryption keys are missing or do not match the firmware, or the firmware is "
+                   "incomplete. Install the keys from the same Switch 2 console with Tools > "
+                   "Install Decryption Keys, then install its firmware again with Tools > Install "
+                   "Firmware."));
             return;
         case FirmwareManager::HomeMenu::Missing:
             QMessageBox::warning(

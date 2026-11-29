@@ -1011,9 +1011,9 @@ MemoryManager::GetSubmappedCopyPieces(GPUVAddr src_gpu, GPUVAddr dst_gpu,
     boost::container::small_vector<std::pair<GPUVAddr, std::size_t>, 32> dst_pos;
     boost::container::small_vector<std::pair<DAddr, std::size_t>, 32> src_dev_runs;
     boost::container::small_vector<std::pair<DAddr, std::size_t>, 32> dst_dev_runs;
-    const bool valid = GetSubmappedRangeImpl<true>(src_gpu, size, src_pos) &
-                       GetSubmappedRangeImpl<false>(src_gpu, size, src_dev_runs) &
-                       GetSubmappedRangeImpl<true>(dst_gpu, size, dst_pos) &
+    const bool valid = GetSubmappedRangeImpl<true>(src_gpu, size, src_pos) &&
+                       GetSubmappedRangeImpl<false>(src_gpu, size, src_dev_runs) &&
+                       GetSubmappedRangeImpl<true>(dst_gpu, size, dst_pos) &&
                        GetSubmappedRangeImpl<false>(dst_gpu, size, dst_dev_runs);
     boost::container::small_vector<SubmappedCopyPiece, 32> pieces;
     if (!valid) {

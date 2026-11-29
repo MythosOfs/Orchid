@@ -6143,3 +6143,18 @@ TEST_CASE("Program switches stay inside the running application of a multi-appli
         CHECK(id == loaded);
     }
 }
+
+TEST_CASE("NUP converts a dump whose folder name contains dots", "[nup]") {
+    TempDir t;
+    for (const char* name : {"Mario Wonder v1.2.1", "dump.1.2.1", "Zelda Ünï v1.0", "Super Mario Bros. Wonder", "a..b", ".hid.den", "Game 1.2.1 [0100.]"}) {
+        const auto root = t.path / name;
+        MakeDump(root);
+        const auto archive = FileSys::Nup::DefaultArchivePath(root);
+        REQUIRE(archive == t.path / (std::string{name} + ".nup"));
+        REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
+        REQUIRE(fs::exists(archive));
+        REQUIRE(FileSys::Nup::DefaultExtractPath(archive) == root);
+        REQUIRE(Loader::GuessFromFilename(archive.filename().string()) == Loader::FileType::NUP);
+        REQUIRE(FileSys::Nup::ReadNupMetadata(archive).has_value());
+    }
+}

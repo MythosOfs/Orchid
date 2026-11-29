@@ -429,6 +429,13 @@ source and author in its message.
   `5ad594b051`) and [Amnesia1000/Fritchii](https://github.com/Amnesia1000/Fritchii) (Frizti: the
   writer side of `460425c13b`). The guest index guards in nvhost_ctrl, nifm and the host1x pushers
   follow the description of joebenberry-afk/Eglantine `5a374c3a8` (repository deleted).
+- GPU submission, resource binding, container and query fixes of the fork-scan batch 5 (sorted
+  RangeSet ranges, inline buffers for small GPFIFO submits, NCA sections opened on first use,
+  clamped texel buffer views, render target components the fragment shader doesn't write,
+  bounded occlusion query reads after a dropped submission):
+  [zortos293/Eglantine](https://github.com/zortos293/Eglantine) (Marc Stampfli: `47a1f19d5`;
+  Zortos with Frizti: `46c3ee501`; Zortos: `dd0fbdd75`, `5dbd2a787`, `27c37087b`; jpkto:
+  `79c151694`).
 
 ## License
 

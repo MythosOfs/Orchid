@@ -148,27 +148,6 @@ std::optional<u64> ParseDecimal(const std::string& name) {
     return value;
 }
 
-std::optional<u64> ParseVersionName(const std::string& name) {
-    if (const auto plain = ParseDecimal(name)) {
-        return plain;
-    }
-    constexpr std::array<u64, 4> limits{63, 63, 15, 65535};
-    constexpr std::array<int, 4> shifts{26, 20, 16, 0};
-    u64 version = 0;
-    size_t part = 0;
-    size_t start = 0;
-    while (start <= name.size()) {
-        const auto dot = std::min(name.find('.', start), name.size());
-        const auto value = ParseDecimal(name.substr(start, dot - start));
-        if (!value || part == limits.size() || *value > limits[part]) {
-            return std::nullopt;
-        }
-        version |= *value << shifts[part++];
-        start = dot + 1;
-    }
-    return part >= 2 ? std::optional{version} : std::nullopt;
-}
-
 // Whether the selected program is a variant from the multi-program edition layout.
 bool IsProgramVariant(const fs::path& main) {
     const auto package = main.parent_path().parent_path();
@@ -193,6 +172,32 @@ bool HasBootableExeFS(const fs::path& root) {
     return !FindDirectory(package, "romfs").empty() ||
            (IsProgramVariant(*selected) && !FindDirectory(root, "dlc").empty()) ||
            !FindDirectory(base, "romfs").empty();
+}
+
+std::optional<fs::path> FindUnversionedUpdate(const fs::path& root) {
+    std::error_code ec;
+    for (const auto& storage : {FindDirectory(root, "updates"), FindDirectory(root, "upgrade")}) {
+        if (storage.empty()) {
+            continue;
+        }
+        for (const auto& entry : fs::directory_iterator(storage, ec)) {
+            if (!entry.is_directory(ec) || ParseDecimal(ToUtf8(entry.path().filename()))) {
+                continue;
+            }
+            if (HasCompleteExeFS(entry.path()) || Loader::ResolveLooseProgramPath(entry.path())) {
+                return entry.path();
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+[[noreturn]] void ThrowUnversionedUpdate(const fs::path& root, const fs::path& folder) {
+    throw PackError(PackResult::InvalidSource,
+                    ToUtf8(fs::relative(folder, root)) +
+                        ": the folder name is not a numeric title version. Rename it to the numeric "
+                        "title version (for example updates/327680); a name like 1.2.1 is only the "
+                        "displayed version");
 }
 
 std::optional<u64> ParseTitleId(const std::string& name) {
@@ -701,16 +706,11 @@ public:
                 continue;
             }
             for (const auto& entry : fs::directory_iterator(storage, ec)) {
-                const auto version = ParseVersionName(ToUtf8(entry.path().filename()));
+                const auto version = ParseDecimal(ToUtf8(entry.path().filename()));
                 const auto edition = EditionProgramDir(entry.path());
-                if (!entry.is_directory(ec) ||
+                if (!version || !entry.is_directory(ec) ||
                     !(HasContent(entry.path()) || HasContent(edition))) {
                     continue;
-                }
-                if (!version) {
-                    throw PackError(PackResult::InvalidSource,
-                                    "cannot tell the version of " + ToUtf8(entry.path()) +
-                                        "; name the folder by its version number");
                 }
                 if (*version > std::numeric_limits<u32>::max()) {
                     throw PackError(PackResult::InvalidSource,
@@ -720,6 +720,15 @@ public:
             }
         }
         std::ranges::sort(versions);
+        for (size_t i = 1; i < versions.size(); ++i) {
+            if (versions[i].first == versions[i - 1].first &&
+                versions[i].second.parent_path() == versions[i - 1].second.parent_path()) {
+                throw PackError(PackResult::InvalidSource,
+                                ToUtf8(versions[i - 1].second) + " and " +
+                                    ToUtf8(versions[i].second) + " are both update " +
+                                    std::to_string(versions[i].first));
+            }
+        }
         const u8 update_flags = base_title_id ? 0 : FlagStandaloneUpdate;
         for (const auto& [version, path] : versions) {
             AddPackage(KindUpdate, path, static_cast<u32>(version), {}, update_flags,
@@ -747,7 +756,7 @@ public:
             }
             std::ranges::sort(addons);
             for (const auto& [name, path] : addons) {
-                const auto version = ParseVersionName(name.substr(17)).value_or(0);
+                const auto version = ParseDecimal(name.substr(17)).value_or(0);
                 if (version > std::numeric_limits<u32>::max()) {
                     throw PackError(PackResult::InvalidSource, "add-on content version exceeds u32");
                 }
@@ -806,7 +815,7 @@ private:
         std::error_code ec;
         for (const auto& patch :
              fs::directory_iterator(FindDirectory(version_dir, "updates"), ec)) {
-            const auto number = ParseVersionName(ToUtf8(patch.path().filename()));
+            const auto number = ParseDecimal(ToUtf8(patch.path().filename()));
             const auto dir = program_zero(patch.path());
             if (number && *number >= best_patch && HasContent(dir)) {
                 found = dir;
@@ -1155,6 +1164,9 @@ public:
         if (resume) {
             OpenForResume();
         } else {
+            if (const auto unversioned = FindUnversionedUpdate(dump_root)) {
+                ThrowUnversionedUpdate(dump_root, *unversioned);
+            }
             if (!IsLooseDump(dump_root)) {
                 throw PackError(PackResult::InvalidSource,
                                 "expected exefs/main, exefs/main.npdm and a romfs folder");
@@ -1735,7 +1747,7 @@ std::optional<fs::path> DumpRootFromMain(const fs::path& main) {
         return std::nullopt;
     }
     const auto root = Loader::LooseGameRootFromMain(exefs / "main");
-    if (!root || !IsLooseDump(*root)) {
+    if (!root || !(IsLooseDump(*root) || FindUnversionedUpdate(*root))) {
         return std::nullopt;
     }
     return *root;
@@ -1752,7 +1764,7 @@ Metadata ProbeMetadata(const fs::path& dump_root) {
     std::error_code ec;
     if (!updates.empty()) {
         for (const auto& entry : fs::directory_iterator(updates, ec)) {
-            const auto version = ParseVersionName(ToUtf8(entry.path().filename()));
+            const auto version = ParseDecimal(ToUtf8(entry.path().filename()));
             if (version && entry.is_directory(ec)) {
                 update_dirs.emplace_back(*version, entry.path());
             }

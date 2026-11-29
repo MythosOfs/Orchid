@@ -32,10 +32,15 @@ Guest ARP launch properties retain the installed catalog semantics of main. The 
 
 The host-only `orchid-loader-audit` target is available in a tests-enabled build. The probe opens an archive or loose root and records the four requests as JSON. The RomFS digest covers the sorted mapping of relative file paths to sizes. The NACP digest covers the complete raw control bytes. To build the same probe on an older revision, copy `tools/loader-audit.cpp` and `tools/loader-audit.cmake` and include the latter at the end of its tests CMake file. Run `tools/compare-loader-library.py` with Python, first using `capture PROBE INPUTS.json DIRECTORY` for each revision, then `compare MAIN/records.json MR/records.json DELTAS.json --accepted REVIEWED.json`. The input is a JSON array of paths to archives and dump roots. An accepted entry is keyed by path and request and records the reviewed delta SHA-256 plus its reason. Unreviewed differences fail the comparison.
 
-## Update folders named by a dotted version (item 151)
+## Update folders need a numeric title version (item 151)
 
-A loose dump carries no CNMT, so the update version comes from the folder name. A plain decimal is the
-title version as before. A dotted name `a.b.c[.d]` (a, b below 64, c below 16, d below 65536) is packed
-as the Switch title version `a<<26 | b<<20 | c<<16 | d`; `updates/1.2.1` becomes 0x04210000. Any other
-name that holds content makes `PackDump` fail with `InvalidSource` naming the folder; it used to be
-skipped silently, which produced an archive without the update.
+A loose dump carries no CNMT and no title version in its ExeFS or control data (only the displayed
+version string, e.g. `1.2.1`), so the title version of an update comes from its folder name, a plain
+decimal such as `updates/327680`. A displayed version is not a title version: Wonder 1.2.1 is
+327680, and no formula maps one to the other. A folder under `updates/` or `upgrade/` that holds a
+complete program but is not a decimal makes
+`PackDump` fail with `InvalidSource` naming the folder and asking for the numeric name; the same
+check lets the GUI root lookup accept such a dump so it gets that message instead of "not a dump".
+Other helper folders (`backup/romfs/README`) are ignored. Two folders with the same decimal value
+(`327680` and `0327680`) are rejected before any source is removed, because the extractor would put
+both in one folder.

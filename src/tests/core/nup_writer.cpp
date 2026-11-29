@@ -6159,85 +6159,86 @@ TEST_CASE("NUP converts a dump whose folder name contains dots", "[nup]") {
     }
 }
 
-TEST_CASE("NUP packs an update folder named by a dotted version", "[nup]") {
+static void PutPackage(const fs::path& dir, std::string_view tag) {
+    Put(dir / "exefs/main", std::string{tag} + " main");
+    Put(dir / "exefs/main.npdm", Npdm(TitleId));
+    Put(dir / "romfs/file", std::string{tag} + " rom");
+}
+
+static fs::path MakeBaseDump(const fs::path& root) {
+    PutPackage(root / "base", "base");
+    return root;
+}
+
+TEST_CASE("NUP refuses an update folder without a numeric title version and names it", "[nup]") {
+    for (const char* name : {"1.2.1", "1.2", "01.02", "v1.2.1"}) {
+        TempDir t;
+        const auto root = MakeBaseDump(t.path / "Wonder 1.2.1");
+        PutPackage(root / "updates" / name, "update");
+        PutPackage(root / "updates/327680", "numeric");
+        const auto archive = t.path / "Wonder.nup";
+        FileSys::Nup::PackOptions options;
+        options.delete_sources = true;
+        std::string error;
+        INFO(name);
+        REQUIRE(FileSys::Nup::PackDump(root, archive, options, {}, nullptr, &error) ==
+                FileSys::Nup::PackResult::InvalidSource);
+        REQUIRE(error.find((fs::path{"updates"} / name).string()) != std::string::npos);
+        REQUIRE(error.find("numeric title version") != std::string::npos);
+        REQUIRE_FALSE(fs::exists(archive));
+        REQUIRE(fs::exists(root / "updates" / name / "exefs/main"));
+        REQUIRE(fs::exists(root / "updates/327680/exefs/main"));
+    }
+}
+
+TEST_CASE("NUP gives an update-only dump with a dotted folder the same clear error", "[nup]") {
     TempDir t;
-    const auto root = t.path / "Wonder 1.2.1";
-    Put(root / "base/exefs/main", "base main");
-    Put(root / "base/exefs/main.npdm", Npdm(TitleId));
-    Put(root / "base/romfs/file", "rom");
-    Put(root / "updates/1.2.1/exefs/main", "update main");
-    Put(root / "updates/1.2.1/exefs/main.npdm", Npdm(TitleId));
-    Put(root / "updates/1.2.1/romfs/file", "update rom");
-    const auto archive = FileSys::Nup::DefaultArchivePath(root);
+    const auto root = t.path / "Wonder";
+    PutPackage(root / "updates/1.2.1", "update");
+    std::string error;
+    REQUIRE(FileSys::Nup::PackDump(root, t.path / "Wonder.nup", {}, {}, nullptr, &error) ==
+            FileSys::Nup::PackResult::InvalidSource);
+    REQUIRE(error.find("updates") != std::string::npos);
+    REQUIRE(error.find("1.2.1") != std::string::npos);
+    REQUIRE(error.find("numeric title version") != std::string::npos);
+    const auto found = FileSys::Nup::DumpRootFromMain(root / "updates/1.2.1/exefs");
+    REQUIRE(found.has_value());
+    REQUIRE(*found == root);
+    Put(t.path / "Plain/exefs/notes.txt", "x");
+    REQUIRE_FALSE(FileSys::Nup::DumpRootFromMain(t.path / "Plain/exefs").has_value());
+}
+
+TEST_CASE("NUP ignores helper folders under updates that are not versions", "[nup]") {
+    TempDir t;
+    const auto root = MakeBaseDump(t.path / "Wonder");
+    PutPackage(root / "updates/327680", "update");
+    Put(root / "updates/backup/romfs/README", "notes");
+    Put(root / "updates/notes/exefs/README", "notes");
+    const auto archive = t.path / "Wonder.nup";
     std::string error;
     REQUIRE(FileSys::Nup::PackDump(root, archive, {}, {}, nullptr, &error) ==
             FileSys::Nup::PackResult::Success);
     INFO(error);
     FileSys::RealVfsFilesystem real;
     NupContainer nup{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
-    REQUIRE(nup.GetStatus() == Loader::ResultStatus::Success);
     REQUIRE(nup.GetPackages().size() == 2);
-    REQUIRE(nup.GetPackages()[1].kind == NupContainer::PackageKind::Update);
-    REQUIRE(nup.GetPackages()[1].version == ((1u << 26) | (2u << 20) | (1u << 16)));
+    REQUIRE(nup.GetPackages()[1].version == 327680);
 }
 
-TEST_CASE("NUP names the update folder whose version cannot be determined", "[nup]") {
+TEST_CASE("NUP rejects two update folders with the same version before removing sources",
+          "[nup]") {
     TempDir t;
-    const auto root = t.path / "Wonder";
-    Put(root / "base/exefs/main", "base main");
-    Put(root / "base/exefs/main.npdm", Npdm(TitleId));
-    Put(root / "base/romfs/file", "rom");
-    Put(root / "updates/latest/exefs/main", "update main");
-    Put(root / "updates/latest/exefs/main.npdm", Npdm(TitleId));
-    Put(root / "updates/latest/romfs/file", "update rom");
+    const auto root = MakeBaseDump(t.path / "Wonder");
+    PutPackage(root / "updates/327680", "a");
+    PutPackage(root / "updates/0327680", "b");
     const auto archive = t.path / "Wonder.nup";
+    FileSys::Nup::PackOptions options;
+    options.delete_sources = true;
     std::string error;
-    REQUIRE(FileSys::Nup::PackDump(root, archive, {}, {}, nullptr, &error) ==
+    REQUIRE(FileSys::Nup::PackDump(root, archive, options, {}, nullptr, &error) ==
             FileSys::Nup::PackResult::InvalidSource);
-    REQUIRE(error.find("latest") != std::string::npos);
+    REQUIRE(error.find("327680") != std::string::npos);
     REQUIRE_FALSE(fs::exists(archive));
-}
-
-TEST_CASE("NUP reads dotted update folder names at their limits", "[nup]") {
-    struct Row {
-        const char* name;
-        std::optional<u32> version;
-    };
-    const Row rows[] = {
-        {"327680", 327680u},
-        {"1.0", 1u << 26},
-        {"1.2.3", (1u << 26) | (2u << 20) | (3u << 16)},
-        {"1.2.3.4", (1u << 26) | (2u << 20) | (3u << 16) | 4u},
-        {"63.63.15.65535", 0xFFFFFFFFu},
-        {"64.0", std::nullopt},
-        {"1.64", std::nullopt},
-        {"1.0.16", std::nullopt},
-        {"1.0.0.65536", std::nullopt},
-        {"1.2.3.4.5", std::nullopt},
-        {"1..2", std::nullopt},
-        {"1.2.", std::nullopt},
-        {"v1.2", std::nullopt},
-    };
-    for (const auto& row : rows) {
-        TempDir t;
-        const auto root = t.path / "Game";
-        Put(root / "base/exefs/main", "base main");
-        Put(root / "base/exefs/main.npdm", Npdm(TitleId));
-        Put(root / "base/romfs/file", "rom");
-        Put(root / "updates" / row.name / "exefs/main", "update main");
-        Put(root / "updates" / row.name / "exefs/main.npdm", Npdm(TitleId));
-        Put(root / "updates" / row.name / "romfs/file", "update rom");
-        const auto archive = t.path / "Game.nup";
-        INFO(row.name);
-        const auto result = FileSys::Nup::PackDump(root, archive);
-        if (!row.version) {
-            REQUIRE(result == FileSys::Nup::PackResult::InvalidSource);
-            continue;
-        }
-        REQUIRE(result == FileSys::Nup::PackResult::Success);
-        FileSys::RealVfsFilesystem real;
-        NupContainer nup{real.OpenFile(archive.string(), FileSys::OpenMode::Read)};
-        REQUIRE(nup.GetPackages().size() == 2);
-        REQUIRE(nup.GetPackages()[1].version == *row.version);
-    }
+    REQUIRE(fs::exists(root / "updates/327680/exefs/main"));
+    REQUIRE(fs::exists(root / "updates/0327680/exefs/main"));
 }

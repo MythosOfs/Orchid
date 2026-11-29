@@ -1675,9 +1675,6 @@ void MainWindow::UpdateMenuState() {
     const bool has_nx2_home_menu = system_nand &&
         system_nand->HasEntry(u64(Service::AM::AppletProgramId::QLaunchNx2),
                               FileSys::ContentRecordType::Program);
-    const bool has_switch1_applets = system_nand &&
-        system_nand->HasEntry(u64(Service::AM::AppletProgramId::MiiEdit),
-                              FileSys::ContentRecordType::Program);
 
     const std::array running_actions{
         ui->action_Stop,
@@ -1704,7 +1701,7 @@ void MainWindow::UpdateMenuState() {
     ui->action_Install_Keys->setEnabled(!emulation_running);
 
     for (QAction* action : applet_actions) {
-        action->setEnabled(has_switch1_applets && !emulation_running);
+        action->setEnabled(is_firmware_available && !emulation_running);
     }
 
     ui->menu_Create_Shortcuts->setEnabled(is_firmware_available || has_nx2_home_menu);
@@ -4665,37 +4662,55 @@ void MainWindow::RunNupJob(const QString& window_title, const QString& title, co
 }
 
 void MainWindow::LaunchFirmwareApplet(u64 raw_program_id,
-                                      std::optional<Service::NFP::CabinetMode> cabinet_mode) {
+                                      std::optional<Service::NFP::CabinetMode> cabinet_mode,
+                                      bool switch1_home_menu_confirmed) {
     using Service::AM::AppletProgramId;
     auto program_id = AppletProgramId(raw_program_id);
-    const auto* bis_system = QtCommon::system->GetFileSystemController().GetSystemNANDContents();
     if (program_id == AppletProgramId::QLaunch) {
         if (game_list->IsPopulating()) {
             connect(game_list, &GameList::PopulatingCompleted, this,
-                    [this, raw_program_id, cabinet_mode] {
+                    [this, raw_program_id, cabinet_mode, switch1_home_menu_confirmed] {
                         if (!emulation_running) {
-                            LaunchFirmwareApplet(raw_program_id, cabinet_mode);
+                            LaunchFirmwareApplet(raw_program_id, cabinet_mode,
+                                                 switch1_home_menu_confirmed);
                         }
                     },
                     Qt::ConnectionType(Qt::QueuedConnection | Qt::SingleShotConnection));
             return;
         }
-        if (bis_system &&
-            bis_system->HasEntry(u64(AppletProgramId::QLaunchNx2),
-                                 FileSys::ContentRecordType::Program)) {
+        switch (FirmwareManager::FindHomeMenu(*QtCommon::system)) {
+        case FirmwareManager::HomeMenu::Switch2:
             program_id = AppletProgramId::QLaunchNx2;
-        } else if (!CheckFirmwarePresence()) {
-            QMessageBox::warning(this, tr("No firmware available"),
-                                 tr("The Home Menu needs Switch 2 firmware. Install it with "
-                                    "Tools > Install Firmware."));
+            break;
+        case FirmwareManager::HomeMenu::Switch1:
+            if (switch1_home_menu_confirmed) {
+                break;
+            }
+            if (QMessageBox::question(
+                    this, tr("Switch 2 Home Menu missing"),
+                    tr("The installed firmware has no readable Switch 2 Home Menu. The Switch 1 "
+                       "Home Menu cannot start Switch 2 games. Install your Switch 2 console's "
+                       "keys with Tools > Install Decryption Keys and its firmware with Tools > "
+                       "Install Firmware to use the Switch 2 Home Menu.\n\n"
+                       "Start the Switch 1 Home Menu anyway?"),
+                    QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes) {
+                LaunchFirmwareApplet(raw_program_id, cabinet_mode, true);
+            }
             return;
-        } else if (QMessageBox::question(
-                       this, tr("Switch 2 firmware missing"),
-                       tr("The installed firmware has no Switch 2 Home Menu. The Switch 1 Home "
-                          "Menu cannot start Switch 2 games. Install Switch 2 firmware with "
-                          "Tools > Install Firmware to use the Switch 2 Home Menu.\n\n"
-                          "Start the Switch 1 Home Menu anyway?"),
-                       QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) {
+        case FirmwareManager::HomeMenu::Unreadable:
+            QMessageBox::warning(
+                this, tr("Firmware cannot be read"),
+                tr("Firmware is installed, but Orchid cannot read its Home Menu. The decryption "
+                   "keys are probably missing or do not match the firmware. Install the keys "
+                   "from the same Switch 2 console with Tools > Install Decryption Keys, then "
+                   "install its firmware again with Tools > Install Firmware."));
+            return;
+        case FirmwareManager::HomeMenu::Missing:
+            QMessageBox::warning(
+                this, tr("No firmware available"),
+                tr("The Home Menu needs Switch 2 firmware. Install your Switch 2 console's keys "
+                   "with Tools > Install Decryption Keys, then its firmware with Tools > Install "
+                   "Firmware."));
             return;
         }
     }
@@ -4715,6 +4730,7 @@ void MainWindow::LaunchFirmwareApplet(u64 raw_program_id,
     default:
         break;
     }
+    const auto* bis_system = QtCommon::system->GetFileSystemController().GetSystemNANDContents();
     if (auto applet_nca =
             bis_system ? bis_system->GetEntry(u64(program_id), FileSys::ContentRecordType::Program)
                        : nullptr;
@@ -5246,7 +5262,10 @@ void MainWindow::SetFirmwareVersion() {
     const auto firmware_data = pair.first;
     const auto result = pair.second;
 
-    if (result.IsError() || !CheckFirmwarePresence()) {
+    const bool has_firmware =
+        CheckFirmwarePresence() ||
+        FirmwareManager::FindHomeMenu(*QtCommon::system) == FirmwareManager::HomeMenu::Switch2;
+    if (result.IsError() || !has_firmware) {
         LOG_INFO(Frontend, "Installed firmware: No firmware available");
         firmware_label->setVisible(false);
         return;

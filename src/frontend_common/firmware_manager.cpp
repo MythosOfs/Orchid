@@ -116,6 +116,28 @@ FirmwareManager::InstallKeys(std::string location, std::string extension) {
     return ErrorFailedInit;
 }
 
+FirmwareManager::HomeMenu FirmwareManager::FindHomeMenu(Core::System &system) {
+    auto& fsc = system.GetFileSystemController();
+    const auto* bis_system = fsc.GetSystemNANDContents();
+    const auto readable = [bis_system](Service::AM::AppletProgramId id) {
+        const auto nca =
+            bis_system ? bis_system->GetEntry(u64(id), FileSys::ContentRecordType::Program)
+                       : nullptr;
+        return nca && nca->GetStatus() == Loader::ResultStatus::Success;
+    };
+    if (readable(Service::AM::AppletProgramId::QLaunchNx2)) {
+        return HomeMenu::Switch2;
+    }
+    if (readable(Service::AM::AppletProgramId::QLaunch)) {
+        return HomeMenu::Switch1;
+    }
+    const auto contents = fsc.GetSystemNANDContentDirectory();
+    const auto registered = contents ? contents->GetSubdirectory("registered") : nullptr;
+    const bool has_files =
+        registered && (!registered->GetFiles().empty() || !registered->GetSubdirectories().empty());
+    return has_files ? HomeMenu::Unreadable : HomeMenu::Missing;
+}
+
 FirmwareManager::FirmwareCheckResult FirmwareManager::VerifyFirmware(Core::System &system) {
     if (!CheckFirmwarePresence(system)) {
         return ErrorFirmwareMissing;

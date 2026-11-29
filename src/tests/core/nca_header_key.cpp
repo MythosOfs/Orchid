@@ -285,43 +285,154 @@ TEST_CASE("Direct NCA application registration excludes both firmware namespaces
     }
 }
 
-TEST_CASE("Firmware of either platform counts as installed with its own version", "[home-menu]") {
-    const auto [platform, major, minor, micro, display_version] =
-        GENERATE(table<u64, u8, u8, u8, std::string>(
-            {{0x0400000000000000, 23, 0, 1, "23.0.1"}, {0x0100000000000000, 22, 1, 0, "22.1.0"}}));
-    ScopedSystemTestContext environment;
+namespace {
+
+constexpr u64 Switch1 = 0x0100000000000000;
+constexpr u64 Switch2 = 0x0400000000000000;
+
+enum class VersionArchive { None, Valid, NoRomFS, WrongSize };
+
+Service::Set::FirmwareVersionFormat PlatformVersion(u64 platform) {
+    Service::Set::FirmwareVersionFormat version{};
+    const std::string display = platform == Switch2 ? "23.0.1" : "22.1.0";
+    version.major = platform == Switch2 ? 23 : 22;
+    version.minor = platform == Switch2 ? 0 : 1;
+    version.micro = platform == Switch2 ? 1 : 0;
+    std::memcpy(version.display_version.data(), display.data(), display.size());
+    return version;
+}
+
+void InstallSystemVersion(const std::filesystem::path& registered, u64 platform,
+                          VersionArchive kind) {
+    if (kind == VersionArchive::None) {
+        return;
+    }
+    const auto version = PlatformVersion(platform);
+    std::vector<u8> file(kind == VersionArchive::WrongSize ? 0x20 : sizeof(version));
+    std::memcpy(file.data(), &version, file.size());
+    const u64 title_id = platform | 0x809;
+    const u8 nca_id = platform == Switch2 ? 0x31 : 0x51;
+    if (kind == VersionArchive::NoRomFS) {
+        InstallSystemTitle(registered, title_id, TitleType::SystemDataArchive,
+                           ContentRecordType::Data, nca_id,
+                           MakeNca(title_id, NcaHeader::ContentType::Data, {{"file", file}}));
+        return;
+    }
+    const auto romfs = CreateRomFS(std::make_shared<VectorVfsDirectory>(
+        std::vector<VirtualFile>{std::make_shared<VectorVfsFile>(std::move(file), "file")},
+        std::vector<VirtualDir>{}));
+    InstallSystemTitle(registered, title_id, TitleType::SystemDataArchive, ContentRecordType::Data,
+                       nca_id,
+                       MakeNcaWithSection(title_id, NcaHeader::ContentType::Data,
+                                          NcaFsHeader::FsType::RomFs, romfs->ReadAllBytes()));
+}
+
+void InstallHomeMenu(const std::filesystem::path& registered, u64 platform, bool readable) {
+    const u8 nca_id = platform == Switch2 ? 0x32 : 0x52;
+    const std::vector<u8> program =
+        readable ? MakeNca(platform | 0x1000, NcaHeader::ContentType::Program,
+                           {{"main", {1}}, {"main.npdm", {2}}})
+                 : std::vector<u8>(0xC00, 0xA5);
+    InstallSystemTitle(registered, platform | 0x1000, TitleType::SystemProgram,
+                       ContentRecordType::Program, nca_id, program);
+    InstallSystemTitle(registered, platform | 0x1009, TitleType::SystemProgram,
+                       ContentRecordType::Program, nca_id + 1,
+                       MakeNca(platform | 0x1009, NcaHeader::ContentType::Program,
+                               {{"main", {1}}, {"main.npdm", {2}}}));
+}
+
+std::filesystem::path SystemRegistered() {
     const auto registered =
         Common::FS::GetEdenPath(Common::FS::EdenPath::NANDDir) / "system/Contents/registered";
     std::filesystem::create_directories(registered);
-    Service::Set::FirmwareVersionFormat version{};
-    version.major = major;
-    version.minor = minor;
-    version.micro = micro;
-    std::memcpy(version.display_version.data(), display_version.data(), display_version.size());
-    std::vector<u8> version_file(sizeof(version));
-    std::memcpy(version_file.data(), &version, sizeof(version));
-    const auto romfs = CreateRomFS(std::make_shared<VectorVfsDirectory>(
-        std::vector<VirtualFile>{std::make_shared<VectorVfsFile>(std::move(version_file), "file")},
-        std::vector<VirtualDir>{}));
-    InstallSystemTitle(registered, platform | 0x809, TitleType::SystemDataArchive,
-                       ContentRecordType::Data, 0x31,
-                       MakeNcaWithSection(platform | 0x809, NcaHeader::ContentType::Data,
-                                          NcaFsHeader::FsType::RomFs, romfs->ReadAllBytes()));
-    InstallSystemTitle(registered, platform | 0x1009, TitleType::SystemProgram,
-                       ContentRecordType::Program, 0x32,
-                       MakeNca(platform | 0x1009, NcaHeader::ContentType::Program,
-                               {{"main", {1}}, {"main.npdm", {2}}}));
+    return registered;
+}
 
-    Core::System system;
+void LoadNand(Core::System& system) {
     system.SetFilesystem(std::make_shared<RealVfsFilesystem>());
     system.GetFileSystemController().CreateFactories(*system.GetFilesystem());
+}
 
-    INFO("platform " << std::hex << platform);
-    CHECK(FirmwareManager::VerifyFirmware(system) == FirmwareManager::FirmwareGood);
+}
+
+TEST_CASE("Firmware version comes from the first readable SystemVersion", "[home-menu]") {
+    const auto [switch2, switch1, expected] =
+        GENERATE(table<VersionArchive, VersionArchive, u64>({
+            {VersionArchive::Valid, VersionArchive::None, Switch2},
+            {VersionArchive::None, VersionArchive::Valid, Switch1},
+            {VersionArchive::Valid, VersionArchive::Valid, Switch2},
+            {VersionArchive::NoRomFS, VersionArchive::Valid, Switch1},
+            {VersionArchive::WrongSize, VersionArchive::Valid, Switch1},
+            {VersionArchive::Valid, VersionArchive::WrongSize, Switch2},
+            {VersionArchive::WrongSize, VersionArchive::None, 0},
+        }));
+    ScopedSystemTestContext environment;
+    const auto registered = SystemRegistered();
+    InstallSystemVersion(registered, Switch2, switch2);
+    InstallSystemVersion(registered, Switch1, switch1);
+    Core::System system;
+    LoadNand(system);
+
+    INFO("Switch 2 archive " << int(switch2) << ", Switch 1 archive " << int(switch1));
     const auto [firmware, result] = FirmwareManager::GetFirmwareVersion(system);
+    if (expected == 0) {
+        CHECK(result.IsError());
+        return;
+    }
     REQUIRE(result.IsSuccess());
+    const auto version = PlatformVersion(expected);
     CHECK(firmware.major == version.major);
     CHECK(firmware.minor == version.minor);
     CHECK(firmware.micro == version.micro);
-    CHECK(std::string(firmware.display_version.data()) == display_version);
+    CHECK(std::string(firmware.display_version.data()) ==
+          std::string(version.display_version.data()));
+}
+
+TEST_CASE("Home Menu state names the readable Home Menu and keeps Switch 1 applets separate",
+          "[home-menu]") {
+    enum Nand { Empty, Garbage, Switch2Only, Switch1Only, Both, Switch2UnreadableWithSwitch1 };
+    const auto [nand, expected, switch1_applets] =
+        GENERATE(table<Nand, FirmwareManager::HomeMenu, bool>({
+            {Empty, FirmwareManager::HomeMenu::Missing, false},
+            {Garbage, FirmwareManager::HomeMenu::Unreadable, false},
+            {Switch2Only, FirmwareManager::HomeMenu::Switch2, false},
+            {Switch1Only, FirmwareManager::HomeMenu::Switch1, true},
+            {Both, FirmwareManager::HomeMenu::Switch2, true},
+            {Switch2UnreadableWithSwitch1, FirmwareManager::HomeMenu::Switch1, true},
+        }));
+    ScopedSystemTestContext environment;
+    const auto registered = SystemRegistered();
+    if (nand == Garbage) {
+        std::ofstream{registered / "000102030405060708090a0b0c0d0e0f.nca", std::ios::binary}
+            << std::string(0xC00, '\xA5');
+    }
+    if (nand == Switch2Only || nand == Both) {
+        InstallHomeMenu(registered, Switch2, true);
+    }
+    if (nand == Switch2UnreadableWithSwitch1) {
+        InstallHomeMenu(registered, Switch2, false);
+    }
+    if (nand == Switch1Only || nand == Both || nand == Switch2UnreadableWithSwitch1) {
+        InstallHomeMenu(registered, Switch1, true);
+    }
+    Core::System system;
+    LoadNand(system);
+
+    INFO("NAND " << int(nand));
+    CHECK(FirmwareManager::FindHomeMenu(system) == expected);
+    CHECK(FirmwareManager::CheckFirmwarePresence(system) == switch1_applets);
+}
+
+TEST_CASE("Home Menu state is read again after a content refresh", "[home-menu]") {
+    ScopedSystemTestContext environment;
+    const auto registered = SystemRegistered();
+    InstallHomeMenu(registered, Switch1, true);
+    Core::System system;
+    LoadNand(system);
+    REQUIRE(FirmwareManager::FindHomeMenu(system) == FirmwareManager::HomeMenu::Switch1);
+
+    InstallHomeMenu(registered, Switch2, true);
+    system.GetFileSystemController().CreateFactories(*system.GetFilesystem());
+
+    CHECK(FirmwareManager::FindHomeMenu(system) == FirmwareManager::HomeMenu::Switch2);
 }

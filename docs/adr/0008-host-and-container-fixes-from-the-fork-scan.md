@@ -89,10 +89,21 @@ native qlaunch. The Home Menu can create the title again after exit. Ordinary fr
 legacy Home Menu sessions retain the existing transition behavior.
 
 Switch 2 firmware carries only `0400` system titles: SystemVersion `0400000000000809`, MiiEdit
-`0400000000001009`, qlaunch `0400000000001000` (23.0.1 dump: 150 titles, none `0100`). Firmware
-presence accepts either MiiEdit, and the firmware version reads the Switch 2 SystemVersion before
-the Switch 1 one; otherwise a Switch 2 NAND reported "No firmware available" and the built-in
-version (two v0.13.0 user reports, 2026-11-29). The Home Menu entry stays enabled without
-firmware so it can explain that Switch 2 firmware is needed. With only Switch 1 firmware it asks
-before starting the Switch 1 qlaunch, which cannot start Switch 2 games. The other applet entries
-still need the Switch 1 applets.
+`0400000000001009`, qlaunch `0400000000001000` (23.0.1 dump: 150 titles, none `0100`). The firmware
+version takes the first SystemVersion whose RomFS holds a version file of the right size, Switch 2
+before Switch 1. When neither is valid, the first archive found still decides (so a broken version
+file stays an error) and the built-in version is used only without any archive. v0.13.0 read only
+the Switch 1 record, so a Switch 2-only NAND showed the built-in 23.0.0 and no status-bar version
+(reproduced with a plaintext fixture; a v0.13.0 user log from 2026-11-29 shows the built-in
+23.0.0 after a firmware install whose contents the log does not show).
+
+`CheckFirmwarePresence` keeps meaning "Switch 1 applets installed" (legacy MiiEdit): the desktop
+applet entries, Android's Home Menu button and applet list, which launch only `0100` IDs, and the
+MK8 Deluxe firmware warning depend on it. The desktop Home Menu uses `FindHomeMenu`, which counts
+a qlaunch only when its NCA reads with the installed keys: Switch 2 first, then Switch 1. With
+neither it tells an empty NAND apart from NCA files that do not index or read, which points to
+missing or mismatched keys; without keys the firmware CNMTs do not index at all. The Home Menu
+entry stays enabled so it can explain this. The Switch 1 Home Menu cannot start Switch 2 games
+(`application_creator.cpp`), so Orchid asks first. The question is a nested event loop in which a
+watched game folder can recreate the content providers, so the launch runs again after the answer
+and looks the NAND up then; a list repopulation defers it with the answer kept.

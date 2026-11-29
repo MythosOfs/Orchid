@@ -67,23 +67,30 @@ Result GetFirmwareVersionImpl(FirmwareVersionFormat& out_firmware, Core::System&
     constexpr u64 Switch2FirmwareVersionSystemDataId = 0x0400000000000809;
     auto& fsc = system.GetFileSystemController();
 
-    // Attempt to load version data from disk
-    const FileSys::RegisteredCache* bis_system{};
-    std::unique_ptr<FileSys::NCA> nca{};
-    FileSys::VirtualDir romfs{};
+    const auto* bis_system = fsc.GetSystemNANDContents();
+    const auto read_version_archive = [bis_system](u64 title_id) -> FileSys::VirtualDir {
+        const auto nca =
+            bis_system ? bis_system->GetEntry(title_id, FileSys::ContentRecordType::Data) : nullptr;
+        const auto nca_romfs = nca ? nca->GetRomFS() : nullptr;
+        return nca_romfs ? FileSys::ExtractRomFS(nca_romfs) : nullptr;
+    };
+    const auto holds_version = [](const FileSys::VirtualDir& archive) {
+        const auto file = archive->GetFile("file");
+        return file && file->GetSize() == sizeof(FirmwareVersionFormat);
+    };
 
-    bis_system = fsc.GetSystemNANDContents();
-    if (bis_system) {
-        nca = bis_system->GetEntry(Switch2FirmwareVersionSystemDataId,
-                                   FileSys::ContentRecordType::Data);
-        if (!nca) {
-            nca = bis_system->GetEntry(FirmwareVersionSystemDataId,
-                                       FileSys::ContentRecordType::Data);
+    FileSys::VirtualDir romfs{};
+    for (const u64 title_id : {Switch2FirmwareVersionSystemDataId, FirmwareVersionSystemDataId}) {
+        const auto archive = read_version_archive(title_id);
+        if (!archive) {
+            continue;
         }
-    }
-    if (nca) {
-        if (auto nca_romfs = nca->GetRomFS(); nca_romfs) {
-            romfs = FileSys::ExtractRomFS(nca_romfs);
+        if (holds_version(archive)) {
+            romfs = archive;
+            break;
+        }
+        if (!romfs) {
+            romfs = archive;
         }
     }
     if (!romfs) {

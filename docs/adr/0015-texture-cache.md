@@ -121,3 +121,11 @@ image out of the join made more seeds fail, not fewer. Main has no backing check
 in either path. The remaining two-space failures are recorded seed by seed in
 src/tests/expect/texture_cache_two_space_gaps.txt; a change in that file shows
 up as an expect diff.
+
+MapsCurrentBacking fixed 133 of the 212 two-space seeds that failed before it
+and introduced 5: 274, 669, 695, 726 and 846 (with the check neutralised the
+set is exactly the old 212). All five lose GPU data in the model: a lookup
+refuses the larger image of the other space, the new image covers its
+GPU-modified page, and a later CPU write reloads the new image over it (274 and
+726 flush stale bytes, 669, 695 and 846 sample the old CPU bytes). They stay in
+the expect file with the other 79. Follow-up: Orchid item 140.

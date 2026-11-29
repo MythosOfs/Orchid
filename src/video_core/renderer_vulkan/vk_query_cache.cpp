@@ -16,6 +16,7 @@
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "common/bit_util.h"
 #include "common/common_types.h"
+#include "common/logging.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/query_cache/query_cache.h"
@@ -23,6 +24,7 @@
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_compute_pass.h"
 #include "video_core/renderer_vulkan/vk_query_cache.h"
+#include "video_core/renderer_vulkan/vk_query_result_poll.h"
 #include "video_core/renderer_vulkan/vk_query_copy.h"
 #include "video_core/renderer_vulkan/vk_resource_pool.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -83,11 +85,27 @@ public:
         return BankBase::IsDead() && scheduler.IsFree(last_used_tick);
     }
 
-    void Sync(size_t start, size_t size) {
+    void Sync(size_t start, size_t size, u64 written_tick) {
         const auto& dev = device.GetLogical();
-        const VkResult query_result = dev.GetQueryResults(
-            *query_pool, static_cast<u32>(start), static_cast<u32>(size), sizeof(u64) * size,
-            &host_results[start], sizeof(u64), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+        VkResult query_result = PollQueryResults(
+            [&] {
+                return dev.GetQueryResults(*query_pool, static_cast<u32>(start),
+                                           static_cast<u32>(size), sizeof(u64) * size,
+                                           &host_results[start], sizeof(u64),
+                                           VK_QUERY_RESULT_64_BIT);
+            },
+            [&] {
+                scheduler.GetMasterSemaphore().Refresh();
+                return scheduler.IsFree(written_tick);
+            },
+            std::chrono::seconds{1});
+        if (query_result == VK_TIMEOUT) {
+            LOG_CRITICAL(Render_Vulkan,
+                         "Occlusion queries {}..{} of bank {} are unavailable 1 s after the GPU "
+                         "passed tick {}: their submission was dropped",
+                         start, start + size, index, written_tick);
+            query_result = VK_ERROR_DEVICE_LOST;
+        }
         switch (query_result) {
         case VK_SUCCESS:
             return;
@@ -388,19 +406,24 @@ public:
         {
             std::scoped_lock lk(flush_guard);
             pending_flush_sets.emplace_back(std::move(pending_flush_queries));
+            pending_flush_ticks.push_back(scheduler.CurrentTick());
         }
     }
 
     void PopUnsyncedQueries() override {
         std::vector<size_t> current_flush_queries;
+        u64 written_tick;
         {
             std::scoped_lock lk(flush_guard);
             current_flush_queries = std::move(pending_flush_sets.front());
             pending_flush_sets.pop_front();
+            written_tick = pending_flush_ticks.front();
+            pending_flush_ticks.pop_front();
         }
-        ApplyBanksWideOp<false>(
-            current_flush_queries,
-            [](SamplesQueryBank* bank, size_t start, size_t amount) { bank->Sync(start, amount); });
+        ApplyBanksWideOp<false>(current_flush_queries,
+                                [written_tick](SamplesQueryBank* bank, size_t start, size_t amount) {
+                                    bank->Sync(start, amount, written_tick);
+                                });
         for (auto q : current_flush_queries) {
             auto* query = GetQuery(q);
             u64 total = 0;
@@ -604,6 +627,7 @@ private:
     // flush levels
     std::vector<size_t> pending_flush_queries;
     std::deque<std::vector<size_t>> pending_flush_sets;
+    std::deque<u64> pending_flush_ticks;
 
     // State Machine
     size_t current_bank_slot;

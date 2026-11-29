@@ -260,7 +260,7 @@ NupBootProgram SelectNupBootProgram(FileSys::NupContainer& nup,
     boot.program_id = chosen->id;
     boot.exefs = chosen->exefs;
     boot.edition_program = nup.IsEditionProgram(i) && chosen->source == ProgramSource::Package;
-    if (switched_index == 0) {
+    if (switched_index == std::size_t{0}) {
         boot.switch1_program = !native && (edition || secondary_base ||
                                            chosen->source == ProgramSource::LegacySibling);
     }

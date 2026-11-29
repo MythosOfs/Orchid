@@ -772,7 +772,7 @@ NvResult nvhost_as_gpu::MapBufferEx(IoctlMapBufferEx& params) {
         FreeMappingLocked(params.offset);
         gmmu->Map(params.offset, device_address, size, Tegra::PTEKind(params.kind), use_big_pages);
 
-        if (std::ranges::find(alloc->second.mappings, params.offset) ==
+        if (std::ranges::find(alloc->second.mappings, static_cast<u64>(params.offset)) ==
             alloc->second.mappings.end()) {
             alloc->second.mappings.push_back(params.offset);
         }

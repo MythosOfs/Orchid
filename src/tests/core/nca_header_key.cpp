@@ -509,3 +509,63 @@ TEST_CASE("Home Menu state is read again after a content refresh", "[home-menu]"
 
     CHECK(FirmwareManager::FindHomeMenu(system) == FirmwareManager::HomeMenu::Switch2);
 }
+
+TEST_CASE("NCA opens a section only when it is used", "[core][file_sys][nca_header_key]") {
+    constexpr u32 LogoSector = 0x1006;
+    const auto exefs = MakePartition({{"main", std::vector<u8>(0x10)}, {"main.npdm", {}}});
+    const auto logo =
+        MakePartition({{"NintendoLogo.png", std::vector<u8>(0x10)}, {"StartupMovie.gif", {}}});
+
+    NcaHeader header{};
+    header.magic = NcaHeader::MagicDecrypted;
+    header.content_type = NcaHeader::ContentType::Program;
+    header.sdk_addon_version = 0x000C0000;
+    header.fs_info[0].start_sector = 6;
+    header.fs_info[0].end_sector = 0x26;
+    header.fs_info[1].start_sector = LogoSector;
+    header.fs_info[1].end_sector = LogoSector + 0x20;
+    std::vector<u8> bytes(std::size_t{LogoSector + 0x20} * 0x200);
+    std::memcpy(bytes.data(), &header, sizeof(header));
+
+    const auto place_section = [&](std::size_t index, u32 start_sector, const std::vector<u8>& pfs) {
+        NcaFsHeader fs{};
+        fs.version = 2;
+        fs.fs_type = NcaFsHeader::FsType::PartitionFs;
+        fs.hash_type = NcaFsHeader::HashType::HierarchicalSha256Hash;
+        fs.encryption_type = NcaFsHeader::EncryptionType::None;
+        auto& sha = fs.hash_data.hierarchical_sha256_data;
+        sha.hash_block_size = 0x1000;
+        sha.hash_layer_count = 2;
+        sha.hash_layer_region[0].size = 0x20;
+        sha.hash_layer_region[1].offset = 0x1000;
+        sha.hash_layer_region[1].size = pfs.size();
+        std::memcpy(bytes.data() + sizeof(header) + index * sizeof(fs), &fs, sizeof(fs));
+        std::copy(pfs.begin(), pfs.end(),
+                  bytes.begin() + std::size_t{start_sector} * 0x200 + 0x1000);
+    };
+    place_section(0, 6, exefs);
+    place_section(1, LogoSector, logo);
+
+    class FarthestRead final : public VectorVfsFile {
+    public:
+        explicit FarthestRead(std::vector<u8> data) : VectorVfsFile(std::move(data), "test.nca") {}
+        std::size_t Read(u8* out, std::size_t size, std::size_t offset) const override {
+            farthest = std::max(farthest, offset + size);
+            return VectorVfsFile::Read(out, size, offset);
+        }
+        mutable std::size_t farthest{};
+    };
+    const auto file = std::make_shared<FarthestRead>(std::move(bytes));
+    const NCA nca{file};
+    REQUIRE(nca.GetStatus() == Loader::ResultStatus::Success);
+    REQUIRE(nca.GetExeFS() != nullptr);
+    CHECK(nca.GetExeFS()->GetFile("main.npdm") != nullptr);
+    CHECK(file->farthest <= std::size_t{LogoSector} * 0x200);
+
+    REQUIRE(nca.GetLogoPartition() != nullptr);
+    CHECK(nca.GetLogoPartition()->GetFile("NintendoLogo.png") != nullptr);
+    CHECK(file->farthest > std::size_t{LogoSector} * 0x200);
+    CHECK(nca.GetSubdirectories().size() == 2);
+    CHECK(nca.GetFiles().empty());
+    CHECK(nca.GetRomFS() == nullptr);
+}

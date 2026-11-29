@@ -411,6 +411,24 @@ source and author in its message.
   prologue NaN guard for unwritten vertices) and
   [kurebeyashi-noah/Lichii](https://github.com/kurebeyashi-noah/Lichii) (Kurebayashi: native local
   stack mapping and per-width `SignedZeroInfNanPreserve` selection).
+- DMA and GPU memory fixes of the fork-scan batch 4 (dirty-memory collection per page, page table
+  bounds, DMA clears across mapped device runs, buffer deletion across channels, retained
+  indirect dispatch arguments, DMA copies that keep images and guest memory coherent, page-table
+  entry writes ordered against unmaps):
+  [rikomusicx-lgtm/Ocarina2](https://github.com/rikomusicx-lgtm/Ocarina2) (rikomusicx-lgtm:
+  `19e0ca02a` after Lichii #1586, `98085800e`),
+  [RomainROCH/Lichii](https://github.com/RomainROCH/Lichii) (RomainROCH: `60ffba3c7`),
+  [FrsrG/Lichii](https://github.com/FrsrG/Lichii) (FrsrG: `e09466633`),
+  [ThatGuyMcd/Lichii-TGM](https://github.com/ThatGuyMcd/Lichii-TGM) (ThatGuyMcd: `a75fda8a9`) and
+  [javocsoft/Kaichii](https://github.com/javocsoft/Kaichii) (zortos293 with godpow and
+  AManWithAPlan: `0b06b1998`) for Lichii #1459,
+  [myshadowww/Lichii](https://github.com/myshadowww/Lichii) (Zortos: `4978d7639`),
+  [zortos293/Eglantine](https://github.com/zortos293/Eglantine) (zortos293: `c84935f1e`,
+  `36bfb77158`, `47d2368099`, `5565d0b10`),
+  [Takoroka/Eglantine](https://github.com/Takoroka/Eglantine) (Takoroka: `be573e405`, ported in
+  `5ad594b051`) and [Amnesia1000/Fritchii](https://github.com/Amnesia1000/Fritchii) (Frizti: the
+  writer side of `460425c13b`). The guest index guards in nvhost_ctrl, nifm and the host1x pushers
+  follow the description of joebenberry-afk/Eglantine `5a374c3a8` (repository deleted).
 
 ## License
 

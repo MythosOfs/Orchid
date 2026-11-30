@@ -2215,59 +2215,58 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     QtCommon::system->SetShuttingDown(false);
     game_list->setDisabled(true);
 
-    // Create and start the emulation thread
     QtCommon::emu_thread = std::make_unique<EmuThread>();
     emit EmulationStarting();
-    QtCommon::emu_thread->start();
 
-    // Register an ExecuteProgram callback such that Core can execute a sub-program
-    QtCommon::system->RegisterExecuteProgramCallback(
-        [this](std::size_t index, std::shared_ptr<Loader::ProgramLaunch> launch) {
-            render_window->ExecuteProgram(index, std::move(launch));
-        });
-
-    QtCommon::system->RegisterExitCallback([this] {
-        QtCommon::emu_thread->ForceStop();
-        render_window->Exit();
-    });
-
-    const u64 session = emu_session.Current();
-    QtCommon::system->RegisterHomeMenuLaunchCallback(
-        params.IsSwitch1HomeMenu()
-            ? Core::System::HomeMenuLaunchCallback{[this, session](u64 program_id,
-                                                                   std::string path) {
-                  QMetaObject::invokeMethod(
-                      this,
-                      [this, session, program_id, path] {
-                          if (emu_session.IsCurrent(session)) {
-                              OnHomeMenuLaunch(program_id, QString::fromStdString(path));
-                          }
-                      },
-                      Qt::QueuedConnection);
-              }}
-            : nullptr);
-
-    QtCommon::system->RegisterHomeMenuReturnCallback(
-        return_to_home_menu ? Core::System::HomeMenuReturnCallback{[this, session] {
-            QMetaObject::invokeMethod(
-                this,
-                [this, session] {
-                    if (emu_session.IsCurrent(session)) {
-                        OnHomeMenuReturnRequested();
-                    }
-                },
-                Qt::QueuedConnection);
-        }}
-                            : nullptr);
-
-    QtCommon::system->RegisterApplicationChangedCallback([this](u64 changed_program_id) {
-        if (QtCommon::emu_thread)
-            QtCommon::emu_thread->RequestDiskShaderCacheReload(changed_program_id);
-
+    const auto deliver = [this, session = emu_session.Current()](auto request) {
         QMetaObject::invokeMethod(
-            this, [this, changed_program_id] { this->OnApplicationChanged(changed_program_id); },
+            this,
+            [this, session, request] {
+                if (emu_session.Accepts(session)) {
+                    request();
+                }
+            },
             Qt::QueuedConnection);
-    });
+    };
+    QtCommon::system->StartFrontendSession(
+        {
+            .execute_program =
+                [this, deliver](std::size_t index, std::shared_ptr<Loader::ProgramLaunch> launch) {
+                    deliver([this, index, launch] { OnExecuteProgram(index, launch); });
+                },
+            .exit =
+                [this, deliver] {
+                    QtCommon::emu_thread->ForceStop();
+                    deliver([this] { OnExit(); });
+                },
+            .home_menu_launch =
+                params.IsSwitch1HomeMenu()
+                    ? Core::System::HomeMenuLaunchCallback{[this, deliver](u64 program_id,
+                                                                           std::string path) {
+                          deliver([this, program_id, path] {
+                              OnHomeMenuLaunch(program_id, QString::fromStdString(path));
+                          });
+                      }}
+                    : nullptr,
+            .home_menu_return = emu_session.ReturnsToHomeMenu()
+                                    ? Core::System::HomeMenuReturnCallback{[this, deliver] {
+                                          deliver([this] { OnHomeMenuReturnRequested(); });
+                                      }}
+                                    : nullptr,
+            .application_changed =
+                [this](u64 changed_program_id) {
+                    if (QtCommon::emu_thread)
+                        QtCommon::emu_thread->RequestDiskShaderCacheReload(changed_program_id);
+
+                    QMetaObject::invokeMethod(
+                        this,
+                        [this, changed_program_id] {
+                            this->OnApplicationChanged(changed_program_id);
+                        },
+                        Qt::QueuedConnection);
+                },
+        },
+        [] { QtCommon::emu_thread->start(); });
 
     connect(render_window, &GRenderWindow::Closed, this, &MainWindow::OnStopGame);
     connect(render_window, &GRenderWindow::MouseActivity, this, &MainWindow::OnMouseActivity);
@@ -2384,6 +2383,7 @@ bool MainWindow::OnShutdownBegin() {
     if (!emulation_running) {
         return false;
     }
+    emu_session.BeginShutdown();
 
     if (ui->action_Fullscreen->isChecked()) {
         HideFullscreen();
@@ -2554,7 +2554,6 @@ void MainWindow::OnEmulationStopped() {
 
     current_game_path.clear();
     native_home_menu_running = false;
-    return_to_home_menu = false;
 
     // When closing the game, destroy the GLWindow to clear the context after the game is closed
     render_window->ReleaseRenderTarget();
@@ -3424,15 +3423,11 @@ void MainWindow::OnRestartGame() {
     if (ConfirmShutdownGame() && emu_session.IsCurrent(session)) {
         // Make a copy since ShutdownGame edits game_path
         const auto current_game = QString(current_game_path);
-        const bool back_to_home_menu = return_to_home_menu;
-        ShutdownGame();
-        // Another program started while this one shut down; do not replace it.
-        if (emulation_running || !emu_session.IsCurrent(session + 1)) {
-            return;
-        }
-        return_to_home_menu = back_to_home_menu;
-        BootGame(current_game, ApplicationAppletParameters());
-        FallBackToHomeMenu();
+        emu_session.Replace([this] { ShutdownGame(); },
+                            [this, &current_game] {
+                                BootGame(current_game, ApplicationAppletParameters());
+                                FallBackToHomeMenu();
+                            });
     }
 }
 
@@ -3513,10 +3508,6 @@ void MainWindow::OnExecuteProgram(std::size_t program_index,
     LOG_INFO(Frontend, "ExecuteProgram requested, program_index={} previous_program_id={:016X}",
              program_index, previous_program_id);
 
-    const bool back_to_home_menu = return_to_home_menu;
-    ShutdownGame();
-    return_to_home_menu = back_to_home_menu;
-
     auto params = ApplicationAppletParameters();
     params.SetApplicationInitiatedProgramSwitch(static_cast<s32>(program_index));
     params.launch = std::move(launch);
@@ -3529,35 +3520,37 @@ void MainWindow::OnExecuteProgram(std::size_t program_index,
 
     const auto filename = current_path.isEmpty() ? last_filename_booted : current_path;
 
-    LOG_DEBUG(Frontend, "ExecuteProgram booting from path: {}", filename.toStdString());
-
-    BootGame(filename, params);
-    FallBackToHomeMenu();
+    emu_session.Replace([this] { ShutdownGame(); },
+                        [this, &filename, &params] {
+                            LOG_DEBUG(Frontend, "ExecuteProgram booting from path: {}",
+                                      filename.toStdString());
+                            BootGame(filename, params);
+                            FallBackToHomeMenu();
+                        });
 }
 
 void MainWindow::FallBackToHomeMenu() {
-    if (!emulation_running && std::exchange(return_to_home_menu, false)) {
+    if (!emulation_running && emu_session.ReturnsToHomeMenu()) {
+        emu_session.SetReturnsToHomeMenu(false);
         LaunchFirmwareApplet(u64(Service::AM::AppletProgramId::QLaunch), std::nullopt, true);
     }
 }
 
 void MainWindow::OnExit() {
-    const bool back_to_home_menu = std::exchange(return_to_home_menu, false);
-    ShutdownGame();
-    if (back_to_home_menu) {
-        LaunchFirmwareApplet(u64(Service::AM::AppletProgramId::QLaunch), std::nullopt, true);
-    }
+    emu_session.Replace([this] { ShutdownGame(); }, [this] { FallBackToHomeMenu(); });
 }
 
 void MainWindow::OnHomeMenuLaunch(u64 program_id, const QString& path) {
-    ShutdownGame();
-    return_to_home_menu = true;
-    OnGameListLoadFile(path, program_id);
-    FallBackToHomeMenu();
+    emu_session.Replace([this] { ShutdownGame(); },
+                        [this, program_id, &path] {
+                            emu_session.SetReturnsToHomeMenu(true);
+                            OnGameListLoadFile(path, program_id);
+                            FallBackToHomeMenu();
+                        });
 }
 
 void MainWindow::OnHomeMenuReturnRequested() {
-    if (!return_to_home_menu || home_menu_return_prompt_open) {
+    if (!emu_session.ReturnsToHomeMenu() || home_menu_return_prompt_open) {
         return;
     }
     home_menu_return_prompt_open = true;
@@ -3579,7 +3572,7 @@ void MainWindow::OnHomeMenuReturnRequested() {
             });
     box.exec();
     controller_navigation->UnloadController();
-    if (box.clickedButton() == close_button && return_to_home_menu) {
+    if (box.clickedButton() == close_button && emu_session.ReturnsToHomeMenu()) {
         OnExit();
     }
 }

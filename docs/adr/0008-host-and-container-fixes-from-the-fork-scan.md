@@ -93,8 +93,15 @@ platform settings are Switch 1. When it creates a `0400` title or a loader-backe
 creator hands the path to the frontend, which ends the qlaunch session and boots the title in a
 new one marked as started from the Home Menu. Only a creator whose caller is the Switch 1 qlaunch
 (`0100000000001000`) hands off, and the frontend registers the handler only when it booted that
-qlaunch; every other session keeps the old rejection. Both queued frontend requests carry the
-emulation session they came from and are dropped once that session has ended. Without a
+qlaunch; every other session keeps the old rejection. Every queued guest request (exit, program
+switch, Home Menu launch, Home return) carries the emulation session it came from and runs only
+while that session is current and no shutdown has begun. A frontend transition (Restart, program
+switch, Home Menu launch, exit) owns the outgoing teardown: once its shutdown starts, an exit the
+outgoing guest queued before or during that shutdown is dropped, so it can neither stop the
+replacement nor boot qlaunch over it. The session counter keeps the return destination across that
+transition and clears it when a session ends without one. The frontend installs all session
+callbacks through `System::StartFrontendSession` before it starts the emulation thread, so a
+guest that exits at once still reaches the new session's handlers, not the previous one's. Without a
 registered frontend handler (headless, tests), creation fails as before. In that marked session a
 Home short press without a guest Home Menu asks whether to close the software; closing or a guest
 exit boots qlaunch again. The exit of the marked application triggers the return even when an

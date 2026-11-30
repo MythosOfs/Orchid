@@ -2942,42 +2942,57 @@ TEST_CASE("Home Menu launch ownership survives child and same-title relaunch", "
 
     for (const bool with_overlay : {false, true}) {
         for (const bool returns_to_home_menu : {false, true}) {
-            CAPTURE(with_overlay, returns_to_home_menu);
-            WindowSystem lifecycle_window{system};
-            int exits = 0;
-            system.RegisterExitCallback([&exits] { ++exits; });
-            system.RegisterHomeMenuReturnCallback(
-                returns_to_home_menu ? Core::System::HomeMenuReturnCallback{[] {}} : nullptr);
-            std::shared_ptr<Applet> overlay;
-            std::shared_ptr<Applet> game;
-            SCOPE_EXIT {
-                for (const auto& applet : {overlay, game}) {
-                    if (applet) {
-                        finish_guest_threads(*applet->process);
+            for (const bool exits_at_startup : {false, true}) {
+                CAPTURE(with_overlay, returns_to_home_menu, exits_at_startup);
+                WindowSystem lifecycle_window{system};
+                int exits = 0;
+                system.RegisterExitCallback({});
+                system.RegisterHomeMenuReturnCallback(nullptr);
+                std::shared_ptr<Applet> overlay;
+                std::shared_ptr<Applet> game;
+                SCOPE_EXIT {
+                    for (const auto& applet : {overlay, game}) {
+                        if (applet) {
+                            finish_guest_threads(*applet->process);
+                        }
                     }
+                    kernel.SetApplicationProcess(nullptr);
+                };
+                if (with_overlay) {
+                    auto overlay_process = create(open(t.path / "Child/exefs/main"), child_id);
+                    REQUIRE(overlay_process);
+                    REQUIRE(overlay_process->Run());
+                    overlay = std::make_shared<Applet>(system, std::move(overlay_process), false);
+                    overlay->applet_id = AppletId::OverlayDisplay;
+                    lifecycle_window.TrackApplet(overlay, false);
                 }
-                kernel.SetApplicationProcess(nullptr);
-            };
-            if (with_overlay) {
-                auto overlay_process = create(open(t.path / "Child/exefs/main"), child_id);
-                REQUIRE(overlay_process);
-                REQUIRE(overlay_process->Run());
-                overlay = std::make_shared<Applet>(system, std::move(overlay_process), false);
-                overlay->applet_id = AppletId::OverlayDisplay;
-                lifecycle_window.TrackApplet(overlay, false);
+                auto game_process = create(open(t.path / "Legacy/exefs/main"), legacy_id);
+                REQUIRE(game_process);
+                game = std::make_shared<Applet>(system, std::move(game_process), true);
+                game->applet_id = AppletId::Application;
+                lifecycle_window.TrackApplet(game, true);
+                system.StartFrontendSession(
+                    {
+                        .exit = [&exits] { ++exits; },
+                        .home_menu_return = returns_to_home_menu
+                                                ? Core::System::HomeMenuReturnCallback{[] {}}
+                                                : nullptr,
+                    },
+                    [&] {
+                        REQUIRE(game->process->Run());
+                        if (exits_at_startup) {
+                            finish_guest_threads(*game->process);
+                        }
+                        lifecycle_window.Update();
+                    });
+                if (!exits_at_startup) {
+                    CHECK(exits == 0);
+                    finish_guest_threads(*game->process);
+                    lifecycle_window.Update();
+                }
+                CHECK(exits == (with_overlay && !returns_to_home_menu ? 0 : 1));
+                CHECK(lifecycle_window.GetOverlayDisplayApplet() == overlay);
             }
-            auto game_process = create(open(t.path / "Legacy/exefs/main"), legacy_id);
-            REQUIRE(game_process);
-            game = std::make_shared<Applet>(system, std::move(game_process), true);
-            game->applet_id = AppletId::Application;
-            lifecycle_window.TrackApplet(game, true);
-            REQUIRE(game->process->Run());
-            lifecycle_window.Update();
-            CHECK(exits == 0);
-            finish_guest_threads(*game->process);
-            lifecycle_window.Update();
-            CHECK(exits == (with_overlay && !returns_to_home_menu ? 0 : 1));
-            CHECK(lifecycle_window.GetOverlayDisplayApplet() == overlay);
         }
     }
     system.RegisterExitCallback({});

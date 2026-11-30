@@ -1201,6 +1201,16 @@ void System::RegisterApplicationChangedCallback(ApplicationChangedCallback&& cal
     impl->application_changed_callback = std::move(callback);
 }
 
+void System::StartFrontendSession(FrontendSessionCallbacks&& callbacks,
+                                  const std::function<void()>& start_guest) {
+    RegisterExecuteProgramCallback(std::move(callbacks.execute_program));
+    RegisterExitCallback(std::move(callbacks.exit));
+    RegisterHomeMenuLaunchCallback(std::move(callbacks.home_menu_launch));
+    RegisterHomeMenuReturnCallback(std::move(callbacks.home_menu_return));
+    RegisterApplicationChangedCallback(std::move(callbacks.application_changed));
+    start_guest();
+}
+
 void System::NotifyApplicationChanged(u64 program_id) {
     //LOG_DEBUG(Core, "Running application changed to {:016X}", program_id);
 

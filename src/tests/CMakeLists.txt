@@ -270,7 +270,8 @@ target_link_libraries(tests PRIVATE common core frontend_common input_common vid
 
 if (ENABLE_QT)
     target_sources(tests PRIVATE qt_common/qt_config_ban_list.cpp
-                                 qt_common/game_list_patch_cache.cpp)
+                                 qt_common/game_list_patch_cache.cpp
+                                 qt_common/session_transitions.cpp)
     target_link_libraries(tests PRIVATE qt_common input_common Qt6::Core Qt6::Gui SimpleIni::SimpleIni)
     # QtConfig rewrites global Settings/UISettings, so it runs in its own process.
     add_test(NAME qt_config_ban_list COMMAND tests "[qt_config]")
@@ -340,7 +341,8 @@ set(listed_test_sources audio_core/cubeb_recovery.cpp audio_core/sdl_recovery.cp
     input_common/gc_adapter_libusb.cpp # added above with libusb on Linux only
     input_common/silent_controller.cpp # added above on Linux only
     qt_common/qt_config_ban_list.cpp
-    qt_common/game_list_patch_cache.cpp) # added above with the Qt frontend only
+    qt_common/game_list_patch_cache.cpp
+    qt_common/session_transitions.cpp) # added above with the Qt frontend only
 foreach(test_target IN ITEMS tests stall_diagnostics_session debug_stream_contract)
     get_target_property(target_sources ${test_target} SOURCES)
     list(APPEND listed_test_sources ${target_sources})

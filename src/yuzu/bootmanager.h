@@ -25,7 +25,6 @@
 
 #include "common/common_types.h"
 #include "core/frontend/emu_window.h"
-#include "core/loader/loader.h"
 
 class MainWindow;
 class QCamera;
@@ -119,15 +118,6 @@ public:
 
     void CaptureScreenshot(const QString& screenshot_path);
 
-    /**
-     * Instructs the window to re-launch the application using the specified program_index.
-     * @param program_index Specifies the index within the application of the program to launch.
-     */
-    void ExecuteProgram(std::size_t program_index, std::shared_ptr<Loader::ProgramLaunch> launch);
-
-    /// Instructs the window to exit the application.
-    void Exit();
-
 public slots:
     void OnFramebufferSizeChanged();
 
@@ -135,9 +125,6 @@ signals:
     /// Emitted when the window is closed
     void Closed();
     void FirstFrameDisplayed();
-    void ExecuteProgramSignal(std::size_t program_index,
-                              std::shared_ptr<Loader::ProgramLaunch> launch);
-    void ExitSignal();
     void MouseActivity();
     void TasPlaybackStateChanged();
 

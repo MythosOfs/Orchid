@@ -472,6 +472,16 @@ public:
     void RegisterApplicationChangedCallback(ApplicationChangedCallback&& callback);
     void NotifyApplicationChanged(u64 program_id);
 
+    struct FrontendSessionCallbacks {
+        ExecuteProgramCallback execute_program;
+        ExitCallback exit;
+        HomeMenuLaunchCallback home_menu_launch;
+        HomeMenuReturnCallback home_menu_return;
+        ApplicationChangedCallback application_changed;
+    };
+    void StartFrontendSession(FrontendSessionCallbacks&& callbacks,
+                              const std::function<void()>& start_guest);
+
     /// Applies any changes to settings to this core instance.
     void ApplySettings();
 

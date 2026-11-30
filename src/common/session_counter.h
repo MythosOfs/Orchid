@@ -17,12 +17,44 @@ public:
         return session == current;
     }
 
+    bool Accepts(u64 session) const {
+        return IsCurrent(session) && !shutting_down;
+    }
+
+    bool ReturnsToHomeMenu() const {
+        return returns_to_home_menu;
+    }
+
+    void SetReturnsToHomeMenu(bool returns) {
+        returns_to_home_menu = returns;
+    }
+
+    void BeginShutdown() {
+        shutting_down = true;
+    }
+
     void End() {
         ++current;
+        shutting_down = false;
+        returns_to_home_menu = false;
+    }
+
+    template <typename Shutdown, typename Boot>
+    void Replace(Shutdown&& shutdown, Boot&& boot) {
+        const u64 outgoing = current;
+        const bool destination = returns_to_home_menu;
+        shutdown();
+        if (current != outgoing + 1) {
+            return;
+        }
+        returns_to_home_menu = destination;
+        boot();
     }
 
 private:
     u64 current = 0;
+    bool shutting_down = false;
+    bool returns_to_home_menu = false;
 };
 
 } // namespace Common

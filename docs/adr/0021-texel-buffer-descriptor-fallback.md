@@ -86,7 +86,11 @@ descriptor validation before any of it:
   the bind. `HasRejectedTexelBuffer` stays as a safety net after the bind.
 - The image views are split in two. `FillImageViews` runs before validation and only looks views
   up: table refresh, view and image creation, and the read-coherence work of `PrepareImageView`
-  (guest uploads of CPU-modified images, alias sync). It also deletes a memoryless sparse image that
+  (guest uploads of CPU-modified images, alias sync). Two sparse write marks stay on this side:
+  alias sync (`SynchronizeAliases` → `CopyImage` → `PrepareSparseTilesForWrite` of the destination,
+  which calls `Nx2SparseMarkWritten`) and `JoinImages` → `Nx2SparseMarkWritten`. Both record GPU
+  writes that already happened to the aliases or the joined images, and they run whether or not the
+  draw is accepted, so they are read coherence, not the draw's writes. It also deletes a memoryless sparse image that
   something else wrote since it was made (`UnwrittenSparse` with `Remapped`: a CPU write or an alias
   the GPU wrote) and looks the views up again, so they get a backed image; that write already
   happened, so dropping the image is read coherence. The texel bindings come from these views.
@@ -96,7 +100,9 @@ descriptor validation before any of it:
   write mark, dirty ranges), `ReplaceUnwrittenSparse` (sparse write mark, replacement of the
   memoryless image), `ScaleDown` and the scale rating, and for graphics `ReplaceColorFeedbackViews`
   (shadow image and copy). When one of them changed an image it looks the views up again and
-  repeats the preparation on the new images until nothing changes.
+  repeats the preparation on the new images until nothing changes. `ScaleDown` erases the image's
+  views (`InvalidateScale`), so the pass stops at the first change and the next pass works on the
+  views looked up again instead of reading the erased slots.
 - Graphics also requests the outside-render-pass context for transform feedback only after
   validation.
 

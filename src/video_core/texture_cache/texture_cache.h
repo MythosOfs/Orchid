@@ -637,6 +637,9 @@ void TextureCache<P>::CommitImageViews(std::span<ImageViewInOut> views, bool com
             changed |= ReplaceUnwrittenSparse(image_id);
             changed |= ScaleDown(image);
             image.scale_rating = 0;
+            if (changed) {
+                break;
+            }
         }
         if (changed) {
             FillImageViews(views, compute);

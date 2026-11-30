@@ -1,0 +1,6 @@
+// SPDX-FileCopyrightText: Copyright 2026 Orchid contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+
+#cmakedefine01 ORCHID_TEST_SEAMS

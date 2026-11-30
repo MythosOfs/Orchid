@@ -19,6 +19,7 @@
 #include "common/string_util.h"
 #include "core/arm/exclusive_monitor.h"
 #include "core/core.h"
+#include "core/test_seam.h"
 #include "core/arm/debug.h"
 
 #include "core/core_timing.h"
@@ -291,6 +292,7 @@ struct System::Impl {
         // Setting changes may require a full system reinitialization (e.g., disabling multicore).
         ReinitializeIfNecessary(system);
         kernel.Initialize();
+        ORCHID_TEST_SEAM("startup:kernel-initialized");
     }
 
     SystemResultStatus SetupForApplicationProcess(System& system, Frontend::EmuWindow& emu_window) {
@@ -499,6 +501,7 @@ struct System::Impl {
         kernel.ShutdownCores();
         services.reset();
         service_manager.reset();
+        ORCHID_TEST_SEAM("shutdown:service-manager-reset");
         fs_controller.Reset();
         core_timing.ClearPendingEvents();
         {
@@ -521,6 +524,7 @@ struct System::Impl {
             general_channel_context.reset();
         }
         kernel.Shutdown();
+        ORCHID_TEST_SEAM("shutdown:kernel-shutdown");
         stop_event = {};
         Network::RestartSocketOperations();
 

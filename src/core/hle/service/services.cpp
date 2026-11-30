@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "core/hle/service/services.h"
+#include "core/test_seam.h"
 
 #include "core/hle/service/acc/acc.h"
 #include "core/hle/service/am/am.h"
@@ -96,8 +97,16 @@ Services::Services(std::shared_ptr<SM::ServiceManager>& sm, Core::System& system
         {"nvservices", &Nvidia::LoopProcess},
         {"bsdsocket",  &Sockets::LoopProcess},
     })
-        kernel.RunOnHostCoreProcess(std::string(e.first), [&system, f = e.second] { f(system); }).detach();
-    kernel.RunOnHostCoreProcess("vi",         [&, token] { VI::LoopProcess(system, token); }).detach();
+        kernel.RunOnHostCoreProcess(std::string(e.first), [&system, f = e.second, name = std::string(e.first)] {
+            ORCHID_TEST_SEAM("host-thread:" + name);
+            f(system);
+            ORCHID_TEST_SEAM("host-thread-exit:" + name);
+        }).detach();
+    kernel.RunOnHostCoreProcess("vi",         [&, token] {
+        ORCHID_TEST_SEAM("host-thread:vi");
+        VI::LoopProcess(system, token);
+        ORCHID_TEST_SEAM("host-thread-exit:vi");
+    }).detach();
     // Switch 2 graphics system sessions (vi2 presents wait for GPU fences and vblanks there).
     kernel.RunOnHostCoreProcess("nx2:gsv",    [&system] { RunNx2GsvServer(system); }).detach();
     // Avoid cold clones of lambdas -- succintly

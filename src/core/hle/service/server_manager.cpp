@@ -9,6 +9,7 @@
 #include <mutex>
 
 #include "core/core.h"
+#include "core/test_seam.h"
 #include "core/hle/kernel/k_client_port.h"
 #include "core/hle/kernel/k_client_session.h"
 #include "core/hle/kernel/k_event.h"
@@ -177,6 +178,7 @@ Result ServerManager::RegisterNamedService(const std::string& service_name,
                                            u32 max_sessions) {
     // Add the new server to sm: and get the moved server port.
     Kernel::KServerPort* server_port{};
+    ORCHID_TEST_SEAM("register:" + service_name);
     if (!m_system.Kernel().RegisterWhileServicesOpen([&] {
             R_ASSERT(m_system.ServiceManager().RegisterService(
                 std::addressof(server_port), service_name, max_sessions, handler_factory));

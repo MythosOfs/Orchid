@@ -19,6 +19,8 @@ add_library(core STATIC
     core.h
     game_settings.cpp
     game_settings.h
+    test_seam.cpp
+    test_seam.h
     core_timing.cpp
     core_timing.h
     cpu_manager.cpp
@@ -1228,6 +1230,9 @@ else()
         target_compile_options(core PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-cast-function-type-mismatch>)
     endif()
 endif()
+
+set(ORCHID_TEST_SEAMS ${YUZU_TESTS})
+configure_file(test_seam_config.h.in test_seam_config.h)
 
 target_include_directories(core PRIVATE ${OPUS_INCLUDE_DIRS})
 target_link_libraries(core PUBLIC common PRIVATE audio_core hid_core network video_core nx_tzdb tz)

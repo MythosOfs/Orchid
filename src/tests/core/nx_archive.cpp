@@ -3,6 +3,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <optional>
 #include <random>
 #include <string>
 #include <string_view>
@@ -34,6 +38,7 @@
 #include "core/hle/service/filesystem/romfs_controller.h"
 #include "core/loader/loader.h"
 #include "core/loader/nx.h"
+#include "core/test_seam.h"
 #include "tests/core/system_test_context.h"
 
 namespace {
@@ -399,6 +404,133 @@ TEST_CASE("NX: a cold start publishes the native extras to the frontend slot",
     };
     CHECK(manual.HasEntry(FileSys::GetUpdateTitleID(0x0400ABCD00050000),
                            FileSys::ContentRecordType::Meta));
+}
+
+namespace {
+
+class HostServiceThreadProbe {
+public:
+    HostServiceThreadProbe(std::string hold_point, std::string release_point,
+                           std::string held_thread)
+        : hold{std::move(hold_point)}, release{std::move(release_point)},
+          thread_exit{"host-thread-exit:" + std::move(held_thread)} {
+        Core::TestSeam::SetHandler([this](const std::string& point) { Reach(point); });
+    }
+
+    ~HostServiceThreadProbe() {
+        Core::TestSeam::SetHandler(nullptr);
+    }
+
+    HostServiceThreadProbe(const HostServiceThreadProbe&) = delete;
+    HostServiceThreadProbe& operator=(const HostServiceThreadProbe&) = delete;
+
+    bool Held() const {
+        std::scoped_lock lock{mutex};
+        return hold_index.has_value();
+    }
+
+    bool HeldThreadExitedBeforeServiceManagerReset() const {
+        std::scoped_lock lock{mutex};
+        const auto exit = std::ranges::find(points, thread_exit);
+        const auto reset = std::ranges::find(points, "shutdown:service-manager-reset");
+        return exit != points.end() && exit < reset;
+    }
+
+private:
+    bool ReachedSinceHold(const std::string& point) const {
+        return std::find(points.begin() + static_cast<std::ptrdiff_t>(*hold_index), points.end(),
+                         point) != points.end();
+    }
+
+    void Reach(const std::string& point) {
+        using namespace std::chrono_literals;
+        std::unique_lock lock{mutex};
+        points.push_back(point);
+        changed.notify_all();
+        if (point == hold && !hold_index) {
+            hold_index = points.size();
+            changed.wait_for(lock, 20s, [&] {
+                return ReachedSinceHold(release) ||
+                       ReachedSinceHold("shutdown:joining-host-service-threads");
+            });
+            return;
+        }
+        if (hold_index && point == release) {
+            changed.wait_for(lock, 2s, [&] { return ReachedSinceHold(thread_exit); });
+        }
+    }
+
+    const std::string hold;
+    const std::string release;
+    const std::string thread_exit;
+    mutable std::mutex mutex;
+    std::condition_variable changed;
+    std::vector<std::string> points;
+    std::optional<std::size_t> hold_index;
+};
+
+void ColdStartAndShutDown(int loads) {
+    ScopedSystemTestContext environment;
+    const auto previous_renderer = Settings::values.renderer_backend.GetValue();
+    const auto previous_sink = Settings::values.sink_id.GetValue();
+    Settings::values.renderer_backend.SetValue(Settings::RendererBackend::Null);
+    Settings::values.sink_id.SetValue(Settings::AudioEngine::Null);
+    SCOPE_EXIT {
+        Settings::values.renderer_backend.SetValue(previous_renderer);
+        Settings::values.sink_id.SetValue(previous_sink);
+    };
+    FileSys::ManualContentProvider manual;
+    Core::System system;
+    system.Initialize();
+    system.SetContentProvider(std::make_unique<FileSys::ContentProviderUnion>());
+    system.SetFilesystem(std::make_shared<FileSys::RealVfsFilesystem>());
+    system.GetFileSystemController().CreateFactories(*system.GetFilesystem());
+    system.RegisterContentProvider(FileSys::ContentProviderUnionSlot::FrontendManual, &manual);
+    HeadlessWindow window;
+    Service::AM::FrontendAppletParameters params{.applet_id = Service::AM::AppletId::Application};
+    for (int load = 0; load < loads; ++load) {
+        const auto result = system.Load(
+            window, std::string(ORCHID_NX_FIXTURE_DIR) + "/home_menu_native_extras.nx", params);
+        if (load == 0) {
+            REQUIRE(result == Core::SystemResultStatus::Success);
+        }
+        if (result == Core::SystemResultStatus::Success) {
+            system.GetAppletManager().CreateAndInsertByFrontendAppletParameters(nullptr, params);
+            system.ShutdownMainProcess();
+        }
+    }
+}
+
+void CheckHeldThreadExitsFirst(std::string hold, std::string release, std::string thread,
+                               int loads) {
+    HostServiceThreadProbe probe{std::move(hold), std::move(release), std::move(thread)};
+    ColdStartAndShutDown(loads);
+    CHECK(probe.Held());
+    CHECK(probe.HeldThreadExitedBeforeServiceManagerReset());
+}
+
+}
+
+TEST_CASE("Services: audio held before audctl exits before the service manager reset",
+          "[core][service_lifetime]") {
+    CheckHeldThreadExitsFirst("register:auddev", "shutdown:service-manager-reset", "audio", 1);
+}
+
+TEST_CASE("Services: vi held before its container exits before the service manager reset",
+          "[core][service_lifetime]") {
+    CheckHeldThreadExitsFirst("host-thread:vi", "shutdown:service-manager-reset", "vi", 1);
+}
+
+TEST_CASE("Services: nvservices held past the kernel shutdown exits before the service manager "
+          "reset",
+          "[core][service_lifetime]") {
+    CheckHeldThreadExitsFirst("register:nvdrv", "shutdown:kernel-shutdown", "nvservices", 1);
+}
+
+TEST_CASE("Services: nvservices held into the next kernel start exits before the service manager "
+          "reset",
+          "[core][service_lifetime]") {
+    CheckHeldThreadExitsFirst("register:nvdrv", "startup:kernel-initialized", "nvservices", 2);
 }
 
 TEST_CASE("NX: an extracted add-on is listed as add-on content after Load", "[core][nx]") {

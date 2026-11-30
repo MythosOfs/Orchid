@@ -1984,6 +1984,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     if (close_pending) {
         return;
     }
+    emu_session.Claim();
     LOG_INFO(Frontend, "Orchid starting...");
 
     const bool application = params.IsGameLaunch();
@@ -3410,18 +3411,17 @@ void MainWindow::OnRestartGame() {
         return;
     }
 
-    const auto restart = emu_session.Bind([this] {
-        // Make a copy since ShutdownGame edits game_path
-        const auto current_game = QString(current_game_path);
-        emu_session.Replace([this] { ShutdownGame(); },
-                            [this, &current_game] {
-                                BootGame(current_game, ApplicationAppletParameters());
-                                FallBackToHomeMenu();
-                            });
-    });
-    if (ConfirmShutdownGame()) {
-        restart();
-    }
+    emu_session.RunIfConfirmed([this] { return ConfirmShutdownGame(); },
+                               [this] {
+                                   // Make a copy since ShutdownGame edits game_path
+                                   const auto current_game = QString(current_game_path);
+                                   emu_session.Replace([this] { ShutdownGame(); },
+                                                       [this, &current_game] {
+                                                           BootGame(current_game,
+                                                                    ApplicationAppletParameters());
+                                                           FallBackToHomeMenu();
+                                                       });
+                               });
 }
 
 void MainWindow::OnPauseGame() {
@@ -3443,17 +3443,15 @@ void MainWindow::OnPauseContinueGame() {
 }
 
 void MainWindow::OnStopGame() {
-    const auto stop = emu_session.Bind([this] {
-        play_time_manager->Stop();
-        if (OnShutdownBegin()) {
-            OnShutdownBeginDialog();
-        } else {
-            OnEmulationStopped();
-        }
-    });
-    if (ConfirmShutdownGame()) {
-        stop();
-    }
+    emu_session.RunIfConfirmed([this] { return ConfirmShutdownGame(); },
+                               [this] {
+                                   play_time_manager->Stop();
+                                   if (OnShutdownBegin()) {
+                                       OnShutdownBeginDialog();
+                                   } else {
+                                       OnEmulationStopped();
+                                   }
+                               });
 }
 
 bool MainWindow::ConfirmShutdownGame() {
@@ -3548,7 +3546,6 @@ void MainWindow::OnHomeMenuReturnRequested() {
     if (!emu_session.ReturnsToHomeMenu() || home_menu_return_prompt) {
         return;
     }
-    const auto close_software = emu_session.Bind([this] { OnExit(); });
     std::string game_name;
     QtCommon::system->GetGameName(game_name);
     QMessageBox box(this);
@@ -3563,11 +3560,13 @@ void MainWindow::OnHomeMenuReturnRequested() {
             [&box](Qt::Key key) {
                 QCoreApplication::postEvent(&box, new QKeyEvent(QEvent::KeyPress, key, Qt::NoModifier));
             });
-    box.exec();
-    controller_navigation->UnloadController();
-    if (box.clickedButton() == close_button) {
-        close_software();
-    }
+    emu_session.RunIfConfirmed(
+        [&] {
+            box.exec();
+            controller_navigation->UnloadController();
+            return box.clickedButton() == close_button;
+        },
+        [this] { OnExit(); });
 }
 
 void MainWindow::OnSaveConfig() {
@@ -4735,34 +4734,37 @@ void MainWindow::LaunchFirmwareApplet(u64 raw_program_id,
     auto program_id = AppletProgramId(raw_program_id);
     if (program_id == AppletProgramId::QLaunch) {
         if (game_list->IsPopulating()) {
-            connect(game_list, &GameList::PopulatingCompleted, this,
-                    [this, raw_program_id, cabinet_mode, switch1_home_menu_confirmed] {
-                        if (!emulation_running) {
-                            LaunchFirmwareApplet(raw_program_id, cabinet_mode,
-                                                 switch1_home_menu_confirmed);
-                        }
-                    },
-                    Qt::ConnectionType(Qt::QueuedConnection | Qt::SingleShotConnection));
+            QtCommon::ConnectOnceForSession(
+                game_list, &GameList::PopulatingCompleted, this, emu_session,
+                [this, raw_program_id, cabinet_mode, switch1_home_menu_confirmed] {
+                    LaunchFirmwareApplet(raw_program_id, cabinet_mode, switch1_home_menu_confirmed);
+                });
             return;
         }
         switch (FirmwareManager::FindHomeMenu(*QtCommon::system)) {
         case FirmwareManager::HomeMenu::Switch2:
             program_id = AppletProgramId::QLaunchNx2;
             break;
-        case FirmwareManager::HomeMenu::Switch1:
+        case FirmwareManager::HomeMenu::Switch1: {
             if (switch1_home_menu_confirmed) {
                 break;
             }
-            if (QMessageBox::question(
-                    this, tr("Switch 2 Home Menu missing"),
-                    tr("The installed firmware has no readable Switch 2 Home Menu. Switch 2 games "
-                       "start from it in their own session; closing them returns to the Home "
-                       "Menu.\n\n"
-                       "Start the Switch 1 Home Menu anyway?"),
-                    QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes) {
-                LaunchFirmwareApplet(raw_program_id, cabinet_mode, true);
-            }
+            emu_session.RunIfConfirmed(
+                [this] {
+                    return QMessageBox::question(
+                               this, tr("Switch 2 Home Menu missing"),
+                               tr("The installed firmware has no readable Switch 2 Home Menu. "
+                                  "Switch 2 games start from it in their own session; closing "
+                                  "them returns to the Home Menu.\n\n"
+                                  "Start the Switch 1 Home Menu anyway?"),
+                               QMessageBox::Yes | QMessageBox::No,
+                               QMessageBox::No) == QMessageBox::Yes;
+                },
+                [this, raw_program_id, cabinet_mode] {
+                    LaunchFirmwareApplet(raw_program_id, cabinet_mode, true);
+                });
             return;
+        }
         case FirmwareManager::HomeMenu::Switch2Format:
             QMessageBox::warning(
                 this, tr("Switch 2 firmware not supported yet"),
@@ -5546,9 +5548,9 @@ bool MainWindow::DropAction(QDropEvent* event) {
         LoadAmiibo(filename);
     } else {
         // Game
-        if (ConfirmChangeGame()) {
-            BootGame(filename, ApplicationAppletParameters());
-        }
+        emu_session.RunIfConfirmed(
+            [this] { return ConfirmChangeGame(); },
+            [this, filename] { BootGame(filename, ApplicationAppletParameters()); });
     }
     return true;
 }

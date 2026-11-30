@@ -15,6 +15,7 @@
 #include <QCoreApplication>
 #include <QEventLoop>
 #include <QObject>
+#include <QTimer>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -66,6 +67,9 @@ struct Frontend {
     Log log;
     std::string game;
     bool running = false;
+    QTimer scan;
+    bool scans_game_dirs = false;
+    bool boot_fails = false;
     std::weak_ptr<Prompt> prompt;
     std::function<void()> while_loading;
     std::function<void()> while_stopping;
@@ -74,7 +78,9 @@ struct Frontend {
     };
     std::function<void(QEventLoop&)> answer_confirmation = [](QEventLoop& loop) { loop.quit(); };
 
-    explicit Frontend(Core::System& system_) : system{system_} {}
+    explicit Frontend(Core::System& system_) : system{system_} {
+        scan.setSingleShot(true);
+    }
 
     ~Frontend() {
         system.EndFrontendSession();
@@ -85,7 +91,27 @@ struct Frontend {
         return QtCommon::QueueForSession(&receiver, sessions, std::move(action));
     }
 
+    void Populate() {
+        if (scans_game_dirs && !running) {
+            scan.start(0);
+        }
+    }
+
+    void FinishScan() {
+        for (int pass = 0; pass < 100 && scan.isActive(); ++pass) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        }
+        QCoreApplication::processEvents();
+    }
+
     void Boot(const std::string& name) {
+        scan.stop();
+        sessions.Claim();
+        if (std::exchange(boot_fails, false)) {
+            log.push_back("boot-failed:" + name);
+            Populate();
+            return;
+        }
         game = name;
         if (const auto loading = std::exchange(while_loading, {})) {
             loading();
@@ -127,12 +153,27 @@ struct Frontend {
         if (const auto open = std::exchange(prompt, {}).lock()) {
             open->Close(false);
         }
+        Populate();
+    }
+
+    void BootGame(const std::string& name) {
+        Shutdown();
+        Boot(name);
+    }
+
+    void LaunchHomeMenu() {
+        if (scan.isActive()) {
+            QtCommon::ConnectOnceForSession(&scan, &QTimer::timeout, &receiver, sessions,
+                                            [this] { LaunchHomeMenu(); });
+            return;
+        }
+        BootGame("qlaunch");
     }
 
     void FallBackToHomeMenu() {
         if (!running && sessions.ReturnsToHomeMenu()) {
             sessions.SetReturnsToHomeMenu(false);
-            Boot("qlaunch");
+            LaunchHomeMenu();
         }
     }
 
@@ -161,35 +202,41 @@ struct Frontend {
         if (!sessions.ReturnsToHomeMenu() || !prompt.expired()) {
             return;
         }
-        const auto close_software = sessions.Bind([this] { Exit(); });
-        const auto open = std::make_shared<Prompt>();
-        const auto shown = game;
-        prompt = open;
-        log.push_back("prompt:" + shown);
-        Post(&receiver, [this, answer = std::weak_ptr{open}] { answer_prompt(answer); });
-        open->loop.exec();
-        log.push_back("prompt-closed:" + shown);
-        if (open->accepted) {
-            close_software();
-        }
+        sessions.RunIfConfirmed(
+            [this] {
+                const auto open = std::make_shared<Prompt>();
+                const auto shown = game;
+                prompt = open;
+                log.push_back("prompt:" + shown);
+                Post(&receiver, [this, answer = std::weak_ptr{open}] { answer_prompt(answer); });
+                open->loop.exec();
+                log.push_back("prompt-closed:" + shown);
+                return open->accepted;
+            },
+            [this] { Exit(); });
     }
 
-    void Confirm() {
+    bool Confirm() {
         QEventLoop loop;
         Post(&receiver, [this, &loop] { answer_confirmation(loop); });
         loop.exec();
+        return true;
     }
 
     void Restart() {
-        const auto restart = sessions.Bind([this] { Switch(game); });
-        Confirm();
-        restart();
+        sessions.RunIfConfirmed([this] { return Confirm(); }, [this] { Switch(game); });
     }
 
     void Stop() {
-        const auto stop = sessions.Bind([this] { Shutdown(); });
-        Confirm();
-        stop();
+        sessions.RunIfConfirmed([this] { return Confirm(); }, [this] { Shutdown(); });
+    }
+
+    void Drop(const std::string& file) {
+        sessions.RunIfConfirmed([this] { return Confirm(); }, [this, file] { BootGame(file); });
+    }
+
+    void ConfirmSwitch1HomeMenu() {
+        sessions.RunIfConfirmed([this] { return Confirm(); }, [this] { LaunchHomeMenu(); });
     }
 };
 
@@ -203,15 +250,23 @@ enum class Producer {
     PromptCancel,
     Restart,
     Stop,
+    Drop,
     ApplicationChanged,
 };
 
 enum class Phase { Starting, Running, Replacing, ShuttingDown };
 
 constexpr Producer producers[] = {
-    Producer::GuestExit,    Producer::ExecuteProgram, Producer::HomeMenuLaunch,
-    Producer::GuestHome,    Producer::HostHome,       Producer::PromptAccept,
-    Producer::PromptCancel, Producer::Restart,        Producer::Stop,
+    Producer::GuestExit,
+    Producer::ExecuteProgram,
+    Producer::HomeMenuLaunch,
+    Producer::GuestHome,
+    Producer::HostHome,
+    Producer::PromptAccept,
+    Producer::PromptCancel,
+    Producer::Restart,
+    Producer::Stop,
+    Producer::Drop,
     Producer::ApplicationChanged,
 };
 
@@ -220,11 +275,29 @@ constexpr Phase phases[] = {Phase::Starting, Phase::Running, Phase::Replacing,
 
 bool IsModal(Producer producer) {
     return producer == Producer::PromptAccept || producer == Producer::PromptCancel ||
-           producer == Producer::Restart || producer == Producer::Stop;
+           producer == Producer::Restart || producer == Producer::Stop ||
+           producer == Producer::Drop;
+}
+
+void RunConfirmation(Frontend& frontend, Producer producer) {
+    switch (producer) {
+    case Producer::Restart:
+        return frontend.Restart();
+    case Producer::Stop:
+        return frontend.Stop();
+    case Producer::Drop:
+        return frontend.Drop("D");
+    default:
+        return;
+    }
 }
 
 bool IsPrompt(Producer producer) {
     return producer == Producer::PromptAccept || producer == Producer::PromptCancel;
+}
+
+bool IsConfirmation(Producer producer) {
+    return IsModal(producer) && !IsPrompt(producer);
 }
 
 Log PhaseLog(Phase phase) {
@@ -258,6 +331,8 @@ Log RunningEffect(Producer producer) {
         return {"stop:B", "boot:B+home"};
     case Producer::Stop:
         return {"stop:B"};
+    case Producer::Drop:
+        return {"stop:B", "boot:D"};
     case Producer::ApplicationChanged:
         return {"changed:B"};
     }
@@ -315,8 +390,7 @@ TEST_CASE("Every session producer acts only for its own running session",
     for (const auto producer : producers) {
         for (const auto phase : phases) {
             for (const bool stale : {true, false}) {
-                if (!stale && phase == Phase::Starting &&
-                    (producer == Producer::Restart || producer == Producer::Stop)) {
+                if (!stale && phase == Phase::Starting && IsConfirmation(producer)) {
                     continue;
                 }
                 CAPTURE(static_cast<int>(producer), static_cast<int>(phase), stale);
@@ -374,10 +448,9 @@ TEST_CASE("Every session producer acts only for its own running session",
                         press_home();
                         break;
                     case Producer::Restart:
-                        frontend.Restart();
-                        break;
                     case Producer::Stop:
-                        frontend.Stop();
+                    case Producer::Drop:
+                        RunConfirmation(frontend, producer);
                         break;
                     case Producer::ApplicationChanged:
                         system.NotifyApplicationChanged(1);
@@ -401,7 +474,7 @@ TEST_CASE("Every session producer acts only for its own running session",
                     frontend.answer_confirmation = [&](QEventLoop& loop) {
                         ToPhase(frontend, phase, [&] { loop.quit(); });
                     };
-                    producer == Producer::Restart ? frontend.Restart() : frontend.Stop();
+                    RunConfirmation(frontend, producer);
                 } else {
                     const auto source = frontend.published;
                     ToPhase(frontend, phase, [&] {
@@ -552,5 +625,76 @@ TEST_CASE("A frontend transition owns the outgoing game's exit in both queue ord
             CHECK_FALSE(frontend.sessions.ReturnsToHomeMenu());
             CHECK(frontend.log.back() == "stop:qlaunch");
         }
+    }
+}
+
+TEST_CASE("A deferred Home Menu return runs only in the idle period that scheduled it",
+          "[home-menu][session_counter]") {
+    App app;
+    Core::System system;
+
+    enum class Meanwhile {
+        Nothing,
+        DirectBootEnds,
+        DirectBootFails,
+        DirectBootAtScanEnd,
+        Switch1Confirmation,
+    };
+    for (const auto meanwhile :
+         {Meanwhile::Nothing, Meanwhile::DirectBootEnds, Meanwhile::DirectBootFails,
+          Meanwhile::DirectBootAtScanEnd, Meanwhile::Switch1Confirmation}) {
+        CAPTURE(static_cast<int>(meanwhile));
+        Frontend frontend{system};
+        frontend.scans_game_dirs = true;
+        frontend.sessions.SetReturnsToHomeMenu(true);
+        frontend.Boot("A");
+        if (meanwhile == Meanwhile::DirectBootAtScanEnd) {
+            QObject::connect(
+                &frontend.scan, &QTimer::timeout, &frontend.receiver,
+                [&frontend] { frontend.BootGame("D"); }, Qt::SingleShotConnection);
+        }
+
+        frontend.Exit();
+        REQUIRE(frontend.log == Log{"boot:A+home", "stop:A"});
+        REQUIRE(frontend.scan.isActive());
+
+        Log expected{"boot:A+home", "stop:A"};
+        switch (meanwhile) {
+        case Meanwhile::Nothing:
+            frontend.FinishScan();
+            expected.insert(expected.end(), {"boot:qlaunch", "stop:qlaunch"});
+            break;
+        case Meanwhile::DirectBootEnds:
+            frontend.BootGame("D");
+            frontend.Shutdown();
+            frontend.FinishScan();
+            expected.insert(expected.end(), {"boot:D", "stop:D"});
+            break;
+        case Meanwhile::DirectBootFails:
+            frontend.boot_fails = true;
+            frontend.BootGame("D");
+            frontend.FinishScan();
+            expected.push_back("boot-failed:D");
+            break;
+        case Meanwhile::DirectBootAtScanEnd:
+            frontend.FinishScan();
+            expected.insert(expected.end(), {"boot:D", "stop:D"});
+            break;
+        case Meanwhile::Switch1Confirmation:
+            frontend.answer_confirmation = [&frontend](QEventLoop& loop) {
+                frontend.FinishScan();
+                loop.quit();
+            };
+            frontend.ConfirmSwitch1HomeMenu();
+            expected.insert(expected.end(), {"boot:qlaunch", "stop:qlaunch"});
+            break;
+        }
+        frontend.Shutdown();
+        frontend.Populate();
+        frontend.FinishScan();
+
+        CHECK(frontend.log == expected);
+        CHECK_FALSE(frontend.running);
+        CHECK_FALSE(frontend.sessions.ReturnsToHomeMenu());
     }
 }

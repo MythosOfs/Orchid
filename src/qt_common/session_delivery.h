@@ -20,4 +20,12 @@ auto QueueForSession(QObject* receiver, const Common::SessionCounter& sessions, 
     };
 }
 
+template <typename Sender, typename Signal, typename Action>
+void ConnectOnceForSession(const Sender* sender, Signal signal, const QObject* receiver,
+                           const Common::SessionCounter& sessions, Action action) {
+    QObject::connect(
+        sender, signal, receiver, [bound = sessions.Bind(std::move(action))] { bound(); },
+        Qt::ConnectionType(Qt::QueuedConnection | Qt::SingleShotConnection));
+}
+
 }

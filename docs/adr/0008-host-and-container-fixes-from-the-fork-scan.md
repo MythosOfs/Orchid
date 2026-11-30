@@ -96,11 +96,18 @@ new one marked as started from the Home Menu. Only a creator whose caller is the
 qlaunch; every other session keeps the old rejection. Every producer that can act on the running
 session binds to the session it came from through `SessionCounter::Bind` and acts only while that
 session is current and no shutdown has begun: the guest requests (exit, program switch, Home Menu
-launch, Home return, application change; queued to the Qt thread by `QueueForSession`), the Home
-prompt's Close software and the Restart and Stop confirmations. The binding is taken when the
-producer starts, before any modal loop, because a queued program switch can replace the session
-inside that loop. Ending a session also dismisses an open Home prompt, so it cannot block the next
-session's prompt. A frontend transition (Restart, program
+launch, Home return, application change; queued to the Qt thread by `QueueForSession`) and every
+confirmation whose answer boots, stops or replaces (the Home prompt's Close software, Restart, Stop,
+the drop-to-boot stop question and the "Switch 2 Home Menu missing" question). Those confirmations
+go through `SessionCounter::RunIfConfirmed`, which takes the binding before the modal loop, because
+a queued program switch can replace the session inside that loop. A continuation scheduled between
+sessions, the return to qlaunch that waits for the game list scan (`ConnectOnceForSession` on the
+next `PopulatingCompleted`), binds to that idle period: `BootGame` claims a new session number
+(`SessionCounter::Claim`) once it owns the window, before loading, so any boot, even one that fails
+or a direct boot whose session later ends and rescans, cancels the waiting return instead of
+letting a later scan open qlaunch. Opening a file or folder from the menu or the game list is a new
+boot request of the user, not a continuation of a session, so it replaces whatever runs. Ending a
+session also dismisses an open Home prompt, so it cannot block the next session's prompt. A frontend transition (Restart, program
 switch, Home Menu launch, exit) owns the outgoing teardown: once its shutdown starts, an exit the
 outgoing guest queued before or during that shutdown is dropped, so it can neither stop the
 replacement nor boot qlaunch over it. The session counter keeps the return destination across that

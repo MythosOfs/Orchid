@@ -32,6 +32,14 @@ public:
         };
     }
 
+    template <typename Confirm, typename Action>
+    void RunIfConfirmed(Confirm&& confirm, Action action) const {
+        const auto bound = Bind(std::move(action));
+        if (confirm()) {
+            bound();
+        }
+    }
+
     bool ReturnsToHomeMenu() const {
         return returns_to_home_menu;
     }
@@ -42,6 +50,10 @@ public:
 
     void BeginShutdown() {
         shutting_down = true;
+    }
+
+    void Claim() {
+        ++current;
     }
 
     void End() {

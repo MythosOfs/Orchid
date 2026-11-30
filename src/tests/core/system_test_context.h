@@ -8,9 +8,16 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <stdexcept>
+#include <string>
 #include <thread>
+#ifdef __linux__
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 #include "common/fs/path_util.h"
 #include "common/settings.h"
 
@@ -50,19 +57,44 @@ private:
 
 class HangWatchdog {
 public:
-    HangWatchdog(std::chrono::seconds limit, const char* failure)
-        : thread{[limit, failure](std::stop_token stop) {
+    HangWatchdog(std::chrono::seconds limit, const char* failure,
+                 std::function<std::string()> describe_state = {})
+        : thread{[limit, failure, describe = std::move(describe_state)](std::stop_token stop) {
               std::mutex mutex;
               std::condition_variable_any wake;
               std::unique_lock lock{mutex};
               wake.wait_for(lock, stop, limit, [] { return false; });
               if (!stop.stop_requested()) {
                   std::fprintf(stderr, "FAILED: %s\n", failure);
+                  if (describe) {
+                      std::fprintf(stderr, "%s\n", describe().c_str());
+                  }
                   std::fflush(stderr);
+                  DumpAllThreads();
                   std::abort();
               }
           }} {}
 
 private:
+    static void DumpAllThreads() {
+#ifdef __linux__
+        if (std::getenv("ORCHID_HANG_WATCHDOG_GDB") == nullptr) {
+            return;
+        }
+        prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
+        const std::string pid = std::to_string(getpid());
+        const pid_t debugger = fork();
+        if (debugger == 0) {
+            dup2(STDERR_FILENO, STDOUT_FILENO);
+            execlp("gdb", "gdb", "-nx", "-batch", "-p", pid.c_str(), "-ex", "set pagination off",
+                   "-ex", "thread apply all bt 40", static_cast<char*>(nullptr));
+            _exit(127);
+        }
+        if (debugger > 0) {
+            waitpid(debugger, nullptr, 0);
+        }
+#endif
+    }
+
     std::jthread thread;
 };

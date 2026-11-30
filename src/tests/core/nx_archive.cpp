@@ -411,9 +411,11 @@ namespace {
 class HostServiceThreadProbe {
 public:
     HostServiceThreadProbe(std::string hold_point, std::string release_point,
-                           std::string held_thread)
+                           std::string held_thread, bool start_after_join)
         : hold{std::move(hold_point)}, release{std::move(release_point)},
-          thread_exit{"host-thread-exit:" + std::move(held_thread)} {
+          thread_start{"host-thread:" + held_thread},
+          thread_exit{"host-thread-exit:" + std::move(held_thread)},
+          start_after_join{start_after_join} {
         Core::TestSeam::SetHandler([this](const std::string& point) { Reach(point); });
     }
 
@@ -429,6 +431,23 @@ public:
         return hold_index.has_value();
     }
 
+    std::string Describe() const {
+        std::unique_lock lock{mutex, std::try_to_lock};
+        if (!lock) {
+            return "probe: mutex busy";
+        }
+        std::string text = "probe: hold " + hold + (hold_index ? " reached" : " not reached") +
+                           ", release " + release + ", waiting for " + thread_exit + ", " +
+                           std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                              std::chrono::steady_clock::now() - last_point)
+                                              .count()) +
+                           " ms since the last point; points:";
+        for (const auto& point : points) {
+            text += " " + point;
+        }
+        return text;
+    }
+
     bool HeldThreadExitedBeforeServiceManagerReset() const {
         std::scoped_lock lock{mutex};
         const auto exit = std::ranges::find(points, thread_exit);
@@ -437,6 +456,10 @@ public:
     }
 
 private:
+    bool Reached(const std::string& point) const {
+        return std::ranges::find(points, point) != points.end();
+    }
+
     bool ReachedSinceHold(const std::string& point) const {
         return std::find(points.begin() + static_cast<std::ptrdiff_t>(*hold_index), points.end(),
                          point) != points.end();
@@ -446,13 +469,15 @@ private:
         using namespace std::chrono_literals;
         std::unique_lock lock{mutex};
         points.push_back(point);
+        last_point = std::chrono::steady_clock::now();
         changed.notify_all();
+        if (start_after_join && point == thread_start) {
+            changed.wait_for(lock, 20s, [&] { return Reached(joining); });
+            return;
+        }
         if (point == hold && !hold_index) {
             hold_index = points.size();
-            changed.wait_for(lock, 20s, [&] {
-                return ReachedSinceHold(release) ||
-                       ReachedSinceHold("shutdown:joining-host-service-threads");
-            });
+            changed.wait_for(lock, 20s, [&] { return ReachedSinceHold(release) || Reached(joining); });
             return;
         }
         if (hold_index && point == release) {
@@ -460,13 +485,17 @@ private:
         }
     }
 
+    static constexpr const char* joining = "shutdown:joining-host-service-threads";
     const std::string hold;
     const std::string release;
+    const std::string thread_start;
     const std::string thread_exit;
+    const bool start_after_join;
     mutable std::mutex mutex;
     std::condition_variable changed;
     std::vector<std::string> points;
     std::optional<std::size_t> hold_index;
+    std::chrono::steady_clock::time_point last_point = std::chrono::steady_clock::now();
 };
 
 void ColdStartAndShutDown(int loads) {
@@ -502,9 +531,11 @@ void ColdStartAndShutDown(int loads) {
 }
 
 void CheckHeldThreadExitsFirst(std::string hold, std::string release, std::string thread,
-                               int loads) {
-    HangWatchdog watchdog{std::chrono::seconds{5}, "a host service thread was not joined in 5 s"};
-    HostServiceThreadProbe probe{std::move(hold), std::move(release), std::move(thread)};
+                               int loads, bool start_after_join = false) {
+    HostServiceThreadProbe probe{std::move(hold), std::move(release), std::move(thread),
+                                 start_after_join};
+    HangWatchdog watchdog{std::chrono::seconds{5}, "a host service thread was not joined in 5 s",
+                          [&probe] { return probe.Describe(); }};
     ColdStartAndShutDown(loads);
     CHECK(probe.Held());
     CHECK(probe.HeldThreadExitedBeforeServiceManagerReset());
@@ -532,6 +563,12 @@ TEST_CASE("Services: nvservices held into the next kernel start exits before the
           "reset",
           "[core][service_lifetime]") {
     CheckHeldThreadExitsFirst("register:nvdrv", "startup:kernel-initialized", "nvservices", 2);
+}
+
+TEST_CASE("Services: nvservices that starts after the shutdown join began exits before the "
+          "service manager reset",
+          "[core][service_lifetime]") {
+    CheckHeldThreadExitsFirst("register:nvdrv", "shutdown:kernel-shutdown", "nvservices", 1, true);
 }
 
 TEST_CASE("NX: an extracted add-on is listed as add-on content after Load", "[core][nx]") {

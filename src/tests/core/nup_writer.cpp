@@ -6273,3 +6273,18 @@ TEST_CASE("NUP refuses a dotted RomFS-only update that carries its own control",
         REQUIRE(error.find("numeric title version") != std::string::npos);
     }
 }
+
+TEST_CASE("NUP ignores helper folders whatever control.nacp the working directory holds", "[nup]") {
+    TempDir t;
+    const auto cwd = t.path / "cwd";
+    Put(cwd / "control.nacp", std::string(0x4000, 'n'));
+    const auto root = MakeBaseDump(t.path / "Wonder");
+    PutPackage(root / "updates/327680", "update");
+    Put(root / "updates/backup/romfs/README", "notes");
+    Put(root / "updates/notes/exefs/README", "notes");
+    const auto previous = fs::current_path();
+    fs::current_path(cwd);
+    const auto result = FileSys::Nup::PackDump(root, t.path / "Wonder.nup");
+    fs::current_path(previous);
+    REQUIRE(result == FileSys::Nup::PackResult::Success);
+}

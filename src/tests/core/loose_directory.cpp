@@ -281,6 +281,19 @@ TEST_CASE("Loose discovery lists an update-only edition in a dotted version fold
     }
 }
 
+TEST_CASE("Loose discovery keeps only the newest flat update beside an older edition",
+          "[loose_directory]") {
+    LooseTestDirectory t;
+    const auto game = t.root / "Game";
+    LooseTestDirectory::ExeFS(game / "updates/327680/exefs");
+    LooseTestDirectory::ExeFS(game / "updates/262144/program/1/exefs");
+    const auto result = GameListDiscovery::Discover(
+        t.root, false, [](const fs::path& file) { return file.filename() == "main"; },
+        [] { return false; });
+    REQUIRE(result.files.size() == 1);
+    CHECK(result.files.front() == game / "updates/327680/exefs/main");
+}
+
 TEST_CASE("Loose add-on content resolves nested extracted program data", "[loose_directory]") {
     LooseTestDirectory t;
     const auto game = t.root / "Game";

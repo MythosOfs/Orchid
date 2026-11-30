@@ -125,6 +125,12 @@ Result Discover(const std::filesystem::path& root, bool deep, Supported supporte
                                            ec};
                  !ec && it != fs::directory_iterator{} && !stopped(); it.increment(ec)) {
                 probe(it->path() / "exefs");
+                const auto name = Loader::LooseDirectoryDetail::Name(it->path());
+                u64 version{};
+                const auto parsed = std::from_chars(name.data(), name.data() + name.size(), version);
+                if (parsed.ec == std::errc{} && parsed.ptr == name.data() + name.size()) {
+                    continue;
+                }
                 for (const auto* edition : {"program1", "program/program1", "program/1"}) {
                     probe(it->path() / edition / "exefs");
                 }

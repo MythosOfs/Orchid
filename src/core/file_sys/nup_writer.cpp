@@ -210,7 +210,8 @@ std::optional<fs::path> FindUnversionedUpdate(const fs::path& root) {
             const auto control = FindDirectory(entry.path(), "control");
             if (HasCompleteExeFS(entry.path()) || Loader::ResolveLooseProgramPath(entry.path()) ||
                 !EditionProgramDir(entry.path()).empty() ||
-                IsFile(entry.path() / "control.nacp") || IsFile(control / "control.nacp")) {
+                IsFile(entry.path() / "control.nacp") ||
+                (!control.empty() && IsFile(control / "control.nacp"))) {
                 return entry.path();
             }
         }

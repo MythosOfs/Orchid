@@ -91,6 +91,8 @@ enum class HomeMenu {
 
 HomeMenu FindHomeMenu(Core::System &system);
 
+std::size_t CountSwitch2Ncas(const std::vector<FileSys::VirtualFile>& files);
+
 /**
  * \brief Verifies if firmware is properly installed and is in the correct version range.
  * \param system The system to check firmware on.

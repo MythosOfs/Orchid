@@ -99,6 +99,19 @@ void InstallFirmware(const QString& location, bool recursive) {
         return;
     }
 
+    std::vector<FileSys::VirtualFile> sources;
+    for (const auto& path : out) {
+        sources.push_back(vfs->OpenFile(path.generic_string(), FileSys::OpenMode::Read));
+    }
+    if (FirmwareManager::CountSwitch2Ncas(sources) != 0) {
+        QtCommon::Frontend::Warning(
+            tr("Switch 2 firmware not supported yet"),
+            tr("This firmware uses the Switch 2 format (NHR0), which Orchid cannot read yet, with "
+               "or without decryption keys. Nothing was installed and the installed firmware is "
+               "unchanged. The Switch 1 Home Menu runs with Switch 1 firmware and its prod.keys."));
+        return;
+    }
+
     // Locate and erase the content of nand/system/Content/registered/*.nca, if any.
     auto sysnand_content_vdir = system->GetFileSystemController().GetSystemNANDContentDirectory();
     if (sysnand_content_vdir->IsWritable() &&
@@ -170,15 +183,6 @@ void InstallFirmware(const QString& location, bool recursive) {
 
     progress->close();
     QGuiApplication::processEvents();
-
-    if (FirmwareManager::FindHomeMenu(*system) == FirmwareManager::HomeMenu::Switch2Format) {
-        QtCommon::Frontend::Warning(
-            tr("Switch 2 firmware not supported yet"),
-            tr("The firmware files were copied, but they use the Switch 2 format (NHR0), which "
-               "Orchid cannot read yet, with or without decryption keys. The Switch 1 Home Menu "
-               "runs with Switch 1 firmware and its prod.keys."));
-        return;
-    }
 
     const auto pair = FirmwareManager::GetFirmwareVersion(*system);
     const auto firmware_data = pair.first;

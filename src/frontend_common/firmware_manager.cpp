@@ -117,6 +117,12 @@ FirmwareManager::InstallKeys(std::string location, std::string extension) {
     return ErrorFailedInit;
 }
 
+std::size_t FirmwareManager::CountSwitch2Ncas(const std::vector<FileSys::VirtualFile>& files) {
+    return std::ranges::count_if(files, [](const FileSys::VirtualFile& file) {
+        return FileSys::NCA{file}.GetStatus() == Loader::ResultStatus::ErrorSwitch2NcaFormat;
+    });
+}
+
 FirmwareManager::HomeMenu FirmwareManager::FindHomeMenu(Core::System &system) {
     auto& fsc = system.GetFileSystemController();
     const auto* bis_system = fsc.GetSystemNANDContents();
@@ -138,9 +144,9 @@ FirmwareManager::HomeMenu FirmwareManager::FindHomeMenu(Core::System &system) {
         return HomeMenu::Missing;
     }
     const auto files = registered->GetFiles();
-    if (std::ranges::any_of(files, [](const FileSys::VirtualFile& file) {
-            return FileSys::NCA{file}.GetStatus() == Loader::ResultStatus::ErrorSwitch2NcaFormat;
-        })) {
+    if (const auto switch2_ncas = CountSwitch2Ncas(files); switch2_ncas != 0) {
+        LOG_WARNING(Frontend, "System NAND holds {} Switch 2 (NHR0) NCA files, not supported yet",
+                    switch2_ncas);
         return HomeMenu::Switch2Format;
     }
     const bool has_files = !files.empty() || !registered->GetSubdirectories().empty();

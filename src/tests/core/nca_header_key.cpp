@@ -212,9 +212,18 @@ TEST_CASE("NCA asks for the header key only when the header needs it", "[core][f
     }
 }
 
-TEST_CASE("A Switch 2 NCA is reported as an unsupported format with or without keys",
-          "[core][file_sys][nca_header_key]") {
+TEST_CASE("A Switch 2 NCA is reported as an unsupported format", "[core][file_sys][nca_header_key]") {
     CHECK(StatusOf(Switch2Header()) == Loader::ResultStatus::ErrorSwitch2NcaFormat);
+}
+
+TEST_CASE("Firmware install counts the Switch 2 NCAs among its source files", "[home-menu]") {
+    const auto file = [](std::vector<u8> bytes) -> VirtualFile {
+        return std::make_shared<VectorVfsFile>(std::move(bytes));
+    };
+    CHECK(FirmwareManager::CountSwitch2Ncas({}) == 0);
+    CHECK(FirmwareManager::CountSwitch2Ncas({file(std::vector<u8>(0xC00, 0xA5))}) == 0);
+    CHECK(FirmwareManager::CountSwitch2Ncas({file(std::vector<u8>(0xC00, 0xA5)), nullptr,
+                                             file(Switch2Header()), file(Switch2Header())}) == 2);
 }
 
 TEST_CASE("NSP launch reports the missing header key of its metadata NCA",
@@ -436,6 +445,8 @@ TEST_CASE("Home Menu state names the readable Home Menu and keeps Switch 1 apple
         Both,
         Switch2UnreadableWithSwitch1,
         Switch2Format,
+        GarbageWithSwitch2Format,
+        Switch1WithSwitch2Format,
     };
     const auto [nand, expected, switch1_applets] =
         GENERATE(table<Nand, FirmwareManager::HomeMenu, bool>({
@@ -446,21 +457,26 @@ TEST_CASE("Home Menu state names the readable Home Menu and keeps Switch 1 apple
             {Both, FirmwareManager::HomeMenu::Switch2, true},
             {Switch2UnreadableWithSwitch1, FirmwareManager::HomeMenu::Switch1, true},
             {Switch2Format, FirmwareManager::HomeMenu::Switch2Format, false},
+            {GarbageWithSwitch2Format, FirmwareManager::HomeMenu::Switch2Format, false},
+            {Switch1WithSwitch2Format, FirmwareManager::HomeMenu::Switch1, true},
         }));
     ScopedSystemTestContext environment;
     const auto registered = SystemRegistered();
-    if (nand == Garbage) {
+    const auto write_switch2_nca = [&registered](const char* name) {
+        const auto header = Switch2Header();
+        std::ofstream{registered / name, std::ios::binary}.write(
+            reinterpret_cast<const char*>(header.data()), static_cast<std::streamsize>(header.size()));
+    };
+    if (nand == Garbage || nand == GarbageWithSwitch2Format) {
         std::ofstream{registered / "000102030405060708090a0b0c0d0e0f.nca", std::ios::binary}
             << std::string(0xC00, '\xA5');
     }
     if (nand == Switch2Format) {
-        for (const auto* name : {"000102030405060708090a0b0c0d0e0f.nca",
-                                 "101112131415161718191a1b1c1d1e1f.cnmt.nca"}) {
-            const auto header = Switch2Header();
-            std::ofstream{registered / name, std::ios::binary}.write(
-                reinterpret_cast<const char*>(header.data()),
-                static_cast<std::streamsize>(header.size()));
-        }
+        write_switch2_nca("000102030405060708090a0b0c0d0e0f.nca");
+    }
+    if (nand == Switch2Format || nand == GarbageWithSwitch2Format ||
+        nand == Switch1WithSwitch2Format) {
+        write_switch2_nca("101112131415161718191a1b1c1d1e1f.cnmt.nca");
     }
     if (nand == Switch2Only || nand == Both) {
         InstallHomeMenu(registered, Switch2, true);
@@ -468,7 +484,8 @@ TEST_CASE("Home Menu state names the readable Home Menu and keeps Switch 1 apple
     if (nand == Switch2UnreadableWithSwitch1) {
         InstallHomeMenu(registered, Switch2, false);
     }
-    if (nand == Switch1Only || nand == Both || nand == Switch2UnreadableWithSwitch1) {
+    if (nand == Switch1Only || nand == Both || nand == Switch2UnreadableWithSwitch1 ||
+        nand == Switch1WithSwitch2Format) {
         InstallHomeMenu(registered, Switch1, true);
     }
     Core::System system;

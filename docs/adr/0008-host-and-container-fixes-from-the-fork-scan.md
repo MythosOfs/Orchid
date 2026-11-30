@@ -111,7 +111,11 @@ dump: `NHR0`, u32 1, then zeros to 0x20F; the rest is encrypted with an unpublis
 public parser exists, so keys cannot make them readable. `NCA` reports `ErrorSwitch2NcaFormat`
 for that magic with or without the header key, and a NAND holding such a file is its own Home Menu
 state: the warning and the firmware install say the format is not supported yet and point to
-Switch 1 firmware with its keys instead of asking for Switch 2 keys.
+Switch 1 firmware with its keys instead of asking for Switch 2 keys. The firmware install checks
+its source files for that magic before it deletes the registered firmware, so an NHR0 ZIP no longer
+replaces a working Switch 1 install with unreadable files. The NCA logs the format at debug level
+only (a registered-cache scan opens every one of the 299 files); `FindHomeMenu` logs one warning
+with the count.
 The NCA check is archive-level: a qlaunch whose PartitionFS fails to parse still counts. The Home Menu
 entry stays enabled so it can explain this. The Switch 1 Home Menu cannot start Switch 2 games
 (`application_creator.cpp`), so Orchid asks first. The question is a nested event loop in which a

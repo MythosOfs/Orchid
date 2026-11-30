@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <list>
 #include <mutex>
 #include <optional>
@@ -96,6 +97,7 @@ private:
 
     // Host state tracking
     Common::Event m_stopped{};
+    std::atomic_bool m_loop_entered{};
     std::vector<std::jthread> m_threads{};
     std::stop_source m_stop_source{};
 };

@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "common/scope_exit.h"
+#include <exception>
 #include <map>
 #include <mutex>
 
@@ -105,8 +106,6 @@ ServerManager::ServerManager(Core::System& system)
     // Link to holder.
     m_wakeup_holder.emplace(std::addressof(m_wakeup_event->GetReadableEvent()));
     m_wakeup_holder->LinkToMultiWait(std::addressof(m_deferred_list));
-
-    m_stopped.Set();
 }
 
 ServerManager::~ServerManager() {
@@ -120,7 +119,9 @@ ServerManager::~ServerManager() {
     m_wakeup_event->Signal(m_system.Kernel());
 
     // Wait for processing to stop.
-    m_stopped.Wait();
+    if (m_loop_entered || std::uncaught_exceptions() == 0) {
+        m_stopped.Wait();
+    }
     m_threads.clear();
 
     // Clean up ports.
@@ -150,11 +151,9 @@ ServerManager::~ServerManager() {
 }
 
 void ServerManager::RunServer(std::unique_ptr<ServerManager>&& server_manager) {
-    auto& stopped = server_manager->m_stopped;
-    stopped.Reset();
     server_manager->m_system.RunServer(std::move(server_manager));
     if (server_manager) {
-        stopped.Set();
+        server_manager->m_stopped.Set();
     }
 }
 
@@ -285,11 +284,14 @@ void ServerManager::StartAdditionalHostThreads(const char* name, size_t num_thre
 }
 
 Result ServerManager::LoopProcess() {
+    m_loop_entered = true;
     SCOPE_EXIT {
         m_stopped.Set();
     };
 
-    R_RETURN(this->LoopProcessImpl());
+    const Result result = this->LoopProcessImpl();
+    ORCHID_TEST_SEAM("server-loop:return");
+    R_RETURN(result);
 }
 
 void ServerManager::LinkToDeferredList(MultiWaitHolder* holder) {

@@ -46,11 +46,15 @@ service thread outlives `Services`. `ShutdownMainProcess` destroys `services` ri
 3. The threads are joined. A thread that was still constructing services finishes against a live
    but closed service manager and a live kernel; its `RunServer` is refused and it returns.
 
-A manager that never loops must not wait for its loop: the `ServerManager` constructor sets
-`m_stopped`, so a manager destroyed by an exception unwind or after a refused `RunServer` does not
-block. `ServerManager::RunServer` clears `m_stopped` before it hands the manager to the kernel and
-sets it again when the kernel refused the manager. It can tell the two apart because
-`KernelCore::RunServer` moves from the pointer only when it accepts the manager.
+`~ServerManager` waits for its loop to end, as before: tests run `LoopProcess` directly on their
+own thread and destroy the manager while the loop may still be starting, so the destructor cannot
+tell "never loops" from "loops soon" by itself. Only the two cases that are known never to loop skip
+the wait: a manager refused by `KernelCore::RunServer` (`ServerManager::RunServer` sets `m_stopped`,
+because the kernel moves from the pointer only when it accepts the manager), and a manager destroyed
+by an exception unwind before its loop started (a host thread whose constructor threw
+`ServiceManagerClosed`). A first version set `m_stopped` in the constructor instead; the destructor
+then returned while a directly started loop was still running and the loop thread used the freed
+manager (the spec-A hang in `cmif_out_buffer.cpp`).
 
 Because no host service thread survives `~Services`, `KernelCore::Initialize` can reopen
 `RunServer` for the next load without a race.
@@ -70,5 +74,7 @@ Because no host service thread survives `~Services`, `KernelCore::Initialize` ca
 - Tests: `[service_lifetime]` (`nx_archive.cpp`) holds one host thread through the test seam
   (`core/test_seam.h`, compiled only with `YUZU_TESTS`) until a shutdown stage and requires the
   thread to exit before `service_manager.reset()`; all four cases crash without this decision.
-  `[service_registration]` checks that a refused or never-run manager is destroyed without waiting
-  and that a blocking host-thread lookup wakes on registration and on `Close`.
+  `[service_registration]` checks that a refused or unwound manager is destroyed without waiting,
+  that destroying a manager waits for a loop running on another thread (seam
+  `server-loop:return`), and that a blocking host-thread lookup wakes on registration and on
+  `Close`.

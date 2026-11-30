@@ -1,8 +1,12 @@
 // SPDX-FileCopyrightText: Copyright 2026 Orchid contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <thread>
 
 #include <catch2/catch_test_macros.hpp>
@@ -14,6 +18,7 @@
 #include "core/hle/kernel/kernel.h"
 #include "core/hle/service/server_manager.h"
 #include "core/hle/service/sm/sm.h"
+#include "core/test_seam.h"
 #include "tests/core/system_test_context.h"
 
 namespace {
@@ -46,7 +51,14 @@ TEST_CASE("Services: a server manager refused after CloseServices is destroyed w
           "[service][service_registration]") {
     KernelTestContext context;
 
-    { Service::ServerManager never_run{context.system}; }
+    bool unwound = false;
+    try {
+        Service::ServerManager never_run{context.system};
+        throw Service::SM::ServiceManagerClosed{};
+    } catch (const Service::SM::ServiceManagerClosed&) {
+        unwound = true;
+    }
+    CHECK(unwound);
 
     context.kernel.CloseServices();
     auto refused = std::make_unique<Service::ServerManager>(context.system);
@@ -94,4 +106,40 @@ TEST_CASE("Services: a blocking GetService on a host thread wakes on registratio
         service_manager.Close();
     }
     CHECK(closed);
+}
+
+TEST_CASE("Services: destroying a server manager waits for a loop running on another thread",
+          "[service][service_registration]") {
+    KernelTestContext context;
+
+    std::mutex mutex;
+    std::condition_variable destroyed_signal;
+    bool destroyed = false;
+    Core::TestSeam::SetHandler([&](const std::string& point) {
+        if (point != "server-loop:return") {
+            return;
+        }
+        std::unique_lock lock{mutex};
+        destroyed_signal.wait_for(lock, std::chrono::milliseconds(500), [&] { return destroyed; });
+    });
+
+    std::atomic_bool loop_returned = false;
+    std::optional<std::jthread> loop_thread;
+    {
+        Service::ServerManager server{context.system};
+        loop_thread.emplace(context.kernel.RunOnHostCoreProcess("registration-loop", [&] {
+            server.LoopProcess();
+            loop_returned = true;
+        }));
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    const bool returned_before_destructor_finished = loop_returned;
+    {
+        std::scoped_lock lock{mutex};
+        destroyed = true;
+    }
+    destroyed_signal.notify_all();
+    loop_thread.reset();
+    Core::TestSeam::SetHandler(nullptr);
+    CHECK(returned_before_destructor_finished);
 }

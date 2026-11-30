@@ -241,6 +241,11 @@ if (LINUX AND ENABLE_CUBEB)
                      stream_init stream_destroy stream_start stream_stop)
         target_link_options(tests PRIVATE "-Wl,--wrap=cubeb_${function}")
     endforeach()
+    # Each default-path watchdog case runs alone so CTest kills a hanging join.
+    foreach(watchdog_case poll spacing wait_stop immediate_stop)
+        add_test(NAME cubeb_watchdog_${watchdog_case} COMMAND tests "[cubeb_watchdog_${watchdog_case}]")
+        set_tests_properties(cubeb_watchdog_${watchdog_case} PROPERTIES TIMEOUT 5)
+    endforeach()
 endif()
 
 if (LINUX)

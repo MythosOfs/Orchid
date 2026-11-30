@@ -41,17 +41,27 @@ forever) could no longer turn a test red, and it duplicated the loop body.
   checked fatally (`REQUIRE` on `wait_for`'s return) with a 2 s bound, never an
   unbounded sleep; a thread that fails to park or to acknowledge a tick fails the
   run instead of hanging.
-- A dedicated test exercises the production default, one `SECTION` per case, each
-  with its own `CubebSink`: (a) a regular poll reaches the stream and reopens a
-  lost device, (b) the poll interval spaces two reopen attempts apart (at least
-  ~15 ms for a 20 ms interval, so a busy-spin that sweeps without waiting fails),
-  (c) a stop during the wait ends the thread well before the interval (a 10 s
-  interval, the wait entry signalled through `on_wait`, no sleep), (d) an
-  immediate stop ends it. Destruction runs through `DestroyWithin`: the sink is
-  released to a detached thread whose join is awaited with `wait_for(2 s)`, and
-  a timeout is a failure. A hanging join therefore fails the test in a couple of
-  seconds instead of blocking the process; the leaked sink in that failure case
-  is deliberate.
+- The production default is exercised by four test cases, each with its own
+  `Fixture` and `CubebSink`, destroyed synchronously like every other test:
+  (a) a regular poll reaches the stream and reopens a lost device, (b) the poll
+  interval spaces failed reopen attempts apart, (c) a stop during the wait ends
+  the thread well before the interval, (d) an immediate stop ends it. A separate
+  case checks the 1 s default of `poll_interval`.
+- (b) measures only failed reopens: the fake `cubeb_stream_init` timestamps an
+  open only while the device is unavailable, so the initial open never enters a
+  measurement. The spacing between the first two failed reopens, each behind a
+  full wait, must be at least ~15 ms for a 20 ms interval; a busy-spin that
+  sweeps without waiting fails.
+- (c) uses a 10 s interval and `on_wait` to signal entry into the default wait
+  (no sleep), then destroys the sink and requires the join to take under 1 s.
+- A hanging join cannot be bounded inside the test process: a helper thread that
+  outlives its stack frame or fixture writes into freed state. So the bound
+  belongs to the parent: (a)–(d) carry hidden Catch2 tags
+  (`[.][cubeb_watchdog_poll]` etc.), each has its own CTest entry that runs the
+  test binary filtered on that tag with `TIMEOUT 5`, and CTest kills and reaps a
+  process whose join hangs, also after an early fatal assertion. The hidden tag
+  keeps them out of the unbounded whole-binary `tests` entry; the
+  `[cubeb_recovery]` and `[audio_core]` filters still select them.
 - The fixture's `wait` must release the caller's lock while parked (the loop's
   `unique_lock` is unlocked, the gate lock taken, both restored on return), just
   as the default timed wait releases it.
@@ -60,7 +70,8 @@ forever) could no longer turn a test red, and it duplicated the loop body.
 
 - Both recovery tests run in well under a second of wall time, with the real
   watchdog thread, the real stream loop and the real recovery. The default-path
-  test costs at most a few polls (its shortened interval), still under a second.
+  cases cost at most a few polls (their shortened interval), still under a second.
+  A direct run of the test binary has no per-case bound; only `ctest` does.
 - Removing the `Watch()` call from the thread loop now fails both tests; a
   `stalled_checks` reset to a non-zero value fails the delayed-first-check
   section (start, advance 6 s, one tick still keeps one open, the second tick

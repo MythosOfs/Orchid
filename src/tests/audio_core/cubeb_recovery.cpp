@@ -5,7 +5,6 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
-#include <future>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -27,22 +26,21 @@ struct Device {
     std::atomic<unsigned> destroys{};
     std::atomic<bool> available{true};
     std::mutex open_mutex;
-    std::vector<std::chrono::steady_clock::time_point> open_times;
+    std::vector<std::chrono::steady_clock::time_point> failed_open_times;
     cubeb_state_callback callback{};
     void* user{};
 
-    void RecordOpen() {
+    void RecordFailedOpen() {
         std::scoped_lock lock{open_mutex};
-        ++opens;
-        open_times.push_back(std::chrono::steady_clock::now());
+        failed_open_times.push_back(std::chrono::steady_clock::now());
     }
 
-    bool OpenSpacing(std::chrono::steady_clock::duration* spacing) {
+    bool FailedOpenSpacing(std::chrono::steady_clock::duration* spacing) {
         std::scoped_lock lock{open_mutex};
-        if (open_times.size() < 2) {
+        if (failed_open_times.size() < 2) {
             return false;
         }
-        *spacing = open_times.back() - open_times[open_times.size() - 2];
+        *spacing = failed_open_times[1] - failed_open_times[0];
         return true;
     }
 };
@@ -181,9 +179,9 @@ int __wrap_cubeb_stream_init(cubeb* context, cubeb_stream** stream, const char* 
         return __real_cubeb_stream_init(context, stream, name, input, in_params, output, out_params,
                                         latency, data, state, user);
     }
-    const bool available = device->available;
-    device->RecordOpen();
-    if (!available) {
+    ++device->opens;
+    if (!device->available) {
+        device->RecordFailedOpen();
         return CUBEB_ERROR_DEVICE_UNAVAILABLE;
     }
     device->callback = state;
@@ -281,95 +279,86 @@ TEST_CASE("Cubeb reopens a started stream whose callbacks stop for more than fiv
     stream->Finalize();
 }
 
-template <typename Sink>
-bool DestroyWithin(std::unique_ptr<Sink>& sink, std::chrono::steady_clock::duration limit) {
-    auto* raw = sink.release();
-    std::mutex done_mutex;
-    std::condition_variable_any done_cv;
-    bool done = false;
-    std::thread([raw, &done_mutex, &done_cv, &done] {
-        delete raw;
-        std::scoped_lock lock{done_mutex};
-        done = true;
-        done_cv.notify_all();
-    }).detach();
-    std::unique_lock lock{done_mutex};
-    return done_cv.wait_for(lock, limit, [&done] { return done; });
+TEST_CASE("Cubeb watchdog defaults to a one second poll", "[audio_core][cubeb_recovery]") {
+    CHECK(AudioCore::Sink::CubebRecoveryClock{}.poll_interval == std::chrono::seconds{1});
 }
 
-TEST_CASE("Cubeb watchdog polls, sweeps and stops through the default wait",
-          "[audio_core][cubeb_recovery]") {
-    CHECK(AudioCore::Sink::CubebRecoveryClock{}.poll_interval == std::chrono::seconds{1});
+TEST_CASE("Cubeb watchdog's regular poll reaches the stream and reopens a lost device",
+          "[.][audio_core][cubeb_recovery][cubeb_watchdog_poll]") {
     Fixture fixture;
     Core::System system;
-
-    SECTION("a regular poll reaches the stream and reopens a lost device") {
-        AudioCore::Sink::CubebRecoveryClock clock;
-        clock.now = [&fixture] { return fixture.clock.Now(); };
-        clock.poll_interval = std::chrono::milliseconds{20};
-        auto sink = std::make_unique<AudioCore::Sink::CubebSink>("auto", clock);
-        auto* stream = sink->AcquireSinkStream(system, 2, "poll-fixture",
-                                               AudioCore::Sink::StreamType::Out);
-        REQUIRE(stream);
-        stream->Start();
-        REQUIRE(fixture.mock.starts == 1);
-        fixture.mock.available = false;
-        fixture.mock.callback(fake_stream, fixture.mock.user, CUBEB_STATE_ERROR);
-        const auto deadline = std::chrono::steady_clock::now() + 3s;
-        while (fixture.mock.opens < 2 && std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(5ms);
-        }
-        CHECK(fixture.mock.opens >= 2);
-        CHECK(fixture.mock.destroys == 1);
-        REQUIRE(DestroyWithin(sink, 2s));
+    AudioCore::Sink::CubebRecoveryClock clock;
+    clock.now = [&fixture] { return fixture.clock.Now(); };
+    clock.poll_interval = std::chrono::milliseconds{20};
+    AudioCore::Sink::CubebSink sink("auto", clock);
+    auto* stream =
+        sink.AcquireSinkStream(system, 2, "poll-fixture", AudioCore::Sink::StreamType::Out);
+    REQUIRE(stream);
+    stream->Start();
+    REQUIRE(fixture.mock.starts == 1);
+    fixture.mock.available = false;
+    fixture.mock.callback(fake_stream, fixture.mock.user, CUBEB_STATE_ERROR);
+    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    while (fixture.mock.opens < 2 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(5ms);
     }
+    CHECK(fixture.mock.opens >= 2);
+    CHECK(fixture.mock.destroys == 1);
+}
 
-    SECTION("the poll interval spaces the reopen attempts apart") {
-        AudioCore::Sink::CubebRecoveryClock clock;
-        clock.now = [&fixture] { return fixture.clock.Now(); };
-        clock.poll_interval = std::chrono::milliseconds{20};
-        auto sink = std::make_unique<AudioCore::Sink::CubebSink>("auto", clock);
-        auto* stream = sink->AcquireSinkStream(system, 2, "throttle-fixture",
-                                               AudioCore::Sink::StreamType::Out);
-        REQUIRE(stream);
-        stream->Start();
-        fixture.mock.available = false;
-        fixture.mock.callback(fake_stream, fixture.mock.user, CUBEB_STATE_ERROR);
-        const auto deadline = std::chrono::steady_clock::now() + 3s;
-        std::chrono::steady_clock::duration spacing{};
-        while (!fixture.mock.OpenSpacing(&spacing) && std::chrono::steady_clock::now() < deadline) {
-            std::this_thread::sleep_for(5ms);
-        }
-        REQUIRE(fixture.mock.OpenSpacing(&spacing));
-        CHECK(spacing >= std::chrono::milliseconds{15});
-        REQUIRE(DestroyWithin(sink, 2s));
+TEST_CASE("Cubeb watchdog's poll interval spaces failed reopen attempts apart",
+          "[.][audio_core][cubeb_recovery][cubeb_watchdog_spacing]") {
+    Fixture fixture;
+    Core::System system;
+    AudioCore::Sink::CubebRecoveryClock clock;
+    clock.now = [&fixture] { return fixture.clock.Now(); };
+    clock.poll_interval = std::chrono::milliseconds{20};
+    AudioCore::Sink::CubebSink sink("auto", clock);
+    auto* stream =
+        sink.AcquireSinkStream(system, 2, "throttle-fixture", AudioCore::Sink::StreamType::Out);
+    REQUIRE(stream);
+    stream->Start();
+    fixture.mock.available = false;
+    fixture.mock.callback(fake_stream, fixture.mock.user, CUBEB_STATE_ERROR);
+    const auto deadline = std::chrono::steady_clock::now() + 3s;
+    std::chrono::steady_clock::duration spacing{};
+    while (!fixture.mock.FailedOpenSpacing(&spacing) &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(5ms);
     }
+    REQUIRE(fixture.mock.FailedOpenSpacing(&spacing));
+    CHECK(spacing >= std::chrono::milliseconds{15});
+}
 
-    SECTION("a stop during the wait ends the thread well before the interval") {
-        AudioCore::Sink::CubebRecoveryClock clock;
-        clock.now = [&fixture] { return fixture.clock.Now(); };
-        clock.poll_interval = std::chrono::seconds{10};
-        clock.on_wait = [&fixture] { fixture.NoteWait(); };
-        auto sink = std::make_unique<AudioCore::Sink::CubebSink>("auto", clock);
-        auto* stream = sink->AcquireSinkStream(system, 2, "waitstop-fixture",
-                                               AudioCore::Sink::StreamType::Out);
-        REQUIRE(stream);
-        stream->Start();
-        REQUIRE(fixture.WaitEntered());
-        const auto requested = std::chrono::steady_clock::now();
-        REQUIRE(DestroyWithin(sink, 1s));
-        CHECK(std::chrono::steady_clock::now() - requested < 1s);
-    }
+TEST_CASE("Cubeb watchdog ends well before its interval when stopped during the wait",
+          "[.][audio_core][cubeb_recovery][cubeb_watchdog_wait_stop]") {
+    Fixture fixture;
+    Core::System system;
+    AudioCore::Sink::CubebRecoveryClock clock;
+    clock.now = [&fixture] { return fixture.clock.Now(); };
+    clock.poll_interval = std::chrono::seconds{10};
+    clock.on_wait = [&fixture] { fixture.NoteWait(); };
+    auto sink = std::make_unique<AudioCore::Sink::CubebSink>("auto", clock);
+    auto* stream =
+        sink->AcquireSinkStream(system, 2, "waitstop-fixture", AudioCore::Sink::StreamType::Out);
+    REQUIRE(stream);
+    stream->Start();
+    REQUIRE(fixture.WaitEntered());
+    const auto requested = std::chrono::steady_clock::now();
+    sink.reset();
+    CHECK(std::chrono::steady_clock::now() - requested < 1s);
+}
 
-    SECTION("an immediate stop ends the thread") {
-        AudioCore::Sink::CubebRecoveryClock clock;
-        clock.now = [&fixture] { return fixture.clock.Now(); };
-        clock.poll_interval = std::chrono::seconds{10};
-        auto sink = std::make_unique<AudioCore::Sink::CubebSink>("auto", clock);
-        auto* stream = sink->AcquireSinkStream(system, 2, "immstop-fixture",
-                                               AudioCore::Sink::StreamType::Out);
-        REQUIRE(stream);
-        stream->Start();
-        REQUIRE(DestroyWithin(sink, 2s));
-    }
+TEST_CASE("Cubeb watchdog ends on an immediate stop",
+          "[.][audio_core][cubeb_recovery][cubeb_watchdog_immediate_stop]") {
+    Fixture fixture;
+    Core::System system;
+    AudioCore::Sink::CubebRecoveryClock clock;
+    clock.now = [&fixture] { return fixture.clock.Now(); };
+    clock.poll_interval = std::chrono::seconds{10};
+    AudioCore::Sink::CubebSink sink("auto", clock);
+    auto* stream =
+        sink.AcquireSinkStream(system, 2, "immstop-fixture", AudioCore::Sink::StreamType::Out);
+    REQUIRE(stream);
+    stream->Start();
 }

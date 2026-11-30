@@ -123,8 +123,8 @@ inline void SetStarFoxRecommendedSettings(Values& settings) {
 inline void SetReactiveFlushingRecommendedSettings(Values& settings) {
     Detail::SetSwitch2BaseSettings(settings);
     const auto session = Detail::SessionSetter();
-    // Loading a save stalls with 2162-0001 without reactive flushing: 7 of 7 runs with two
-    // saves, 0 of 8 with it on (issue 181, RX 9070 XT).
+    // Without reactive flushing Yoshi stalls loading a save with 2162-0001 (issue 181) and
+    // Pokopia's sky renders black on some hosts (issue 78); see ADR 0024.
     session(settings.use_reactive_flushing, true);
 }
 

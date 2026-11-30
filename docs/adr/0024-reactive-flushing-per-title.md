@@ -7,7 +7,8 @@ GPU-cached page loses read permission and each read flushes.
 Read traps miss GPU writes some titles read back. Those titles keep reactive flushing on in
 `LoadEarlyOverrides` (where the user kept the global value) and in their graphics preset:
 
-- Yoshi and the Mysterious Book: loading a save stalls with 2162-0001 (issue 181).
+- Yoshi and the Mysterious Book: loading a save stalls with 2162-0001 (issue 181): 7 of 7 runs
+  with two saves, 0 of 8 with reactive flushing on (RX 9070 XT).
 - Kirby and the Forgotten Land Switch 2 Edition: aborts with 2162-0001 after a hint clip (item 150).
 - Pokémon Pokopia: the sky draws black on a Radeon 8060S (RADV, issue 78). The same reporter saw the
   sky in Pikantine, which forces reactive flushing on for every Switch 2 program (Pikantine

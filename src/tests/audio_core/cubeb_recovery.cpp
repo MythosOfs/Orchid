@@ -3,7 +3,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <mutex>
 
 #include <catch2/catch_test_macros.hpp>
 #include <cubeb/cubeb.h>
@@ -47,10 +49,49 @@ struct Fixture {
     ~Fixture() {
         device = nullptr;
     }
-    AudioCore::Sink::CubebRecoveryClock MakeRecoveryClock() const {
+
+    AudioCore::Sink::CubebRecoveryClock MakeRecoveryClock() {
         return AudioCore::Sink::CubebRecoveryClock{
-            [this] { return clock.Now(); }, std::chrono::milliseconds::zero()};
+            [this] { return clock.Now(); },
+            [this](std::unique_lock<std::mutex>& lock, std::stop_token stop) {
+                return Wait(lock, stop);
+            }};
     }
+
+    bool Wait(std::unique_lock<std::mutex>& lock, std::stop_token stop) {
+        lock.unlock();
+        std::unique_lock gate{gate_mutex};
+        ++entered;
+        entered_cv.notify_all();
+        ticks_cv.wait(gate, stop, [this] { return ticks > 0; });
+        const bool stopped = stop.stop_requested();
+        if (!stopped) {
+            --ticks;
+        }
+        gate.unlock();
+        lock.lock();
+        return stopped;
+    }
+
+    void WaitParked() {
+        std::unique_lock gate{gate_mutex};
+        entered_cv.wait_for(gate, 2s, [this] { return entered >= 1; });
+    }
+
+    void ReleaseTick(std::chrono::seconds advance = 0s) {
+        std::unique_lock gate{gate_mutex};
+        clock.Advance(advance);
+        const int target = entered + 1;
+        ++ticks;
+        ticks_cv.notify_all();
+        entered_cv.wait_for(gate, 2s, [this, target] { return entered >= target; });
+    }
+
+    std::mutex gate_mutex;
+    std::condition_variable_any ticks_cv;
+    std::condition_variable_any entered_cv;
+    int ticks{};
+    int entered{};
     TestClock clock;
     Device mock;
 };
@@ -146,12 +187,13 @@ TEST_CASE("Cubeb retries a lost sink and honors pause and resume during reopen",
     auto* stream = sink.AcquireSinkStream(system, 2, "recovery-fixture",
                                           AudioCore::Sink::StreamType::Out);
     REQUIRE(stream);
+    fixture.WaitParked();
     REQUIRE(fixture.mock.opens == 1);
     stream->Start();
     REQUIRE(fixture.mock.starts == 1);
     fixture.mock.available = false;
     fixture.mock.callback(fake_stream, fixture.mock.user, CUBEB_STATE_ERROR);
-    sink.WatchStreams();
+    fixture.ReleaseTick();
     CHECK(fixture.mock.opens == 2);
     CHECK(fixture.mock.destroys == 1);
     stream->Stop();
@@ -164,7 +206,7 @@ TEST_CASE("Cubeb retries a lost sink and honors pause and resume during reopen",
         expected_starts = 2;
     }
     fixture.mock.available = true;
-    sink.WatchStreams();
+    fixture.ReleaseTick();
     CHECK(fixture.mock.opens == 3);
     CHECK(fixture.mock.starts == expected_starts);
     stream->Finalize();
@@ -183,16 +225,24 @@ TEST_CASE("Cubeb reopens a started stream whose callbacks stop for more than fiv
     auto* stream = sink.AcquireSinkStream(system, 2, "stall-fixture",
                                           AudioCore::Sink::StreamType::Out);
     REQUIRE(stream);
+    fixture.WaitParked();
     stream->Start();
     REQUIRE(fixture.mock.starts == 1);
-    fixture.clock.Advance(5s);
-    sink.WatchStreams();
-    CHECK(fixture.mock.opens == 1);
-    fixture.clock.Advance(1s);
-    sink.WatchStreams();
-    CHECK(fixture.mock.opens == 1);
-    sink.WatchStreams();
-    CHECK(fixture.mock.opens == 2);
-    CHECK(fixture.mock.destroys == 1);
+    SECTION("exactly five seconds of silence do not reopen") {
+        fixture.ReleaseTick(5s);
+        CHECK(fixture.mock.opens == 1);
+        fixture.ReleaseTick(1s);
+        CHECK(fixture.mock.opens == 1);
+        fixture.ReleaseTick();
+        CHECK(fixture.mock.opens == 2);
+        CHECK(fixture.mock.destroys == 1);
+    }
+    SECTION("a first check later than five seconds still needs a second one") {
+        fixture.ReleaseTick(6s);
+        CHECK(fixture.mock.opens == 1);
+        fixture.ReleaseTick();
+        CHECK(fixture.mock.opens == 2);
+        CHECK(fixture.mock.destroys == 1);
+    }
     stream->Finalize();
 }

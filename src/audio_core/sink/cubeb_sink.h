@@ -7,8 +7,10 @@
 #pragma once
 
 #include <chrono>
+#include <condition_variable>
 #include <functional>
 #include <mutex>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <vector>
@@ -27,7 +29,12 @@ class SinkStream;
 struct CubebRecoveryClock {
     std::function<std::chrono::steady_clock::time_point()> now{
         [] { return std::chrono::steady_clock::now(); }};
-    std::chrono::milliseconds poll_interval{std::chrono::seconds{1}};
+    std::function<bool(std::unique_lock<std::mutex>&, std::stop_token)> wait{
+        [](std::unique_lock<std::mutex>& lock, std::stop_token stop) {
+            std::condition_variable_any wake;
+            wake.wait_for(lock, stop, std::chrono::seconds{1}, [] { return false; });
+            return !stop.stop_requested();
+        }};
 };
 
 /**
@@ -86,8 +93,6 @@ public:
      * @param volume - New volume of the system.
      */
     void SetSystemVolume(f32 volume) override;
-
-    void WatchStreams();
 
 private:
     /// Backend Cubeb context

@@ -5,7 +5,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <chrono>
-#include <condition_variable>
 #include <span>
 #include <utility>
 #include <vector>
@@ -297,9 +296,6 @@ CubebSink::CubebSink(std::string_view target_device_name, CubebRecoveryClock rec
 
     cubeb_get_max_channel_count(ctx, &device_channels);
     device_channels = device_channels >= 6U ? 6U : 2U;
-    if (recovery_clock.poll_interval <= std::chrono::milliseconds::zero()) {
-        return;
-    }
     watchdog = std::jthread([this](std::stop_token stop) {
 #ifdef _WIN32
         const auto com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -309,25 +305,13 @@ CubebSink::CubebSink(std::string_view target_device_name, CubebRecoveryClock rec
             }
         };
 #endif
-        std::condition_variable_any wake;
         std::unique_lock lock{streams_mutex};
-        while (!stop.stop_requested()) {
-            wake.wait_for(lock, stop, recovery_clock.poll_interval, [] { return false; });
-            if (stop.stop_requested()) {
-                break;
-            }
+        while (!recovery_clock.wait(lock, stop)) {
             for (auto& stream : sink_streams) {
                 static_cast<CubebSinkStream*>(stream.get())->Watch();
             }
         }
     });
-}
-
-void CubebSink::WatchStreams() {
-    std::scoped_lock lock{streams_mutex};
-    for (auto& stream : sink_streams) {
-        static_cast<CubebSinkStream*>(stream.get())->Watch();
-    }
 }
 
 CubebSink::~CubebSink() {

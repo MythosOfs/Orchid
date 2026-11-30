@@ -162,6 +162,7 @@ constexpr VkFormatFeatureFlags AtomicTexel = VK_FORMAT_FEATURE_STORAGE_TEXEL_BUF
 
 struct FakeTexelHost {
     bool null_descriptor{};
+    bool narrows_view_usage{true};
     VkFormatFeatureFlags r32ui_features{UniformTexel | StorageTexel | AtomicTexel};
 
     VkFormat TexelBufferFormat(PixelFormat format) const {
@@ -170,6 +171,8 @@ struct FakeTexelHost {
             return VK_FORMAT_R32_UINT;
         case PixelFormat::R32_FLOAT:
             return VK_FORMAT_R32_SFLOAT;
+        case PixelFormat::E5B9G9R9_FLOAT:
+            return VK_FORMAT_E5B9G9R9_UFLOAT_PACK32;
         default:
             return VK_FORMAT_R8_UNORM;
         }
@@ -184,6 +187,9 @@ struct FakeTexelHost {
     bool HasNullDescriptor() const {
         return null_descriptor;
     }
+    bool NarrowsTexelBufferViewUsage() const {
+        return narrows_view_usage;
+    }
     std::uint64_t TexelBufferAlignment(std::uint32_t) const {
         return 16;
     }
@@ -197,6 +203,7 @@ struct FakeTexelBuffer {
     std::uint64_t size{};
     std::uint64_t address{};
     std::vector<VkFormat> view_formats;
+    std::vector<VkBufferUsageFlags> view_usages;
 
     bool IsNull() const {
         return null;
@@ -207,8 +214,9 @@ struct FakeTexelBuffer {
     std::uint64_t DeviceAddress() const {
         return address;
     }
-    VkBufferView View(std::uint64_t, std::uint64_t, VkFormat format) {
+    VkBufferView View(std::uint64_t, std::uint64_t, VkFormat format, VkBufferUsageFlags usage = 0) {
         view_formats.push_back(format);
+        view_usages.push_back(usage);
         return reinterpret_cast<VkBufferView>(std::uintptr_t{0x1000} + view_formats.size());
     }
 };
@@ -251,6 +259,7 @@ struct TexelResult {
     Vulkan::TexelBufferSource source;
     VkFormat format;
     bool rejected;
+    VkBufferUsageFlags view_usage;
 };
 
 TexelResult WriteTexel(const FakeTexelHost& host, bool descriptor_buffer, FakeTexelBuffer guest,
@@ -260,6 +269,7 @@ TexelResult WriteTexel(const FakeTexelHost& host, bool descriptor_buffer, FakeTe
     const auto source =
         Vulkan::WriteTexelBufferDescriptor(host, queue, guest, dummy, 0, 256, format, use);
     VkFormat written = VK_FORMAT_UNDEFINED;
+    VkBufferUsageFlags view_usage = 0;
     if (!queue.writes.empty()) {
         REQUIRE(queue.writes.size() == 1);
         if (descriptor_buffer) {
@@ -269,9 +279,11 @@ TexelResult WriteTexel(const FakeTexelHost& host, bool descriptor_buffer, FakeTe
                 source == Vulkan::TexelBufferSource::Dummy ? dummy.view_formats : guest.view_formats;
             REQUIRE(views.size() == 1);
             written = views[0];
+            view_usage = source == Vulkan::TexelBufferSource::Dummy ? dummy.view_usages[0]
+                                                                    : guest.view_usages[0];
         }
     }
-    return {source, written, queue.rejected};
+    return {source, written, queue.rejected, view_usage};
 }
 
 const FakeTexelBuffer UnmappedTexel{.null = true};
@@ -336,6 +348,50 @@ TEST_CASE("Texel descriptors need the features of the shader's accesses",
                                           PixelFormat::R32_UINT, AtomicR32Uint);
         CHECK(with_null.source == Vulkan::TexelBufferSource::NullDescriptor);
         CHECK_FALSE(with_null.rejected);
+    }
+}
+
+TEST_CASE("A texel buffer view carries only usages its format supports",
+          "[vk_texel_buffer_range]") {
+    const TexelUse sampled{PixelFormat::R32_FLOAT, false, false};
+    const TexelUse stored{PixelFormat::R32_FLOAT, true, false};
+    for (const bool narrows : {false, true}) {
+        CAPTURE(narrows);
+        const FakeTexelHost host{.narrows_view_usage = narrows};
+        const auto set_sampled =
+            WriteTexel(host, false, MappedTexel, PixelFormat::E5B9G9R9_FLOAT, sampled);
+        if (narrows) {
+            CHECK(set_sampled.source == Vulkan::TexelBufferSource::Guest);
+            CHECK(set_sampled.format == VK_FORMAT_E5B9G9R9_UFLOAT_PACK32);
+            CHECK(set_sampled.view_usage == VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT);
+        } else {
+            CHECK(set_sampled.source == Vulkan::TexelBufferSource::Dummy);
+            CHECK(set_sampled.format == VK_FORMAT_R32_SFLOAT);
+        }
+        const auto set_stored =
+            WriteTexel(host, false, MappedTexel, PixelFormat::R32_FLOAT, stored);
+        CHECK(set_stored.source == Vulkan::TexelBufferSource::Guest);
+        CHECK(set_stored.view_usage == VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT);
+        const auto buffer_sampled =
+            WriteTexel(host, true, MappedTexel, PixelFormat::E5B9G9R9_FLOAT, sampled);
+        CHECK(buffer_sampled.source == Vulkan::TexelBufferSource::Guest);
+        CHECK(buffer_sampled.format == VK_FORMAT_E5B9G9R9_UFLOAT_PACK32);
+        const auto buffer_stored =
+            WriteTexel(host, true, MappedTexel, PixelFormat::E5B9G9R9_FLOAT, stored);
+        CHECK(buffer_stored.source == Vulkan::TexelBufferSource::Dummy);
+        CHECK(buffer_stored.format == VK_FORMAT_R32_SFLOAT);
+    }
+    const FakeTexelHost storage_only{.r32ui_features = StorageTexel};
+    for (const bool descriptor_buffer : {false, true}) {
+        CAPTURE(descriptor_buffer);
+        const auto read = WriteTexel(storage_only, descriptor_buffer, MappedTexel,
+                                     PixelFormat::R32_UINT, sampled);
+        CHECK(read.source == Vulkan::TexelBufferSource::Dummy);
+        CHECK(read.format == VK_FORMAT_R32_SFLOAT);
+        const auto written =
+            WriteTexel(storage_only, descriptor_buffer, MappedTexel, PixelFormat::R32_UINT, stored);
+        CHECK(written.source == Vulkan::TexelBufferSource::Guest);
+        CHECK(written.format == VK_FORMAT_R32_UINT);
     }
 }
 
@@ -430,8 +486,10 @@ TEST_CASE("Vulkan pipelines validate descriptors before any write-side preparati
           "[vk_texel_buffer_range]") {
     const std::string graphics = ReadVideoCoreSource("renderer_vulkan/vk_graphics_pipeline.cpp");
     const auto draw = FunctionBody(graphics, "bool GraphicsPipeline::ConfigureImpl(bool is_indexed)");
-    const std::initializer_list<std::string_view> write_side{"BindHostGeometryBuffers", "BindHostStageBuffers",
-                             "PushImageDescriptors", "UpdateRenderTargets"};
+    const std::initializer_list<std::string_view> write_side{
+        "CommitImageViews",        "RequestOutsideRenderPassOperationContext",
+        "BindHostGeometryBuffers", "BindHostStageBuffers",
+        "PushImageDescriptors",    "UpdateRenderTargets"};
     RequireBefore(draw, "descriptor_buffer_ring.CanAllocate", write_side);
     RequireBefore(draw, "CanBindStageTextureBuffers", write_side);
     CHECK(graphics.find("Failed to reserve descriptor memory") == std::string::npos);
@@ -441,6 +499,6 @@ TEST_CASE("Vulkan pipelines validate descriptors before any write-side preparati
     RequireBefore(dispatch, "descriptor_buffer_ring.CanAllocate",
                   {"Acquire(", "BindHostComputeBuffers", "PushImageDescriptors"});
     RequireBefore(dispatch, "CanBindComputeTextureBuffers",
-                  {"BindHostComputeBuffers", "PushImageDescriptors"});
+                  {"CommitImageViews", "BindHostComputeBuffers", "PushImageDescriptors"});
     CHECK(compute.find("Failed to reserve descriptor memory") == std::string::npos);
 }

@@ -509,8 +509,7 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     ASSERT(samplers.size() == num_textures);
     {
         Profile::Scope scope{Profile::Zone::FillImageViews};
-        texture_cache.FillImageViews(std::span(views.data(), views.size()), false,
-                                     Spec::has_images);
+        texture_cache.FillImageViews(std::span(views.data(), views.size()), false);
     }
 
     VideoCommon::ImageViewInOut* texture_buffer_it{views.data()};
@@ -574,10 +573,6 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
         }
     }
 
-    if (regs.transform_feedback_enabled != 0) {
-        scheduler.RequestOutsideRenderPassOperationContext();
-    }
-
     {
         Profile::Scope scope{Profile::Zone::UpdateBuffers};
         buffer_cache.UpdateGraphicsBuffers(is_indexed);
@@ -591,6 +586,13 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
         if (Spec::enabled_stages[stage] && !buffer_cache.CanBindStageTextureBuffers(stage)) {
             return false;
         }
+    }
+    {
+        Profile::Scope scope{Profile::Zone::FillImageViews};
+        texture_cache.CommitImageViews(std::span(views.data(), views.size()), false);
+    }
+    if (regs.transform_feedback_enabled != 0) {
+        scheduler.RequestOutsideRenderPassOperationContext();
     }
     {
         Profile::Scope scope{Profile::Zone::UpdateBuffers};

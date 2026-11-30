@@ -39,7 +39,8 @@ public:
     explicit Buffer(BufferCacheRuntime& runtime, VAddr cpu_addr_, u64 size_bytes_,
                     bool sparse_compatible_);
 
-    [[nodiscard]] VkBufferView View(VkDeviceSize offset, VkDeviceSize size, VkFormat format);
+    [[nodiscard]] VkBufferView View(VkDeviceSize offset, VkDeviceSize size, VkFormat format,
+                                    VkBufferUsageFlags usage);
 
     [[nodiscard]] bool IsNull() const noexcept {
         return is_null || !device;
@@ -84,12 +85,13 @@ private:
         VkDeviceSize offset;
         VkDeviceSize size;
         VkFormat format;
+        VkBufferUsageFlags usage;
         bool operator==(const ViewKey&) const = default;
     };
     struct ViewKeyHash {
         size_t operator()(const ViewKey& key) const noexcept {
-            return ((key.offset << 32) ^ key.size ^
-                    (static_cast<u64>(key.format) << 20)) *
+            return ((key.offset << 32) ^ key.size ^ (static_cast<u64>(key.format) << 20) ^
+                    (static_cast<u64>(key.usage) << 52)) *
                    0x9E3779B97F4A7C15ULL;
         }
     };

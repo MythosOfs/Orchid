@@ -597,49 +597,51 @@ void TextureCache<P>::MarkModification(ImageId id) noexcept {
 }
 
 template <class P>
-void TextureCache<P>::FillImageViews(std::span<ImageViewInOut> views, bool compute, bool blacklist) {
-    bool has_blacklisted = false;
+void TextureCache<P>::FillImageViews(std::span<ImageViewInOut> views, bool compute) {
     do {
         has_deleted_images = false;
-        if (blacklist) {
-            has_blacklisted = false;
-        }
         for (ImageViewInOut& view : views) {
             view.id = VisitImageView(view.index, compute);
-            if (view.id != NULL_IMAGE_VIEW_ID) {
-                const ImageId image_id = slot_image_views[view.id].image_id;
-                Image& image = slot_images[image_id];
-                if (view.blacklist) {
-                    PrepareSparseTilesForWrite(image);
-                    ReplaceUnwrittenSparse(image_id);
-                }
-                if (True(image.flags & ImageFlagBits::UnwrittenSparse) &&
-                    True(image.flags & ImageFlagBits::Remapped)) {
-                    // Written since it was made without memory (a storage image this shader
-                    // writes, a CPU write, an alias the GPU wrote): deleted, so the views are
-                    // visited again and get a backed image.
-                    if (True(image.flags & ImageFlagBits::Tracked)) {
-                        UntrackImage(image, image_id);
-                    }
-                    UnregisterImage(image_id);
-                    DeleteImage(image_id);
-                    continue;
-                }
+            if (view.id == NULL_IMAGE_VIEW_ID) {
+                continue;
             }
-            if (blacklist) {
-                if (view.blacklist && view.id != NULL_IMAGE_VIEW_ID) {
-                    const ImageViewBase& image_view = slot_image_views[view.id];
-                    // Buffer views have no backing image.
-                    if (image_view.image_id == NULL_IMAGE_ID) {
-                        continue;
-                    }
-                    auto& image = slot_images[image_view.image_id];
-                    has_blacklisted |= ScaleDown(image);
-                    image.scale_rating = 0;
+            const ImageId image_id = slot_image_views[view.id].image_id;
+            Image& image = slot_images[image_id];
+            if (True(image.flags & ImageFlagBits::UnwrittenSparse) &&
+                True(image.flags & ImageFlagBits::Remapped)) {
+                if (True(image.flags & ImageFlagBits::Tracked)) {
+                    UntrackImage(image, image_id);
                 }
+                UnregisterImage(image_id);
+                DeleteImage(image_id);
             }
         }
-    } while (has_deleted_images || (blacklist && has_blacklisted));
+    } while (has_deleted_images);
+}
+
+template <class P>
+void TextureCache<P>::CommitImageViews(std::span<ImageViewInOut> views, bool compute) {
+    bool changed;
+    do {
+        changed = false;
+        for (ImageViewInOut& view : views) {
+            if (!view.blacklist || view.id == NULL_IMAGE_VIEW_ID) {
+                continue;
+            }
+            const ImageId image_id = slot_image_views[view.id].image_id;
+            if (image_id == NULL_IMAGE_ID) {
+                continue;
+            }
+            Image& image = slot_images[image_id];
+            PrepareSparseTilesForWrite(image);
+            changed |= ReplaceUnwrittenSparse(image_id);
+            changed |= ScaleDown(image);
+            image.scale_rating = 0;
+        }
+        if (changed) {
+            FillImageViews(views, compute);
+        }
+    } while (changed);
     if (!compute) {
         ReplaceColorFeedbackViews(views);
     }

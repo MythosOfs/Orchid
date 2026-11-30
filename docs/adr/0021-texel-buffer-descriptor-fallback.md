@@ -53,6 +53,17 @@ Format and features (`WriteTexelBufferDescriptor`, `TexelBufferUseOf` in `pipeli
   texel, and `R32_UINT` image buffers that read and write (image atomics lower to that) storage texel
   atomic as well. `R32_UINT`, `R32_SINT` and `R32_SFLOAT` have these as mandatory features, so the
   replacement is always describable for typeless and atomic bindings.
+- A `VkBufferView` must have the format features of every texel usage bit it carries (VUIDs
+  `VkBufferViewCreateInfo` 08778/08779). Guest buffers and the dummy carry both texel usages, and a
+  view inherits them. With `VK_KHR_maintenance5`, `Buffer::View` chains
+  `VkBufferUsageFlags2CreateInfoKHR` with only the usage of the descriptor (uniform texel for texture
+  buffers, storage texel for image buffers), and the usage is part of the view key, so a sampled and
+  a stored view of one range are separate views. Without it, descriptor-set mode requires the
+  features of both usages for the guest format and the replacement: a format with uniform-only
+  support (e.g. `E5B9G9R9_UFLOAT_PACK32` on some drivers) falls back to the dummy with `R32_SFLOAT`,
+  which has both as mandatory features. Descriptor-buffer mode has no view and keeps the
+  per-access check. A driver may accept an invalid view without an error, so the check happens
+  before creation instead of relying on the creation result.
 
 Step 4 needs a host without `nullDescriptor` whose driver lacks the required features for the
 declared format, a failed view on the 16-byte dummy, or a misaligned dummy address. The memory
@@ -73,8 +84,21 @@ descriptor validation before any of it:
   and `PushImageDescriptors`.
 - The probe runs the same writer with a no-op queue (`TexelBufferProbe`), so it cannot disagree with
   the bind. `HasRejectedTexelBuffer` stays as a safety net after the bind.
-- `FillImageViews` still runs before validation: the texel bindings come from its views. It prepares
-  sparse backing and feedback copies, but marks no image modified.
+- The image views are split in two. `FillImageViews` runs before validation and only looks views
+  up: table refresh, view and image creation, and the read-coherence work of `PrepareImageView`
+  (guest uploads of CPU-modified images, alias sync). It also deletes a memoryless sparse image that
+  something else wrote since it was made (`UnwrittenSparse` with `Remapped`: a CPU write or an alias
+  the GPU wrote) and looks the views up again, so they get a backed image; that write already
+  happened, so dropping the image is read coherence. The texel bindings come from these views.
+  `CommitImageViews` runs after the last validation return (graphics after
+  `CanBindStageTextureBuffers`, compute after `CanBindComputeTextureBuffers`) and does the write-side
+  preparation of written views: `PrepareSparseTilesForWrite` (tile binds, pending uploads, sparse
+  write mark, dirty ranges), `ReplaceUnwrittenSparse` (sparse write mark, replacement of the
+  memoryless image), `ScaleDown` and the scale rating, and for graphics `ReplaceColorFeedbackViews`
+  (shadow image and copy). When one of them changed an image it looks the views up again and
+  repeats the preparation on the new images until nothing changes.
+- Graphics also requests the outside-render-pass context for transform feedback only after
+  validation.
 
 ## Consequences
 
@@ -88,4 +112,9 @@ descriptor validation before any of it:
   replacement and the pipeline ordering (a source-order check: the pipelines need a device).
   `[texel_reject]` checks that the buffer cache keeps the format of an unmapped binding and that a
   rejected graphics draw or compute dispatch leaves no write tick, queued download, GPU-modified
-  range or Switch 2 write bit.
+  range or Switch 2 write bit. Its combined case drives the real texture cache and buffer cache in
+  pipeline order with a memoryless sparse storage image, a tiled sparse storage image and a sampled
+  render target: a rejection leaves the sparse write tracker, image flags, tile binds, dirty
+  ranges, scale ratings, modification ticks, copies, uploads and buffer marks unchanged, and an
+  accepted draw or dispatch commits them, prepares the image that replaces the memoryless one and
+  leaves the sampled target's scale rating alone.

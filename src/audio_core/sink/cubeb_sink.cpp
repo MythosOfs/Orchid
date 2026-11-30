@@ -7,6 +7,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "audio_core/common/common.h"
@@ -42,9 +43,9 @@ public:
      */
     CubebSinkStream(cubeb* ctx_, u32 device_channels_, u32 system_channels_,
                     cubeb_devid output_device_, cubeb_devid input_device_, const std::string& name_,
-                    StreamType type_, Core::System& system_)
+                    StreamType type_, Core::System& system_, CubebRecoveryClock recovery_clock_)
         : SinkStream(system_, type_), ctx{ctx_}, output_device{output_device_},
-          input_device{input_device_} {
+          input_device{input_device_}, recovery_clock{std::move(recovery_clock_)} {
 #ifdef _WIN32
         com_init_result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 #endif
@@ -108,7 +109,7 @@ public:
         if (finalized) {
             return;
         }
-        const auto now = Clock::now();
+        const auto now = recovery_clock.now();
         if (!paused && stream_backend &&
             now - Clock::time_point{Clock::duration{last_callback.load()}} > std::chrono::seconds{5}) {
             if (++stalled_checks >= 2) {
@@ -138,7 +139,7 @@ private:
     using Clock = std::chrono::steady_clock;
 
     void StartBackend() {
-        last_callback = Clock::now().time_since_epoch().count();
+        last_callback = recovery_clock.now().time_since_epoch().count();
         stalled_checks = 0;
         if (stream_backend && cubeb_stream_start(stream_backend) != CUBEB_OK) {
             device_lost = true;
@@ -225,7 +226,8 @@ private:
             return -1;
         }
 
-        impl->last_callback.store(Clock::now().time_since_epoch().count(), std::memory_order_relaxed);
+        impl->last_callback.store(impl->recovery_clock.now().time_since_epoch().count(),
+                                  std::memory_order_relaxed);
         const std::size_t num_channels = impl->GetDeviceChannels();
         const std::size_t frame_size = num_channels;
         const std::size_t num_frames{static_cast<size_t>(num_frames_)};
@@ -252,6 +254,7 @@ private:
     cubeb_stream* stream_backend{};
     cubeb_devid output_device{};
     cubeb_devid input_device{};
+    CubebRecoveryClock recovery_clock;
     std::mutex backend_mutex;
     std::atomic<bool> device_lost{};
     std::atomic<Clock::duration::rep> last_callback{};
@@ -262,7 +265,8 @@ private:
 #endif
 };
 
-CubebSink::CubebSink(std::string_view target_device_name) {
+CubebSink::CubebSink(std::string_view target_device_name, CubebRecoveryClock recovery_clock_)
+    : recovery_clock{std::move(recovery_clock_)} {
     // Cubeb requires COM to be initialized on the thread calling cubeb_init on Windows
 #ifdef _WIN32
     com_init_result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -293,6 +297,9 @@ CubebSink::CubebSink(std::string_view target_device_name) {
 
     cubeb_get_max_channel_count(ctx, &device_channels);
     device_channels = device_channels >= 6U ? 6U : 2U;
+    if (recovery_clock.poll_interval <= std::chrono::milliseconds::zero()) {
+        return;
+    }
     watchdog = std::jthread([this](std::stop_token stop) {
 #ifdef _WIN32
         const auto com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -305,7 +312,7 @@ CubebSink::CubebSink(std::string_view target_device_name) {
         std::condition_variable_any wake;
         std::unique_lock lock{streams_mutex};
         while (!stop.stop_requested()) {
-            wake.wait_for(lock, stop, std::chrono::seconds{1}, [] { return false; });
+            wake.wait_for(lock, stop, recovery_clock.poll_interval, [] { return false; });
             if (stop.stop_requested()) {
                 break;
             }
@@ -316,13 +323,22 @@ CubebSink::CubebSink(std::string_view target_device_name) {
     });
 }
 
+void CubebSink::WatchStreams() {
+    std::scoped_lock lock{streams_mutex};
+    for (auto& stream : sink_streams) {
+        static_cast<CubebSinkStream*>(stream.get())->Watch();
+    }
+}
+
 CubebSink::~CubebSink() {
     if (!ctx) {
         return;
     }
 
-    watchdog.request_stop();
-    watchdog.join();
+    if (watchdog.joinable()) {
+        watchdog.request_stop();
+        watchdog.join();
+    }
     CloseStreams();
     cubeb_destroy(ctx);
 
@@ -338,7 +354,8 @@ SinkStream* CubebSink::AcquireSinkStream(Core::System& system, u32 system_channe
     std::scoped_lock lock{streams_mutex};
     system_channels = system_channels_;
     SinkStreamPtr& stream = sink_streams.emplace_back(std::make_unique<CubebSinkStream>(
-        ctx, device_channels, system_channels, output_device, input_device, name, type, system));
+        ctx, device_channels, system_channels, output_device, input_device, name, type, system,
+        recovery_clock));
     stream->SetDeviceVolume(device_volume);
 
     return stream.get();

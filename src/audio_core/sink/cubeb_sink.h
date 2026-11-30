@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <chrono>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -22,13 +24,20 @@ class System;
 namespace AudioCore::Sink {
 class SinkStream;
 
+struct CubebRecoveryClock {
+    std::function<std::chrono::steady_clock::time_point()> now{
+        [] { return std::chrono::steady_clock::now(); }};
+    std::chrono::milliseconds poll_interval{std::chrono::seconds{1}};
+};
+
 /**
  * Cubeb backend sink, holds multiple output streams and is responsible for sinking samples to
  * hardware. Used by Audio Render, Audio In and Audio Out.
  */
 class CubebSink final : public Sink {
 public:
-    explicit CubebSink(std::string_view device_id);
+    explicit CubebSink(std::string_view device_id,
+                       CubebRecoveryClock recovery_clock = {});
     ~CubebSink() override;
 
     /**
@@ -78,6 +87,8 @@ public:
      */
     void SetSystemVolume(f32 volume) override;
 
+    void WatchStreams();
+
 private:
     /// Backend Cubeb context
     cubeb* ctx{};
@@ -89,6 +100,7 @@ private:
     std::vector<SinkStreamPtr> sink_streams{};
     mutable std::mutex streams_mutex;
     std::jthread watchdog;
+    CubebRecoveryClock recovery_clock;
 
 #ifdef _WIN32
     /// Cubeb required COM to be initialized multi-threaded on Windows

@@ -3,7 +3,7 @@
 
 #include <atomic>
 #include <chrono>
-#include <thread>
+#include <cstdint>
 
 #include <catch2/catch_test_macros.hpp>
 #include <cubeb/cubeb.h>
@@ -24,6 +24,18 @@ struct Device {
     void* user{};
 };
 
+struct TestClock {
+    std::atomic<std::int64_t> nanos{};
+
+    std::chrono::steady_clock::time_point Now() const {
+        return std::chrono::steady_clock::time_point{std::chrono::nanoseconds{nanos.load()}};
+    }
+
+    void Advance(std::chrono::seconds by) {
+        nanos += std::chrono::duration_cast<std::chrono::nanoseconds>(by).count();
+    }
+};
+
 Device* device{};
 cubeb* const fake_context = reinterpret_cast<cubeb*>(1);
 cubeb_stream* const fake_stream = reinterpret_cast<cubeb_stream*>(1);
@@ -35,17 +47,13 @@ struct Fixture {
     ~Fixture() {
         device = nullptr;
     }
+    AudioCore::Sink::CubebRecoveryClock MakeRecoveryClock() const {
+        return AudioCore::Sink::CubebRecoveryClock{
+            [this] { return clock.Now(); }, std::chrono::milliseconds::zero()};
+    }
+    TestClock clock;
     Device mock;
 };
-
-template <typename Predicate>
-bool WaitFor(Predicate condition, std::chrono::seconds limit = 4s) {
-    const auto deadline = std::chrono::steady_clock::now() + limit;
-    while (!condition() && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(10ms);
-    }
-    return condition();
-}
 }
 
 extern "C" {
@@ -134,7 +142,7 @@ TEST_CASE("Cubeb retries a lost sink and honors pause and resume during reopen",
           "[audio_core][cubeb_recovery]") {
     Fixture fixture;
     Core::System system;
-    AudioCore::Sink::CubebSink sink("auto");
+    AudioCore::Sink::CubebSink sink("auto", fixture.MakeRecoveryClock());
     auto* stream = sink.AcquireSinkStream(system, 2, "recovery-fixture",
                                           AudioCore::Sink::StreamType::Out);
     REQUIRE(stream);
@@ -143,7 +151,8 @@ TEST_CASE("Cubeb retries a lost sink and honors pause and resume during reopen",
     REQUIRE(fixture.mock.starts == 1);
     fixture.mock.available = false;
     fixture.mock.callback(fake_stream, fixture.mock.user, CUBEB_STATE_ERROR);
-    REQUIRE(WaitFor([&] { return fixture.mock.opens >= 2; }));
+    sink.WatchStreams();
+    CHECK(fixture.mock.opens == 2);
     CHECK(fixture.mock.destroys == 1);
     stream->Stop();
     CHECK(stream->IsPaused());
@@ -155,10 +164,9 @@ TEST_CASE("Cubeb retries a lost sink and honors pause and resume during reopen",
         expected_starts = 2;
     }
     fixture.mock.available = true;
-    REQUIRE(WaitFor([&] { return fixture.mock.opens >= 3; }));
-    if (expected_starts == 2) {
-        REQUIRE(WaitFor([&] { return fixture.mock.starts >= expected_starts; }));
-    }
+    sink.WatchStreams();
+    CHECK(fixture.mock.opens == 3);
+    CHECK(fixture.mock.starts == expected_starts);
     stream->Finalize();
     stream->Finalize();
     CHECK(fixture.mock.starts == expected_starts);
@@ -171,15 +179,20 @@ TEST_CASE("Cubeb reopens a started stream whose callbacks stop for more than fiv
           "[audio_core][cubeb_recovery]") {
     Fixture fixture;
     Core::System system;
-    AudioCore::Sink::CubebSink sink("auto");
+    AudioCore::Sink::CubebSink sink("auto", fixture.MakeRecoveryClock());
     auto* stream = sink.AcquireSinkStream(system, 2, "stall-fixture",
                                           AudioCore::Sink::StreamType::Out);
     REQUIRE(stream);
     stream->Start();
-    const auto started = std::chrono::steady_clock::now();
-    REQUIRE(WaitFor([&] { return fixture.mock.opens >= 2; }, 9s));
-    const auto stalled_for = std::chrono::steady_clock::now() - started;
-    CHECK(stalled_for >= 6s);
+    REQUIRE(fixture.mock.starts == 1);
+    fixture.clock.Advance(5s);
+    sink.WatchStreams();
+    CHECK(fixture.mock.opens == 1);
+    fixture.clock.Advance(1s);
+    sink.WatchStreams();
+    CHECK(fixture.mock.opens == 1);
+    sink.WatchStreams();
+    CHECK(fixture.mock.opens == 2);
     CHECK(fixture.mock.destroys == 1);
     stream->Finalize();
 }

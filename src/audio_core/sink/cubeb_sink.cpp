@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <chrono>
+#include <condition_variable>
 #include <span>
 #include <utility>
 #include <vector>
@@ -306,7 +307,16 @@ CubebSink::CubebSink(std::string_view target_device_name, CubebRecoveryClock rec
         };
 #endif
         std::unique_lock lock{streams_mutex};
-        while (!recovery_clock.wait(lock, stop)) {
+        while (!stop.stop_requested()) {
+            if (recovery_clock.wait) {
+                recovery_clock.wait(lock, stop);
+            } else {
+                std::condition_variable_any wake;
+                wake.wait_for(lock, stop, recovery_clock.poll_interval, [] { return false; });
+            }
+            if (stop.stop_requested()) {
+                break;
+            }
             for (auto& stream : sink_streams) {
                 static_cast<CubebSinkStream*>(stream.get())->Watch();
             }

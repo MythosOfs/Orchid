@@ -356,6 +356,7 @@ void WindowSystem::OnHomeButtonPressed(ButtonPressDuration type) {
 }
 
 void WindowSystem::PruneTerminatedAppletsLocked() {
+    bool frontend_application_exited = false;
     for (auto it = m_applets.begin(); it != m_applets.end(); /* ... */) {
         const auto aruid = it->first;
         const auto applet = it->second;
@@ -445,6 +446,7 @@ void WindowSystem::PruneTerminatedAppletsLocked() {
 
         if (application_exited && !applet->owned_by_application_creator) {
             m_exited_frontend_application = applet;
+            frontend_application_exited = true;
         }
         if (applet->owned_by_application_creator &&
             (application_exited || !applet->process->HasStarted())) {
@@ -473,7 +475,7 @@ void WindowSystem::PruneTerminatedAppletsLocked() {
     }
 
     // If the last applet has exited, exit the system.
-    if (m_applets.empty()) {
+    if (m_applets.empty() || (frontend_application_exited && m_system.ReturnsToHomeMenu())) {
         m_system.Exit();
     }
 }

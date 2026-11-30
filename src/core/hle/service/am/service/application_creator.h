@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <memory>
+
 #include "core/hle/service/cmif_types.h"
 #include "core/hle/service/service.h"
 
@@ -17,13 +19,15 @@ class WindowSystem;
 
 class IApplicationCreator final : public ServiceFramework<IApplicationCreator> {
 public:
-    explicit IApplicationCreator(Core::System& system_, WindowSystem& window_system);
+    explicit IApplicationCreator(Core::System& system_, std::shared_ptr<Applet> caller,
+                                 WindowSystem& window_system);
     ~IApplicationCreator() override;
 
 private:
     Result CreateApplication(Out<SharedPointer<IApplicationAccessor>>, u64 application_id);
     Result CreateSystemApplication(Out<SharedPointer<IApplicationAccessor>>, u64 application_id);
 
+    const std::shared_ptr<Applet> m_caller;
     WindowSystem& m_window_system;
 };
 

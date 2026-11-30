@@ -91,12 +91,21 @@ legacy Home Menu sessions retain the existing transition behavior.
 The Switch 1 Home Menu cannot host a Switch 2 application in its own session: the session's
 platform settings are Switch 1. When it creates a `0400` title or a loader-backed host file, the
 creator hands the path to the frontend, which ends the qlaunch session and boots the title in a
-new one marked as started from the Home Menu. Without a registered frontend handler (headless,
-tests), creation fails as before. In that marked session a Home short press without a guest Home
-Menu asks whether to close the software; closing or a guest exit boots qlaunch again. Direct
-boots register no return handler and keep the old Home button behavior. Switch 2 icons exceed the
-icon area of the Switch 1 control reply; ControlData2/3 re-encode such an icon to 256x256 JPEG
-(the profile-size request, flag 1, keeps 174x174).
+new one marked as started from the Home Menu. Only a creator whose caller is the Switch 1 qlaunch
+(`0100000000001000`) hands off, and the frontend registers the handler only when it booted that
+qlaunch; every other session keeps the old rejection. Both queued frontend requests carry the
+emulation session they came from and are dropped once that session has ended. Without a
+registered frontend handler (headless, tests), creation fails as before. In that marked session a
+Home short press without a guest Home Menu asks whether to close the software; closing or a guest
+exit boots qlaunch again. The exit of the marked application triggers the return even when an
+overlay applet keeps running, because the overlay never ends on its own. Frontend Restart and a
+guest program switch keep the mark for the new session; if that boot fails, qlaunch starts
+instead. Direct boots register no return handler and keep the old Home button and exit behavior.
+Switch 2 icons exceed the icon area of the Switch 1 control reply (102,400 bytes on 23.0.1
+qlaunch); ControlData2/3 re-encode such an icon to 256x256 JPEG (the profile-size request, flag 1,
+always 174x174), lowering the quality from 90 in steps to 25 until it fits the actual reply
+buffer. An icon that still does not fit, or does not decode while too large, is left out rather
+than cut, because a cut JPEG has no end marker and the reported size would exceed the reply.
 
 Switch 2 firmware carries only `0400` system titles: SystemVersion `0400000000000809`, MiiEdit
 `0400000000001009`, qlaunch `0400000000001000` (23.0.1 dump: 150 titles, none `0100`). The firmware

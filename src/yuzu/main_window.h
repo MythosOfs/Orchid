@@ -288,6 +288,7 @@ private:
                   StartGameType with_config = StartGameType::Normal);
     void BootGameFromList(const QString& filename, StartGameType with_config);
     void ShutdownGame();
+    void FallBackToHomeMenu();
     void ConnectEmulationFinished();
     void TerminateEmulationThread();
 

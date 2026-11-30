@@ -1193,6 +1193,10 @@ bool System::RequestHomeMenuReturn() {
     return true;
 }
 
+bool System::ReturnsToHomeMenu() const {
+    return static_cast<bool>(impl->home_menu_return_callback);
+}
+
 void System::RegisterApplicationChangedCallback(ApplicationChangedCallback&& callback) {
     impl->application_changed_callback = std::move(callback);
 }

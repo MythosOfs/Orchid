@@ -2665,45 +2665,93 @@ TEST_CASE("Home Menu uses every byte of each icon request title ID", "[home-menu
     CHECK((Service::NS::DecodeApplicationIds(bytes) == std::vector<u64>{ids[0], ids[1]}));
 }
 
-TEST_CASE("Home Menu re-encodes application icons that overflow the icon area", "[home-menu]") {
-    constexpr int source_size = 1024;
-    std::vector<u8> pixels(source_size * source_size * 3);
+namespace {
+
+std::vector<u8> NoisyJpeg(int width, int height, int quality) {
+    std::vector<u8> pixels(width * height * 3);
     std::mt19937 random{165};
     for (auto& pixel : pixels) {
         pixel = static_cast<u8>(random());
     }
-    std::vector<u8> icon;
+    std::vector<u8> jpeg;
     REQUIRE(stbi_write_jpg_to_func(
         [](void* context, void* data, int size) {
             auto* out = static_cast<std::vector<u8>*>(context);
             out->insert(out->end(), static_cast<u8*>(data), static_cast<u8*>(data) + size);
         },
-        &icon, source_size, source_size, 3, pixels.data(), 90));
-    const auto dimensions = [](const std::vector<u8>& jpeg) {
-        int width = 0, height = 0, channels = 0;
-        REQUIRE(stbi_info_from_memory(jpeg.data(), static_cast<int>(jpeg.size()), &width, &height,
-                                      &channels));
-        return std::pair{width, height};
-    };
+        &jpeg, width, height, 3, pixels.data(), quality));
+    return jpeg;
+}
+
+std::pair<int, int> DecodedJpegDimensions(std::span<const u8> jpeg) {
+    REQUIRE(jpeg.size() >= 4);
+    CHECK(jpeg[0] == 0xFF);
+    CHECK(jpeg[1] == 0xD8);
+    CHECK(jpeg[jpeg.size() - 2] == 0xFF);
+    CHECK(jpeg[jpeg.size() - 1] == 0xD9);
+    int width = 0, height = 0, channels = 0;
+    auto* pixels = stbi_load_from_memory(jpeg.data(), static_cast<int>(jpeg.size()), &width,
+                                         &height, &channels, STBI_rgb);
+    REQUIRE(pixels != nullptr);
+    stbi_image_free(pixels);
+    return {width, height};
+}
+
+}
+
+TEST_CASE("Home Menu re-encodes application icons that overflow the icon area", "[home-menu]") {
+    constexpr std::size_t switch1_icon_area = 102400;
+    const auto icon = NoisyJpeg(1024, 1024, 90);
+    REQUIRE(icon.size() > switch1_icon_area);
 
     auto fitting = icon;
     Service::NS::FitControlIcon(fitting, icon.size(), 0);
     CHECK(fitting == icon);
 
     auto overflowing = icon;
-    Service::NS::FitControlIcon(overflowing, icon.size() - 1, 0);
-    CHECK(dimensions(overflowing) == std::pair{256, 256});
-    CHECK(overflowing.size() < icon.size());
+    Service::NS::FitControlIcon(overflowing, switch1_icon_area, 0);
+    CHECK(overflowing.size() <= switch1_icon_area);
+    CHECK(DecodedJpegDimensions(overflowing) == std::pair{256, 256});
 
     auto profile = icon;
     Service::NS::FitControlIcon(profile, icon.size(), 1);
-    CHECK(dimensions(profile) == std::pair{174, 174});
+    CHECK(DecodedJpegDimensions(profile) == std::pair{174, 174});
+
+    const auto target_size = NoisyJpeg(256, 256, 100);
+    REQUIRE(target_size.size() > switch1_icon_area);
+    auto same_dimensions = target_size;
+    Service::NS::FitControlIcon(same_dimensions, switch1_icon_area, 0);
+    CHECK(same_dimensions.size() <= switch1_icon_area);
+    CHECK(DecodedJpegDimensions(same_dimensions) == std::pair{256, 256});
+
+    const auto profile_size = NoisyJpeg(174, 174, 100);
+    auto fitting_profile = profile_size;
+    Service::NS::FitControlIcon(fitting_profile, profile_size.size(), 1);
+    CHECK(fitting_profile == profile_size);
+    auto overflowing_profile = profile_size;
+    Service::NS::FitControlIcon(overflowing_profile, profile_size.size() - 1, 1);
+    CHECK(overflowing_profile.size() < profile_size.size());
+    CHECK(DecodedJpegDimensions(overflowing_profile) == std::pair{174, 174});
+    auto narrow_profile = NoisyJpeg(174, 100, 90);
+    Service::NS::FitControlIcon(narrow_profile, narrow_profile.size(), 1);
+    CHECK(DecodedJpegDimensions(narrow_profile) == std::pair{174, 174});
+
+    auto unfittable = icon;
+    Service::NS::FitControlIcon(unfittable, 100, 0);
+    CHECK(unfittable.empty());
+
+    const std::vector<u8> garbage(64, 0x5A);
+    auto fitting_garbage = garbage;
+    Service::NS::FitControlIcon(fitting_garbage, garbage.size(), 1);
+    CHECK(fitting_garbage == garbage);
+    auto overflowing_garbage = garbage;
+    Service::NS::FitControlIcon(overflowing_garbage, garbage.size() - 1, 0);
+    CHECK(overflowing_garbage.empty());
 }
 
 TEST_CASE("Home button hands a separately launched game back to the Home Menu", "[home-menu]") {
     using Service::AM::SystemButtonType;
     Core::System system;
-    system.Initialize();
     Service::AM::WindowSystem window{system};
     CHECK_FALSE(system.RequestHomeMenuReturn());
     window.OnSystemButtonPress(SystemButtonType::HomeButtonShortPressing);
@@ -2844,6 +2892,17 @@ TEST_CASE("Home Menu launch ownership survives child and same-title relaunch", "
     CHECK_FALSE(home_params.IsGameLaunch());
     const FrontendAppletParameters game_params{.applet_type = AppletType::Application};
     CHECK(game_params.IsGameLaunch());
+    constexpr u64 switch1_qlaunch_id = u64(AppletProgramId::QLaunch);
+    const FrontendAppletParameters switch1_home_params{.program_id = switch1_qlaunch_id,
+                                                       .applet_id = AppletId::QLaunch,
+                                                       .applet_type = AppletType::LibraryApplet};
+    const FrontendAppletParameters switch1_starter_params{.program_id = switch1_qlaunch_id,
+                                                          .applet_id = AppletId::Starter,
+                                                          .applet_type = AppletType::LibraryApplet};
+    CHECK(switch1_home_params.IsSwitch1HomeMenu());
+    CHECK_FALSE(home_params.IsSwitch1HomeMenu());
+    CHECK_FALSE(switch1_starter_params.IsSwitch1HomeMenu());
+    CHECK_FALSE(game_params.IsSwitch1HomeMenu());
 
     {
         WindowSystem direct_window{system};
@@ -2880,6 +2939,49 @@ TEST_CASE("Home Menu launch ownership survives child and same-title relaunch", "
     }
     kernel.SetApplicationProcess(nullptr);
     system.RegisterExitCallback({});
+
+    for (const bool with_overlay : {false, true}) {
+        for (const bool returns_to_home_menu : {false, true}) {
+            CAPTURE(with_overlay, returns_to_home_menu);
+            WindowSystem lifecycle_window{system};
+            int exits = 0;
+            system.RegisterExitCallback([&exits] { ++exits; });
+            system.RegisterHomeMenuReturnCallback(
+                returns_to_home_menu ? Core::System::HomeMenuReturnCallback{[] {}} : nullptr);
+            std::shared_ptr<Applet> overlay;
+            std::shared_ptr<Applet> game;
+            SCOPE_EXIT {
+                for (const auto& applet : {overlay, game}) {
+                    if (applet) {
+                        finish_guest_threads(*applet->process);
+                    }
+                }
+                kernel.SetApplicationProcess(nullptr);
+            };
+            if (with_overlay) {
+                auto overlay_process = create(open(t.path / "Child/exefs/main"), child_id);
+                REQUIRE(overlay_process);
+                REQUIRE(overlay_process->Run());
+                overlay = std::make_shared<Applet>(system, std::move(overlay_process), false);
+                overlay->applet_id = AppletId::OverlayDisplay;
+                lifecycle_window.TrackApplet(overlay, false);
+            }
+            auto game_process = create(open(t.path / "Legacy/exefs/main"), legacy_id);
+            REQUIRE(game_process);
+            game = std::make_shared<Applet>(system, std::move(game_process), true);
+            game->applet_id = AppletId::Application;
+            lifecycle_window.TrackApplet(game, true);
+            REQUIRE(game->process->Run());
+            lifecycle_window.Update();
+            CHECK(exits == 0);
+            finish_guest_threads(*game->process);
+            lifecycle_window.Update();
+            CHECK(exits == (with_overlay && !returns_to_home_menu ? 0 : 1));
+            CHECK(lifecycle_window.GetOverlayDisplayApplet() == overlay);
+        }
+    }
+    system.RegisterExitCallback({});
+    system.RegisterHomeMenuReturnCallback({});
 
     const auto mixed_game_path = t.path / "Loose/exefs" / archive.filename();
     REQUIRE(fs::copy_file(archive, mixed_game_path));
@@ -3000,6 +3102,63 @@ TEST_CASE("Home Menu launch ownership survives child and same-title relaunch", "
         std::array<char, 18> icons{};
         memory.ReadBlock(heap + sizeof(sizes), icons.data(), icons.size());
         CHECK(std::string_view(icons.data(), icons.size()) == "nup-iconloose-icon");
+
+        const auto loose_icon_path = t.path / "Loose/control/Acd_1/icon_AmericanEnglish.dat";
+        const auto large_icon = NoisyJpeg(256, 256, 100);
+        constexpr std::size_t switch1_icon_area = 102400;
+        REQUIRE(large_icon.size() > switch1_icon_area);
+        Put(loose_icon_path, std::string_view{reinterpret_cast<const char*>(large_icon.data()),
+                                              large_icon.size()});
+        SCOPE_EXIT { Put(loose_icon_path, "loose-icon"); };
+        const auto reply_addr = heap + 0x10000;
+        constexpr std::size_t nacp_size = sizeof(FileSys::RawNACP);
+        constexpr std::size_t reply_size = nacp_size + switch1_icon_area;
+        const auto control_reply = [&](u32 command, u8 flag1) {
+            std::vector<u8> poison(reply_size, 0xCC);
+            memory.WriteBlock(reply_addr, poison.data(), poison.size());
+            std::array<u32_le, IPC::COMMAND_BUFFER_LENGTH> request_words{};
+            IPC::CommandHeader control_header{};
+            control_header.type.Assign(IPC::CommandType::Request);
+            control_header.num_buf_b_descriptors.Assign(1);
+            control_header.data_size.Assign(16);
+            IPC::BufferDescriptorABW out{};
+            out.address_bits_0_31 = static_cast<u32>(GetInteger(reply_addr));
+            out.address_bits_32_35.Assign(static_cast<u32>(GetInteger(reply_addr) >> 32) & 0xF);
+            out.address_bits_36_38.Assign(static_cast<u32>(GetInteger(reply_addr) >> 36) & 0x7);
+            out.size_bits_0_31 = static_cast<u32>(reply_size);
+            std::memcpy(request_words.data(), &control_header, sizeof(control_header));
+            std::memcpy(request_words.data() + 2, &out, sizeof(out));
+            request_words[8] = Common::MakeMagic('S', 'F', 'C', 'I');
+            request_words[10] = command;
+            request_words[12] = u32{flag1} << 8;
+            std::memcpy(request_words.data() + 14, &loose_id, sizeof(loose_id));
+            auto control_manager =
+                std::make_shared<Service::SessionRequestManager>(kernel, ipc_server);
+            Service::HLERequestContext control_request{kernel, memory, nullptr, &client};
+            control_request.SetSessionRequestManager(control_manager);
+            REQUIRE(control_request.PopulateFromIncomingCommandBuffer(request_words.data())
+                        .IsSuccess());
+            control_data.InvokeRequest(control_request);
+            const auto* reply_words = control_request.CommandBuffer();
+            REQUIRE(reply_words[6] == ResultSuccess.raw);
+            const u64 reported = command == 5 ? reply_words[9] : reply_words[10];
+            if (command == 5) {
+                CHECK(reply_words[8] == flag1);
+            } else {
+                CHECK(reply_words[8] == 0x10001);
+                CHECK(reply_words[9] == (flag1 == 1 ? 0x10001u : 0u));
+            }
+            REQUIRE(reported > nacp_size);
+            REQUIRE(reported <= reply_size);
+            std::vector<u8> reply(reply_size);
+            memory.ReadBlock(reply_addr, reply.data(), reply.size());
+            return DecodedJpegDimensions(std::span{reply}.subspan(nacp_size, reported - nacp_size));
+        };
+        for (const u32 command : {5u, 19u, 23u}) {
+            CAPTURE(command);
+            CHECK(control_reply(command, 0) == std::pair{256, 256});
+            CHECK(control_reply(command, 1) == std::pair{174, 174});
+        }
     }
 
     const auto call_accessor = [&](Service::ServiceFrameworkBase& accessor, u32 command,
@@ -3137,7 +3296,7 @@ TEST_CASE("Home Menu launch ownership survives child and same-title relaunch", "
         CHECK(display == version);
     }
 
-    IApplicationCreator creator{system, window};
+    IApplicationCreator creator{system, home_applet, window};
     const auto create_accessor = [&](u64 id, u32 expected = ResultSuccess.raw) {
         std::shared_ptr<IApplicationAccessor> result;
         CHECK(call_accessor(creator, 0, nullptr, id, 0, &result) == expected);
@@ -3156,6 +3315,10 @@ TEST_CASE("Home Menu launch ownership survives child and same-title relaunch", "
             new_sessions.emplace_back(id, std::move(path));
         });
         SCOPE_EXIT { system.RegisterHomeMenuLaunchCallback(nullptr); };
+        CHECK_FALSE(create_accessor(TitleId, ResultUnknown.raw));
+        CHECK(new_sessions.empty());
+        home_applet->program_id = switch1_qlaunch_id;
+        SCOPE_EXIT { home_applet->program_id = qlaunch_id; };
         CHECK_FALSE(create_accessor(TitleId, ResultUnknown.raw));
         CHECK_FALSE(create_accessor(failed_id, ResultUnknown.raw));
         CHECK_FALSE(window.GetMainApplet());

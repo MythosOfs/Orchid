@@ -25,12 +25,13 @@ namespace Service::AM {
 
 namespace {
 
-Result CreateGuestApplication(SharedPointer<IApplicationAccessor>* out_application_accessor, Core::System& system, WindowSystem& window_system, u64 program_id) {
+Result CreateGuestApplication(SharedPointer<IApplicationAccessor>* out_application_accessor, Core::System& system, WindowSystem& window_system, const Applet& caller, u64 program_id) {
     const auto source = system.GetContentProviderUnion().GetApplicationProgram(program_id);
     R_UNLESS(source.file != nullptr, ResultUnknown);
     if ((source.loader_backed || (program_id >> 56) == 0x04) &&
         !Settings::CurrentProgramIsSwitch2()) {
-        if (system.LaunchFromHomeMenuInNewSession(program_id, source.file->GetFullPath())) {
+        if (caller.program_id == static_cast<u64>(AppletProgramId::QLaunch) &&
+            system.LaunchFromHomeMenuInNewSession(program_id, source.file->GetFullPath())) {
             LOG_INFO(Service_AM, "Switch 2 application {:016X} starts in a new session", program_id);
             R_THROW(ResultUnknown);
         }
@@ -68,8 +69,10 @@ Result CreateGuestApplication(SharedPointer<IApplicationAccessor>* out_applicati
 
 } // namespace
 
-IApplicationCreator::IApplicationCreator(Core::System& system_, WindowSystem& window_system)
-    : ServiceFramework{system_, "IApplicationCreator"}, m_window_system{window_system} {
+IApplicationCreator::IApplicationCreator(Core::System& system_, std::shared_ptr<Applet> caller,
+                                         WindowSystem& window_system)
+    : ServiceFramework{system_, "IApplicationCreator"}, m_caller{std::move(caller)},
+      m_window_system{window_system} {
     // clang-format off
     static const FunctionInfo functions[] = {
         {0, D<&IApplicationCreator::CreateApplication>, "CreateApplication"},
@@ -89,7 +92,8 @@ Result IApplicationCreator::CreateApplication(
     LOG_INFO(Service_NS, "called, application_id={:016X}", application_id);
     R_UNLESS(m_window_system.ReserveApplicationSlot(), Kernel::ResultBusy);
     SCOPE_EXIT { m_window_system.ReleaseApplicationSlotReservation(); };
-    R_TRY(CreateGuestApplication(out_application_accessor, system, m_window_system, application_id));
+    R_TRY(CreateGuestApplication(out_application_accessor, system, m_window_system, *m_caller,
+                                application_id));
     Core::LaunchTimestampCache::SaveLaunchTimestamp(application_id);
     R_SUCCEED();
 }

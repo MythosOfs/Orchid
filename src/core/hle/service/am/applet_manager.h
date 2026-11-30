@@ -63,6 +63,9 @@ struct FrontendAppletParameters {
     }
 
     constexpr bool IsGameLaunch() const { return applet_type == AppletType::Application; }
+    constexpr bool IsSwitch1HomeMenu() const {
+        return applet_id == AppletId::QLaunch && program_id == u64(AppletProgramId::QLaunch);
+    }
 };
 
 class AppletManager {

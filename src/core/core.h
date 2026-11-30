@@ -466,6 +466,7 @@ public:
     using HomeMenuReturnCallback = std::function<void()>;
     void RegisterHomeMenuReturnCallback(HomeMenuReturnCallback&& callback);
     bool RequestHomeMenuReturn();
+    bool ReturnsToHomeMenu() const;
 
     using ApplicationChangedCallback = std::function<void(u64 program_id)>;
     void RegisterApplicationChangedCallback(ApplicationChangedCallback&& callback);

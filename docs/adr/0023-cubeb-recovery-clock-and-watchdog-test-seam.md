@@ -25,10 +25,12 @@ forever) could no longer turn a test red, and it duplicated the loop body.
   returns nothing; the loop owns the stop decision: it checks
   `stop.stop_requested()` before every sweep and only then iterates the streams.
   The default `wait` is empty, so the loop takes a `condition_variable_any`
-  `wait_for(lock, stop, poll_interval)`; `poll_interval` defaults to 1 s, so
-  production keeps its 1 s poll and the same `streams_mutex` it always held while
-  iterating. A test may shorten `poll_interval` for its own run; production
-  keeps 1 s.
+  `wait_for(lock, stop, poll_interval)`; that `condition_variable_any` is created
+  once before the loop, as on the base, not per poll. `poll_interval` defaults to
+  1 s, so production keeps its 1 s poll and the same `streams_mutex` it always
+  held while iterating. A test may shorten `poll_interval` for its own run;
+  production keeps 1 s. `on_wait`, if set, is called just before the default timed
+  wait so a test can observe entry without sleeping.
 - The watchdog thread stays the only driver. The stream loop, `Watch()` and the
   recovery run on the production path in both tests; there is no second copy of
   the loop and no public method that reaches it.
@@ -39,11 +41,17 @@ forever) could no longer turn a test red, and it duplicated the loop body.
   checked fatally (`REQUIRE` on `wait_for`'s return) with a 2 s bound, never an
   unbounded sleep; a thread that fails to park or to acknowledge a tick fails the
   run instead of hanging.
-- A dedicated test exercises the production default: a shortened `poll_interval`,
-  the empty default `wait`, and the real loop. It checks that a regular poll
-  reaches the stream (a lost device is reopened), that a stop during the wait
-  ends the thread, and that an immediate stop ends it. A join that would block is
-  run in a helper thread under `future::wait_for`, so a hang becomes a failure.
+- A dedicated test exercises the production default, one `SECTION` per case, each
+  with its own `CubebSink`: (a) a regular poll reaches the stream and reopens a
+  lost device, (b) the poll interval spaces two reopen attempts apart (at least
+  ~15 ms for a 20 ms interval, so a busy-spin that sweeps without waiting fails),
+  (c) a stop during the wait ends the thread well before the interval (a 10 s
+  interval, the wait entry signalled through `on_wait`, no sleep), (d) an
+  immediate stop ends it. Destruction runs through `DestroyWithin`: the sink is
+  released to a detached thread whose join is awaited with `wait_for(2 s)`, and
+  a timeout is a failure. A hanging join therefore fails the test in a couple of
+  seconds instead of blocking the process; the leaked sink in that failure case
+  is deliberate.
 - The fixture's `wait` must release the caller's lock while parked (the loop's
   `unique_lock` is unlocked, the gate lock taken, both restored on return), just
   as the default timed wait releases it.

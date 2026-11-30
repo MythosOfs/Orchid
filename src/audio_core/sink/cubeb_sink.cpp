@@ -306,12 +306,15 @@ CubebSink::CubebSink(std::string_view target_device_name, CubebRecoveryClock rec
             }
         };
 #endif
+        std::condition_variable_any wake;
         std::unique_lock lock{streams_mutex};
         while (!stop.stop_requested()) {
             if (recovery_clock.wait) {
                 recovery_clock.wait(lock, stop);
             } else {
-                std::condition_variable_any wake;
+                if (recovery_clock.on_wait) {
+                    recovery_clock.on_wait();
+                }
                 wake.wait_for(lock, stop, recovery_clock.poll_interval, [] { return false; });
             }
             if (stop.stop_requested()) {

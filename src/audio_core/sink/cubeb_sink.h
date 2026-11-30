@@ -30,6 +30,7 @@ struct CubebRecoveryClock {
         [] { return std::chrono::steady_clock::now(); }};
     std::chrono::milliseconds poll_interval{std::chrono::seconds{1}};
     std::function<void(std::unique_lock<std::mutex>&, std::stop_token)> wait;
+    std::function<void()> on_wait;
 };
 
 /**

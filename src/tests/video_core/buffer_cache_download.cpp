@@ -1658,6 +1658,8 @@ TEST_CASE("BufferCache: DMAClear writes every mapped device run and skips the ho
     address_space.Map(first_gpu, first_dev, first_size);
     address_space.Map(second_gpu, second_dev, second_size);
 
+    cache->Obtain(first_dev, first_size);
+    cache->Obtain(second_dev, second_size);
     FixtureBuffer* first = cache->Obtain(first_dev, first_size);
     FixtureBuffer* second = cache->Obtain(second_dev, second_size);
     std::fill(first->bytes.begin(), first->bytes.end(), 0xAA);
@@ -2076,6 +2078,7 @@ TEST_CASE("BufferCache: DMACopy rejects unmapped and untracked requests without 
     FixtureBuffer* dst = cache->Obtain(dst_dev, extent);
     std::fill(dst->bytes.begin(), dst->bytes.end(), 0x77);
     CHECK(cache->DMACopy(src_gpu, dst_gpu, extent, nullptr));
+    dst = cache->Obtain(dst_dev, extent);
     CHECK(std::ranges::all_of(dst->bytes.begin(), dst->bytes.begin() + extent,
                               [](u8 v) { return v == 0; }));
     CHECK_FALSE(runtime.out_of_bounds);

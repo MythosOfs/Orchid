@@ -198,6 +198,8 @@ public:
     // Runs the given server manager until shutdown.
     void RunServer(std::unique_ptr<Service::ServerManager>&& server_manager);
 
+    bool RegisterWhileServicesOpen(const std::function<void()>& registration);
+
     /// Gets the current host_thread/guest_thread pointer.
     KThread* GetCurrentEmuThread() const;
 

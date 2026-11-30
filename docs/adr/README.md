@@ -23,3 +23,4 @@ Decisions and facts the code cannot show. Code in `src/` carries no comments ([0
 | [0017](0017-switch-2-guest-counter-rate.md) | Switch 2 guest counter rate across CPU clock settings |
 | [0019](0019-switch-2-edition-program-selection.md) | Switch 2 Edition restarts, program indices and loose or packed update data |
 | [0021](0021-texel-buffer-descriptor-fallback.md) | Texel buffer bindings fall back to a legal descriptor instead of skipping the draw |
+| [0022](0022-service-registration-after-shutdown.md) | Service registration closes with `CloseServices`; late host service threads at shutdown |

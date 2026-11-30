@@ -1,0 +1,49 @@
+name: cache-keepalive
+
+# GitHub deletes a cache nobody used for 7 days, and releases come less often: a release after a
+# quiet week then compiled Windows from scratch (60-69 min against 12 min warm). This job only
+# looks up the newest objects cache of each release platform on main, which counts as a use. It
+# builds nothing and saves nothing. Caches belong to their branch, so only main's are kept.
+# Twice a week, because a weekly run lands at the 7-day limit and scheduled runs start late.
+on:
+  schedule:
+    - cron: "17 4 * * 1,4"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  touch:
+    name: ${{ matrix.platform }} objects cache
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      # Same platforms and runners as release-binaries.yml: the cache version depends on the OS.
+      matrix:
+        include:
+          - { platform: linux-x86_64, runner: ubuntu-24.04 }
+          - { platform: linux-x86_64-pgo, runner: ubuntu-24.04 }
+          - { platform: linux-aarch64, runner: ubuntu-24.04-arm }
+          - { platform: linux-aarch64-pgo, runner: ubuntu-24.04-arm }
+          - { platform: macos-arm64, runner: macos-15 }
+          - { platform: windows-x86_64, runner: windows-2022 }
+          - { platform: windows-x86_64-pgo, runner: windows-2022 }
+    steps:
+      # path, key and restore-keys must match "Cache compiler objects" in release-binaries.yml.
+      - name: Look up compiler objects
+        id: cache
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            .ccache
+            .sccache
+          key: objects-${{ matrix.platform }}-sha-${{ github.sha }}
+          restore-keys: |
+            objects-${{ matrix.platform }}-sha-
+          lookup-only: true
+
+      - name: Report
+        shell: bash
+        run: |
+          echo "${{ matrix.platform }}: ${{ steps.cache.outputs.cache-matched-key || 'no objects cache on main' }}" >> "$GITHUB_STEP_SUMMARY"

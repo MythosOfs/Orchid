@@ -243,6 +243,8 @@ The `release-binaries` workflow uses standard GitHub-hosted runners:
 
 Builds run only when started by hand; pushes and pull requests do not trigger them. To build a branch, select **Actions > release-binaries > Run workflow** and choose the branch. Clear **Publish the binaries as a GitHub release** to upload artifacts without publishing a release. Manual runs require the workflow to exist on the repository's default branch. Workflow artifacts expire after seven days.
 
+Start releases from `main`. Actions caches belong to the branch that saved them, so a release from another branch warms only that branch's compiler cache, and the next release from `main` compiles from a colder one. The `cache-keepalive` workflow uses `main`'s compiler caches twice a week so GitHub does not delete them after seven idle days.
+
 The macOS package bundles Qt, its plugins, MoltenVK, and linked non-system libraries. Packaging checks the extracted archive for ARM64 binaries, bundled dependencies, valid signatures, JIT entitlements, frontend startup, and MoltenVK loading. To package a local macOS build with the same checks:
 
 ```sh

@@ -69,7 +69,7 @@ Detail for [AGENTS.md](../../AGENTS.md#emulator-tests-on-the-test-host-run-by-th
 - What slows agents down (GPU lock queueing, emulator hours per day, gate and build times, OOM
   kills, disk budget): `orchid-bottlenecks [days]`. Run it when the loop feels slow, before
   guessing.
-- Long runs are jobs, polled with `job_status(wait_s=240)`: `soak_start` (minutes under watch,
+- Long runs are jobs; wait with `job_status(wait_s=1700)`. It returns when the job ends or after 1700 s; wait again only if the status is still `running`: `soak_start` (minutes under watch,
   ends at a hang with thread backtraces), `gate_start`, `desktop_run_start`, `benchmark_start`.
 - `boot` returns `out`, the run directory. Screenshots: `<out>/NNNN-<name>.png`. Frame times:
   `<out>/frames/*.csv` (column `frame_ms`, one row per guest frame). Log: what the `log` and
@@ -105,7 +105,7 @@ hand (`release-binaries`); pushes start none.
   own fixes with `ORCHID_RELEASE_PUSH=1`). Why: on 2026-11-18 a push during the 0.11 gate forced a
   second hour-long gate.
 - Run it one title at a time: for each game of `gate_list`, `gate_start(bin=<build>,
-  games=["<part of its game path that no other path has>"])`, then `job_status` until it is done. The game is booted,
+  games=["<part of its game path that no other path has>"])`, then `job_status(wait_s=1700)`; it returns when the job ends or after 1700 s, and you wait again only if the status is still `running`. The game is booted,
   played along its route into gameplay and on for about a minute, and stopped; the result gives
   pass / review / fail with reasons and a contact sheet. Judge each result before starting the next
   title. `gate_start` without `games` has no stop point between games (after a boot crash or a

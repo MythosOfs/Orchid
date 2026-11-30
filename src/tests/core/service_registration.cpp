@@ -39,7 +39,7 @@ public:
         kernel.UnregisterKernelObject(&bootstrap);
     }
 
-    HangWatchdog watchdog{std::chrono::seconds{60}, "a service registration test hung for 60 s"};
+    HangWatchdog watchdog{std::chrono::seconds{5}, "a service registration test hung for 5 s"};
     ScopedSystemTestContext test_context;
     Core::System system;
     Kernel::KernelCore& kernel{system.Kernel()};
@@ -109,38 +109,79 @@ TEST_CASE("Services: a blocking GetService on a host thread wakes on registratio
     CHECK(closed);
 }
 
-TEST_CASE("Services: destroying a server manager waits for a loop running on another thread",
-          "[service][service_registration]") {
-    KernelTestContext context;
+namespace {
 
+enum class LoopStart { BeforeDestruction, DuringDestruction };
+enum class Destruction { ScopeEnd, ExceptionUnwind };
+
+bool LoopReturnedBeforeDestructorFinished(KernelTestContext& context, LoopStart start,
+                                          Destruction destruction) {
     std::mutex mutex;
-    std::condition_variable destroyed_signal;
+    std::condition_variable changed;
+    bool destroying = false;
     bool destroyed = false;
     Core::TestSeam::SetHandler([&](const std::string& point) {
-        if (point != "server-loop:return") {
-            return;
-        }
         std::unique_lock lock{mutex};
-        destroyed_signal.wait_for(lock, std::chrono::milliseconds(500), [&] { return destroyed; });
+        if (point == "server-manager:destroying") {
+            destroying = true;
+            changed.notify_all();
+        } else if (point == "server-loop:return") {
+            changed.wait_for(lock, std::chrono::milliseconds(500), [&] { return destroyed; });
+        }
     });
 
     std::atomic_bool loop_returned = false;
     std::optional<std::jthread> loop_thread;
-    {
+    try {
         Service::ServerManager server{context.system};
         loop_thread.emplace(context.kernel.RunOnHostCoreProcess("registration-loop", [&] {
+            if (start == LoopStart::DuringDestruction) {
+                std::unique_lock lock{mutex};
+                changed.wait_for(lock, std::chrono::seconds(2), [&] { return destroying; });
+                lock.unlock();
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
             server.LoopProcess();
             loop_returned = true;
         }));
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (start == LoopStart::BeforeDestruction) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        if (destruction == Destruction::ExceptionUnwind) {
+            throw Service::SM::ServiceManagerClosed{};
+        }
+    } catch (const Service::SM::ServiceManagerClosed&) {
     }
-    const bool returned_before_destructor_finished = loop_returned;
+    const bool returned = loop_returned;
     {
         std::scoped_lock lock{mutex};
         destroyed = true;
     }
-    destroyed_signal.notify_all();
+    changed.notify_all();
     loop_thread.reset();
     Core::TestSeam::SetHandler(nullptr);
-    CHECK(returned_before_destructor_finished);
+    return returned;
+}
+
+}
+
+TEST_CASE("Services: destroying a server manager waits for a loop running on another thread",
+          "[service][service_registration]") {
+    KernelTestContext context;
+    CHECK(LoopReturnedBeforeDestructorFinished(context, LoopStart::BeforeDestruction,
+                                               Destruction::ScopeEnd));
+}
+
+TEST_CASE("Services: destroying a server manager waits for a loop that starts during destruction",
+          "[service][service_registration]") {
+    KernelTestContext context;
+    CHECK(LoopReturnedBeforeDestructorFinished(context, LoopStart::DuringDestruction,
+                                               Destruction::ScopeEnd));
+}
+
+TEST_CASE("Services: an exception unwind waits for a server manager loop that already runs",
+          "[service][service_registration]") {
+    KernelTestContext context;
+    CHECK(LoopReturnedBeforeDestructorFinished(context, LoopStart::BeforeDestruction,
+                                               Destruction::ExceptionUnwind));
 }

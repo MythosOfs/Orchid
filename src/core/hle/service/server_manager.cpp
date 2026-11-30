@@ -109,6 +109,7 @@ ServerManager::ServerManager(Core::System& system)
 }
 
 ServerManager::~ServerManager() {
+    ORCHID_TEST_SEAM("server-manager:destroying");
     // The Switch 2 graphics system server: stop handing it out before it goes away.
     if (ServerManager* self = this; g_nx2_gsv_server.load(std::memory_order_acquire) == self) {
         g_nx2_gsv_server.compare_exchange_strong(self, nullptr, std::memory_order_acq_rel);

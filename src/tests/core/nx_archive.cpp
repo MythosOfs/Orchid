@@ -503,7 +503,7 @@ void ColdStartAndShutDown(int loads) {
 
 void CheckHeldThreadExitsFirst(std::string hold, std::string release, std::string thread,
                                int loads) {
-    HangWatchdog watchdog{std::chrono::seconds{60}, "a host service thread was not joined in 60 s"};
+    HangWatchdog watchdog{std::chrono::seconds{5}, "a host service thread was not joined in 5 s"};
     HostServiceThreadProbe probe{std::move(hold), std::move(release), std::move(thread)};
     ColdStartAndShutDown(loads);
     CHECK(probe.Held());

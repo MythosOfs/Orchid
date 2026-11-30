@@ -157,7 +157,7 @@ TEST_CASE("Orbitals uses coherent native defaults while preserving custom settin
     }
 }
 
-TEST_CASE("Yoshi and Pokopia keep reactive flushing unless the game's own setting turns it off",
+TEST_CASE("Yoshi keeps reactive flushing unless its own setting turns it off, Pokopia always",
           "[game_settings]") {
     auto& reactive = Settings::values.use_reactive_flushing;
     SettingSnapshot saved_reactive{reactive};
@@ -181,12 +181,20 @@ TEST_CASE("Yoshi and Pokopia keep reactive flushing unless the game's own settin
         CHECK(reactive.GetValue());
         CHECK_FALSE(reactive.GetValue(true));
     }
-    SECTION("An explicit per-game choice remains authoritative") {
-        reactive.SetGlobal(false);
-        reactive.SetValue(false);
+    SECTION("An explicit per-game off stays for Yoshi and is overridden for Pokopia") {
+        const bool pokopia = title == 0x0400A3A01EE4C000ULL;
+        const auto load_game_file_off = [&] {
+            reactive.SetGlobal(false);
+            reactive.SetValue(false);
+        };
+        load_game_file_off();
         Core::GameSettings::LoadEarlyOverrides(title);
+        CHECK(reactive.GetValue() == pokopia);
+        CHECK_FALSE(reactive.GetValue(true));
+        load_game_file_off();
         Core::GameSettings::LoadOverrides(title, renderer);
-        CHECK_FALSE(reactive.GetValue());
+        CHECK(reactive.GetValue() == pokopia);
+        CHECK_FALSE(reactive.GetValue(true));
     }
     SECTION("A different title retains its inherited setting") {
         Core::GameSettings::LoadEarlyOverrides(title + 0x1000);

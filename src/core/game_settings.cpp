@@ -163,7 +163,8 @@ void LoadEarlyOverrides(std::uint64_t program_id) {
             OverrideIfGlobal(Settings::values.use_reactive_flushing, true);
             break;
         case TitleID::PokemonPokopia:
-            OverrideIfGlobal(Settings::values.use_reactive_flushing, true);
+            Settings::values.use_reactive_flushing.SetGlobal(false);
+            Settings::values.use_reactive_flushing.SetValue(true);
             LOG_INFO(Core, "Pokopia: reactive flushing {}",
                      Settings::values.use_reactive_flushing.GetValue());
             break;

@@ -30,6 +30,10 @@ Result CreateGuestApplication(SharedPointer<IApplicationAccessor>* out_applicati
     R_UNLESS(source.file != nullptr, ResultUnknown);
     if ((source.loader_backed || (program_id >> 56) == 0x04) &&
         !Settings::CurrentProgramIsSwitch2()) {
+        if (system.LaunchFromHomeMenuInNewSession(program_id, source.file->GetFullPath())) {
+            LOG_INFO(Service_AM, "Switch 2 application {:016X} starts in a new session", program_id);
+            R_THROW(ResultUnknown);
+        }
         LOG_WARNING(Service_AM, "Switch 2 application {:016X} requires Switch 2 Home Menu firmware",
                     program_id);
         R_THROW(ResultUnknown);

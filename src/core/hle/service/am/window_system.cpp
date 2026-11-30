@@ -323,6 +323,9 @@ void WindowSystem::OnSystemButtonPress(SystemButtonType type) {
     std::scoped_lock lk{m_lock};
     switch (type) {
     case SystemButtonType::HomeButtonShortPressing:
+        if (m_home_menu == nullptr && m_system.RequestHomeMenuReturn()) {
+            break;
+        }
         SendButtonAppletMessageLocked(AppletMessage::DetectShortPressingHomeButton);
         break;
     case SystemButtonType::HomeButtonLongPressing:

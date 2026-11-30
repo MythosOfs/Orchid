@@ -575,6 +575,8 @@ struct System::Impl {
     Core::SpeedLimiter speed_limiter;
     ExecuteProgramCallback execute_program_callback;
     ExitCallback exit_callback;
+    HomeMenuLaunchCallback home_menu_launch_callback;
+    HomeMenuReturnCallback home_menu_return_callback;
     ApplicationChangedCallback application_changed_callback;
 
     std::optional<Service::Services> services;
@@ -1165,6 +1167,30 @@ void System::Exit() {
     } else {
         LOG_CRITICAL(Core, "exit_callback must be initialized by the frontend");
     }
+}
+
+void System::RegisterHomeMenuLaunchCallback(HomeMenuLaunchCallback&& callback) {
+    impl->home_menu_launch_callback = std::move(callback);
+}
+
+bool System::LaunchFromHomeMenuInNewSession(u64 program_id, std::string path) {
+    if (!impl->home_menu_launch_callback) {
+        return false;
+    }
+    impl->home_menu_launch_callback(program_id, std::move(path));
+    return true;
+}
+
+void System::RegisterHomeMenuReturnCallback(HomeMenuReturnCallback&& callback) {
+    impl->home_menu_return_callback = std::move(callback);
+}
+
+bool System::RequestHomeMenuReturn() {
+    if (!impl->home_menu_return_callback) {
+        return false;
+    }
+    impl->home_menu_return_callback();
+    return true;
 }
 
 void System::RegisterApplicationChangedCallback(ApplicationChangedCallback&& callback) {

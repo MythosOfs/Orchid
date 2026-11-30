@@ -459,6 +459,14 @@ public:
     /// Instructs the frontend to exit the application.
     void Exit();
 
+    using HomeMenuLaunchCallback = std::function<void(u64 program_id, std::string path)>;
+    void RegisterHomeMenuLaunchCallback(HomeMenuLaunchCallback&& callback);
+    bool LaunchFromHomeMenuInNewSession(u64 program_id, std::string path);
+
+    using HomeMenuReturnCallback = std::function<void()>;
+    void RegisterHomeMenuReturnCallback(HomeMenuReturnCallback&& callback);
+    bool RequestHomeMenuReturn();
+
     using ApplicationChangedCallback = std::function<void(u64 program_id)>;
     void RegisterApplicationChangedCallback(ApplicationChangedCallback&& callback);
     void NotifyApplicationChanged(u64 program_id);

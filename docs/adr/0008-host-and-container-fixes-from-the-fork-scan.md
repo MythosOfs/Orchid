@@ -88,6 +88,16 @@ before touching the frontend or transferring the user channel. Frontend Restart 
 native qlaunch. The Home Menu can create the title again after exit. Ordinary frontend launches and
 legacy Home Menu sessions retain the existing transition behavior.
 
+The Switch 1 Home Menu cannot host a Switch 2 application in its own session: the session's
+platform settings are Switch 1. When it creates a `0400` title or a loader-backed host file, the
+creator hands the path to the frontend, which ends the qlaunch session and boots the title in a
+new one marked as started from the Home Menu. Without a registered frontend handler (headless,
+tests), creation fails as before. In that marked session a Home short press without a guest Home
+Menu asks whether to close the software; closing or a guest exit boots qlaunch again. Direct
+boots register no return handler and keep the old Home button behavior. Switch 2 icons exceed the
+icon area of the Switch 1 control reply; ControlData2/3 re-encode such an icon to 256x256 JPEG
+(the profile-size request, flag 1, keeps 174x174).
+
 Switch 2 firmware carries only `0400` system titles: SystemVersion `0400000000000809`, MiiEdit
 `0400000000001009`, qlaunch `0400000000001000` (23.0.1 dump: 150 titles, none `0100`). The firmware
 version takes the first SystemVersion whose version file has the right advertised size and reads

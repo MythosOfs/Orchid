@@ -17,6 +17,7 @@
 namespace Service::NS {
 
 std::vector<u64> DecodeApplicationIds(std::span<const u8> bytes);
+void FitControlIcon(std::vector<u8>& icon, std::size_t icon_area_size, u8 flag1);
 
 class IReadOnlyApplicationControlDataInterface final
     : public ServiceFramework<IReadOnlyApplicationControlDataInterface> {

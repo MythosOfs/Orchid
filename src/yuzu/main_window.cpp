@@ -2231,6 +2231,20 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         render_window->Exit();
     });
 
+    QtCommon::system->RegisterHomeMenuLaunchCallback([this](u64 program_id, std::string path) {
+        QMetaObject::invokeMethod(
+            this,
+            [this, program_id, path] { OnHomeMenuLaunch(program_id, QString::fromStdString(path)); },
+            Qt::QueuedConnection);
+    });
+
+    QtCommon::system->RegisterHomeMenuReturnCallback(
+        return_to_home_menu ? Core::System::HomeMenuReturnCallback{[this] {
+            QMetaObject::invokeMethod(this, &MainWindow::OnHomeMenuReturnRequested,
+                                      Qt::QueuedConnection);
+        }}
+                            : nullptr);
+
     QtCommon::system->RegisterApplicationChangedCallback([this](u64 changed_program_id) {
         if (QtCommon::emu_thread)
             QtCommon::emu_thread->RequestDiskShaderCacheReload(changed_program_id);
@@ -2525,6 +2539,7 @@ void MainWindow::OnEmulationStopped() {
 
     current_game_path.clear();
     native_home_menu_running = false;
+    return_to_home_menu = false;
 
     // When closing the game, destroy the GLWindow to clear the context after the game is closed
     render_window->ReleaseRenderTarget();
@@ -3500,7 +3515,49 @@ void MainWindow::OnExecuteProgram(std::size_t program_index,
 }
 
 void MainWindow::OnExit() {
+    const bool back_to_home_menu = std::exchange(return_to_home_menu, false);
     ShutdownGame();
+    if (back_to_home_menu) {
+        LaunchFirmwareApplet(u64(Service::AM::AppletProgramId::QLaunch), std::nullopt, true);
+    }
+}
+
+void MainWindow::OnHomeMenuLaunch(u64 program_id, const QString& path) {
+    ShutdownGame();
+    return_to_home_menu = true;
+    OnGameListLoadFile(path, program_id);
+    if (!emulation_running) {
+        return_to_home_menu = false;
+        LaunchFirmwareApplet(u64(Service::AM::AppletProgramId::QLaunch), std::nullopt, true);
+    }
+}
+
+void MainWindow::OnHomeMenuReturnRequested() {
+    if (!return_to_home_menu || home_menu_return_prompt_open) {
+        return;
+    }
+    home_menu_return_prompt_open = true;
+    SCOPE_EXIT {
+        home_menu_return_prompt_open = false;
+    };
+    std::string game_name;
+    QtCommon::system->GetGameName(game_name);
+    QMessageBox box(this);
+    box.setWindowTitle(tr("Return to Home Menu"));
+    box.setText(tr("Close %1 and return to the Home Menu? Unsaved progress will be lost.")
+                    .arg(QString::fromStdString(game_name)));
+    auto* const close_button = box.addButton(tr("Close software"), QMessageBox::AcceptRole);
+    box.setDefaultButton(box.addButton(QMessageBox::Cancel));
+    auto* const controller_navigation = new ControllerNavigation(QtCommon::system->HIDCore(), &box);
+    connect(controller_navigation, &ControllerNavigation::TriggerKeyboardEvent, &box,
+            [&box](Qt::Key key) {
+                QCoreApplication::postEvent(&box, new QKeyEvent(QEvent::KeyPress, key, Qt::NoModifier));
+            });
+    box.exec();
+    controller_navigation->UnloadController();
+    if (box.clickedButton() == close_button && return_to_home_menu) {
+        OnExit();
+    }
 }
 
 void MainWindow::OnSaveConfig() {
@@ -4688,8 +4745,9 @@ void MainWindow::LaunchFirmwareApplet(u64 raw_program_id,
             }
             if (QMessageBox::question(
                     this, tr("Switch 2 Home Menu missing"),
-                    tr("The installed firmware has no readable Switch 2 Home Menu. The Switch 1 "
-                       "Home Menu cannot start Switch 2 games.\n\n"
+                    tr("The installed firmware has no readable Switch 2 Home Menu. Switch 2 games "
+                       "start from it in their own session; closing them returns to the Home "
+                       "Menu.\n\n"
                        "Start the Switch 1 Home Menu anyway?"),
                     QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes) {
                 LaunchFirmwareApplet(raw_program_id, cabinet_mode, true);

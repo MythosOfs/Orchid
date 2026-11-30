@@ -14,6 +14,7 @@
 #include <list>
 #include <map>
 #include <optional>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -66,6 +67,7 @@
 #include "core/hle/service/glue/glue_manager.h"
 #include "core/hle/service/hle_ipc.h"
 #include "core/hle/service/ns/read_only_application_control_data_interface.h"
+#include "common/stb.h"
 #include "core/hle/service/os/process.h"
 #include "core/hle/service/server_manager.h"
 #include "core/launch_timestamp_cache.h"
@@ -2663,6 +2665,60 @@ TEST_CASE("Home Menu uses every byte of each icon request title ID", "[home-menu
     CHECK((Service::NS::DecodeApplicationIds(bytes) == std::vector<u64>{ids[0], ids[1]}));
 }
 
+TEST_CASE("Home Menu re-encodes application icons that overflow the icon area", "[home-menu]") {
+    constexpr int source_size = 1024;
+    std::vector<u8> pixels(source_size * source_size * 3);
+    std::mt19937 random{165};
+    for (auto& pixel : pixels) {
+        pixel = static_cast<u8>(random());
+    }
+    std::vector<u8> icon;
+    REQUIRE(stbi_write_jpg_to_func(
+        [](void* context, void* data, int size) {
+            auto* out = static_cast<std::vector<u8>*>(context);
+            out->insert(out->end(), static_cast<u8*>(data), static_cast<u8*>(data) + size);
+        },
+        &icon, source_size, source_size, 3, pixels.data(), 90));
+    const auto dimensions = [](const std::vector<u8>& jpeg) {
+        int width = 0, height = 0, channels = 0;
+        REQUIRE(stbi_info_from_memory(jpeg.data(), static_cast<int>(jpeg.size()), &width, &height,
+                                      &channels));
+        return std::pair{width, height};
+    };
+
+    auto fitting = icon;
+    Service::NS::FitControlIcon(fitting, icon.size(), 0);
+    CHECK(fitting == icon);
+
+    auto overflowing = icon;
+    Service::NS::FitControlIcon(overflowing, icon.size() - 1, 0);
+    CHECK(dimensions(overflowing) == std::pair{256, 256});
+    CHECK(overflowing.size() < icon.size());
+
+    auto profile = icon;
+    Service::NS::FitControlIcon(profile, icon.size(), 1);
+    CHECK(dimensions(profile) == std::pair{174, 174});
+}
+
+TEST_CASE("Home button hands a separately launched game back to the Home Menu", "[home-menu]") {
+    using Service::AM::SystemButtonType;
+    Core::System system;
+    system.Initialize();
+    Service::AM::WindowSystem window{system};
+    CHECK_FALSE(system.RequestHomeMenuReturn());
+    window.OnSystemButtonPress(SystemButtonType::HomeButtonShortPressing);
+
+    int returns = 0;
+    system.RegisterHomeMenuReturnCallback([&returns] { ++returns; });
+    window.OnSystemButtonPress(SystemButtonType::HomeButtonLongPressing);
+    window.OnSystemButtonPress(SystemButtonType::CaptureButtonShortPressing);
+    CHECK(returns == 0);
+    window.OnSystemButtonPress(SystemButtonType::HomeButtonShortPressing);
+    CHECK(returns == 1);
+    CHECK(system.RequestHomeMenuReturn());
+    CHECK(returns == 2);
+}
+
 TEST_CASE("Home Menu launch ownership survives child and same-title relaunch", "[home-menu][nup]") {
     using namespace Service::AM;
     ScopedSystemTestContext environment;
@@ -3090,6 +3146,28 @@ TEST_CASE("Home Menu launch ownership survives child and same-title relaunch", "
     const auto failed_file = open(t.path / "Failed/exefs/main");
     installed.AddEntry(FileSys::TitleType::Application, FileSys::ContentRecordType::Program,
                        failed_id, failed_file);
+    {
+        Settings::SetCurrentProgramIsSwitch2(false);
+        SCOPE_EXIT { Settings::SetCurrentProgramIsSwitch2(true); };
+        std::vector<std::pair<u64, std::string>> new_sessions;
+        CHECK_FALSE(system.LaunchFromHomeMenuInNewSession(TitleId, "unused"));
+        CHECK_FALSE(create_accessor(TitleId, ResultUnknown.raw));
+        system.RegisterHomeMenuLaunchCallback([&new_sessions](u64 id, std::string path) {
+            new_sessions.emplace_back(id, std::move(path));
+        });
+        SCOPE_EXIT { system.RegisterHomeMenuLaunchCallback(nullptr); };
+        CHECK_FALSE(create_accessor(TitleId, ResultUnknown.raw));
+        CHECK_FALSE(create_accessor(failed_id, ResultUnknown.raw));
+        CHECK_FALSE(window.GetMainApplet());
+        CHECK((new_sessions == std::vector<std::pair<u64, std::string>>{
+                                   {TitleId, host_file->GetFullPath()},
+                                   {failed_id, failed_file->GetFullPath()}}));
+        int returns = 0;
+        system.RegisterHomeMenuReturnCallback([&returns] { ++returns; });
+        SCOPE_EXIT { system.RegisterHomeMenuReturnCallback(nullptr); };
+        window.OnSystemButtonPress(SystemButtonType::HomeButtonShortPressing);
+        CHECK(returns == 0);
+    }
     auto failed_accessor = create_accessor(failed_id);
     REQUIRE(failed_accessor);
     const auto failed = window.GetMainApplet();

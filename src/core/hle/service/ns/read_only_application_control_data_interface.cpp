@@ -46,9 +46,8 @@ void JPGToMemory(void* context, void* data, int size) {
     buffer->insert(buffer->end(), char_data, char_data + size);
 }
 
-void SanitizeJPEGImageSize(std::vector<u8>& image) {
+void SanitizeJPEGImageSize(std::vector<u8>& image, int profile_dimensions) {
     constexpr std::size_t max_jpeg_image_size = 0x20000;
-    constexpr int profile_dimensions = 174; // for grid view thingy
     int original_width, original_height, color_channels;
 
     auto* plain_image =
@@ -81,6 +80,15 @@ void SanitizeJPEGImageSize(std::vector<u8>& image) {
 
 } // namespace
 
+void FitControlIcon(std::vector<u8>& icon, std::size_t icon_area_size, u8 flag1) {
+    constexpr int profile_icon_dimensions = 174;
+    constexpr int application_icon_dimensions = 256;
+    if (flag1 == 1) {
+        SanitizeJPEGImageSize(icon, profile_icon_dimensions);
+    } else if (icon.size() > icon_area_size) {
+        SanitizeJPEGImageSize(icon, application_icon_dimensions);
+    }
+}
 
 // IAsyncValue implementation for ListApplicationTitle
 // https://switchbrew.org/wiki/NS_services#ListApplicationTitle
@@ -277,9 +285,7 @@ Result IReadOnlyApplicationControlDataInterface::GetApplicationControlData2(
             final_icon_data.resize(full_size);
             control.second->Read(final_icon_data.data(), full_size);
 
-            if (flag1 == 1) {
-                SanitizeJPEGImageSize(final_icon_data);
-            }
+            FitControlIcon(final_icon_data, icon_area_size, flag1);
         }
     }
 
@@ -412,9 +418,7 @@ Result IReadOnlyApplicationControlDataInterface::GetApplicationControlData3(OutB
             final_icon_data.resize(full_size);
             control.second->Read(final_icon_data.data(), full_size);
 
-            if (flag1 == 1) {
-                SanitizeJPEGImageSize(final_icon_data);
-            }
+            FitControlIcon(final_icon_data, icon_area_size, flag1);
         }
     }
 

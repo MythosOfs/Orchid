@@ -210,6 +210,7 @@ void ComputePipeline::Configure() {
         add_image(desc, desc.is_written);
     }
     texture_cache.FillImageViews(std::span(views.data(), views.size()), true);
+    texture_cache.CommitImageViews(std::span(views.data(), views.size()), true);
 
     if (!is_built) {
         WaitForBuild();

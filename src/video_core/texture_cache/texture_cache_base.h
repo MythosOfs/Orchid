@@ -240,7 +240,9 @@ public:
     void MarkModification(ImageId id) noexcept;
 
     /// Fill image_view_ids with the graphics/compute images in indices
-    void FillImageViews(std::span<ImageViewInOut> views, bool compute, bool blacklist = true);
+    void FillImageViews(std::span<ImageViewInOut> views, bool compute);
+
+    void CommitImageViews(std::span<ImageViewInOut> views, bool compute);
 
     /// Points sampled views of the draw's own colour targets at copies taken before the draw.
     void ReplaceColorFeedbackViews(std::span<ImageViewInOut> views);

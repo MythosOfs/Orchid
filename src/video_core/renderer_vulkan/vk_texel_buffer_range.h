@@ -83,12 +83,24 @@ struct TexelBufferDescriptor {
     return {TexelBufferSource::None, 0, 0};
 }
 
-[[nodiscard]] constexpr VkFormatFeatureFlags TexelBufferFeatures(bool storage, bool atomic) {
-    if (!storage) {
-        return VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT;
+[[nodiscard]] constexpr VkFormatFeatureFlags TexelBufferFeatures(bool storage, bool atomic,
+                                                                 bool inherited_usage) {
+    VkFormatFeatureFlags features = 0;
+    if (!storage || inherited_usage) {
+        features |= VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT;
     }
-    return VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT |
-           (atomic ? VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_ATOMIC_BIT : 0);
+    if (storage || inherited_usage) {
+        features |= VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT;
+    }
+    if (storage && atomic) {
+        features |= VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_ATOMIC_BIT;
+    }
+    return features;
+}
+
+[[nodiscard]] constexpr VkBufferUsageFlags TexelBufferViewUsage(bool storage) {
+    return storage ? VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT
+                   : VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT;
 }
 
 struct TexelBufferProbe {
@@ -110,14 +122,16 @@ TexelBufferSource WriteTexelBufferDescriptor(const Host& host, Queue& queue, Buf
                                              VideoCore::Surface::PixelFormat format,
                                              const Use& use) {
     const bool descriptor_buffer = queue.UsesDescriptorBuffer();
+    const bool inherited_usage = !descriptor_buffer && !host.NarrowsTexelBufferViewUsage();
+    const VkBufferUsageFlags view_usage = TexelBufferViewUsage(use.storage);
     const auto request_for = [&](VkFormat host_format) {
         const std::uint32_t block_size = vkuFormatTexelBlockSize(host_format);
         return TexelBufferRequest{
             .unmapped = buffer.IsNull(),
             .descriptor_buffer = descriptor_buffer,
             .null_descriptor = host.HasNullDescriptor(),
-            .format_supported =
-                host.SupportsTexelBuffer(host_format, TexelBufferFeatures(use.storage, use.atomic)),
+            .format_supported = host.SupportsTexelBuffer(
+                host_format, TexelBufferFeatures(use.storage, use.atomic, inherited_usage)),
             .offset = offset,
             .size = size,
             .buffer_size = buffer.SizeBytes(),
@@ -139,7 +153,8 @@ TexelBufferSource WriteTexelBufferDescriptor(const Host& host, Queue& queue, Buf
                                  guest_format);
             return TexelBufferSource::Guest;
         }
-        if (const VkBufferView view = buffer.View(choice.offset, choice.range, guest_format)) {
+        if (const VkBufferView view =
+                buffer.View(choice.offset, choice.range, guest_format, view_usage)) {
             queue.AddTexelBuffer(view);
             return TexelBufferSource::Guest;
         }
@@ -158,7 +173,7 @@ TexelBufferSource WriteTexelBufferDescriptor(const Host& host, Queue& queue, Buf
                                  fallback_format);
             return TexelBufferSource::Dummy;
         }
-        if (const VkBufferView view = dummy.View(0, choice.range, fallback_format)) {
+        if (const VkBufferView view = dummy.View(0, choice.range, fallback_format, view_usage)) {
             queue.AddTexelBuffer(view);
             return TexelBufferSource::Dummy;
         }

@@ -315,6 +315,7 @@ bool ComputePipeline::Configure(Tegra::Engines::KeplerCompute& kepler_compute,
     if (!buffer_cache.CanBindComputeTextureBuffers()) {
         return false;
     }
+    texture_cache.CommitImageViews(std::span(views.data(), views.size()), true);
     buffer_cache.BindHostComputeBuffers();
     if (buffer_cache.any_buffer_uploaded) {
         buffer_cache.runtime.PostCopyBarrier();

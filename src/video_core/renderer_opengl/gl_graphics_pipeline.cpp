@@ -395,7 +395,8 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     if constexpr (Spec::enabled_stages[4]) {
         config_stage(4);
     }
-    texture_cache.FillImageViews(std::span(views.data(), views_index), false, Spec::has_images);
+    texture_cache.FillImageViews(std::span(views.data(), views_index), false);
+    texture_cache.CommitImageViews(std::span(views.data(), views_index), false);
 
     texture_cache.UpdateRenderTargets(false);
     state_tracker.BindFramebuffer(texture_cache.GetFramebuffer()->Handle());

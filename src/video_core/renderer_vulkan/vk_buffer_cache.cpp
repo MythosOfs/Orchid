@@ -45,6 +45,9 @@ struct TexelBufferHost {
     bool HasNullDescriptor() const {
         return device.HasNullDescriptor();
     }
+    bool NarrowsTexelBufferViewUsage() const {
+        return device.IsKhrMaintenance5Supported();
+    }
     u64 TexelBufferAlignment(u32 block_size) const {
         return device.GetTexelBufferOffsetAlignment(block_size % 3 == 0 ? block_size / 3
                                                                         : block_size);
@@ -154,24 +157,31 @@ void Buffer::MarkUsage(u64 offset, u64 size) noexcept {
     last_usage_tick = scheduler->CurrentTick();
 }
 
-VkBufferView Buffer::View(VkDeviceSize offset, VkDeviceSize size, VkFormat format) {
+VkBufferView Buffer::View(VkDeviceSize offset, VkDeviceSize size, VkFormat format,
+                          VkBufferUsageFlags usage) {
     if (!device) {
         return VK_NULL_HANDLE;
     }
-    const ViewKey key{offset, size, format};
+    const ViewKey key{offset, size, format, usage};
     if (const auto it = views.find(key); it != views.end()) {
         return *it->second;
     }
+    const VkBufferUsageFlags2CreateInfoKHR view_usage{
+        .sType = VK_STRUCTURE_TYPE_BUFFER_USAGE_FLAGS_2_CREATE_INFO_KHR,
+        .pNext = nullptr,
+        .usage = usage,
+    };
     try {
-        const auto [it, inserted] = views.emplace(key, device->GetLogical().CreateBufferView({
-            .sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO,
-            .pNext = nullptr,
-            .flags = 0,
-            .buffer = *buffer,
-            .format = format,
-            .offset = offset,
-            .range = size,
-        }));
+        const auto [it, inserted] = views.emplace(
+            key, device->GetLogical().CreateBufferView({
+                     .sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO,
+                     .pNext = device->IsKhrMaintenance5Supported() ? &view_usage : nullptr,
+                     .flags = 0,
+                     .buffer = *buffer,
+                     .format = format,
+                     .offset = offset,
+                     .range = size,
+                 }));
         return *it->second;
     } catch (const vk::Exception& exception) {
         static std::atomic<u32> logged{};

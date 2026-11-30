@@ -35,6 +35,8 @@
 #include "video_core/texture_cache/texture_cache.h"
 #include "video_core/texture_cache/util.h"
 
+#include "tests/video_core/buffer_cache_fixture.h"
+
 namespace {
 
 struct TestStagingMap {
@@ -55,8 +57,10 @@ ContentObserver* content_observer{};
 
 struct TestImage : VideoCommon::ImageBase {
     explicit TestImage(const VideoCommon::NullImageParams& params) : ImageBase(params) {}
-    TestImage(auto&, const VideoCommon::ImageInfo& info, GPUVAddr gpu_addr, VAddr cpu_addr)
-        : ImageBase(info, gpu_addr, cpu_addr) {}
+    TestImage(auto& runtime, const VideoCommon::ImageInfo& info, GPUVAddr gpu_addr, VAddr cpu_addr)
+        : ImageBase(info, gpu_addr, cpu_addr) {
+        flags |= runtime.created_image_flags;
+    }
     template <class Copies>
     void DownloadMemory(TestStagingMap& map, const Copies&) {
         if (content_observer) {
@@ -83,11 +87,26 @@ struct TestImage : VideoCommon::ImageBase {
     bool ScaleDown(bool = false) {
         return false;
     }
+    bool BindTiles(std::span<const VideoCommon::LevelRect>, std::vector<VideoCommon::LevelRect>&) {
+        ++tile_binds;
+        return true;
+    }
+    u32 SparseTileWidth() const noexcept {
+        return 64;
+    }
+    u32 SparseTileHeight() const noexcept {
+        return 64;
+    }
+    s32 SparseTailLevel() const noexcept {
+        return 1;
+    }
     std::vector<u8> content;
     u64 allocation_tick{};
+    u32 tile_binds{};
 };
 
 struct TestRuntime {
+    VideoCommon::ImageFlagBits created_image_flags{};
     TestStagingMap DownloadStagingBuffer(size_t size, bool deferred = false) {
         TestStagingMap map;
         map.bytes.assign(size, u8{0});
@@ -155,6 +174,9 @@ struct TestRuntime {
 struct TestImageView : VideoCommon::ImageViewBase {
     TestImageView(TestRuntime&, const VideoCommon::NullImageViewParams& params)
         : ImageViewBase(params) {}
+    TestImageView(TestRuntime&, const VideoCommon::ImageInfo& info,
+                  const VideoCommon::ImageViewInfo& view_info, GPUVAddr addr)
+        : ImageViewBase(info, view_info, addr) {}
     template <class Images>
     TestImageView(TestRuntime&, const VideoCommon::ImageViewInfo& info, VideoCommon::ImageId id,
                   VideoCommon::ImageBase& image, Images&)
@@ -280,6 +302,11 @@ struct TextureCacheTestAccess {
         const ImageViewInfo info{ImageViewType::e2D, image.info.format};
         return cache.IsFullClear(cache.slot_image_views.insert(cache.runtime, info, image_id, image,
                                                                cache.slot_images));
+    }
+
+    static void MarkUnwrittenSparse(Cache& cache, ImageId image_id) {
+        cache.slot_images[image_id].flags |= ImageFlagBits::UnwrittenSparse;
+        ++cache.unwritten_sparse_images;
     }
 
     static bool HasFlag(Cache& cache, ImageId image_id, ImageFlagBits flag) {
@@ -1954,5 +1981,285 @@ TEST_CASE("TextureCache: random remaps keep sampled and flushed bytes equal to a
     }
     if (full_two_space_run) {
         Tests::CheckExpect("texture_cache_two_space_gaps.txt", two_space_gaps);
+    }
+}
+
+namespace {
+
+struct CopyCounter : ContentObserver {
+    void Uploaded(TestImage&) override {
+        ++uploads;
+    }
+    void Copied() override {
+        ++copies;
+    }
+    int uploads{};
+    int copies{};
+};
+
+template <class TextureCache>
+void CommitImageViewsIfSplit(TextureCache& cache, std::span<VideoCommon::ImageViewInOut> views,
+                             bool compute) {
+    if constexpr (requires { cache.CommitImageViews(views, compute); }) {
+        cache.CommitImageViews(views, compute);
+    }
+}
+
+}
+
+TEST_CASE("Pipelines: a rejected draw or dispatch leaves every write-side state untouched",
+          "[video_core][texture_cache][buffer_cache][texel_reject]") {
+    using Access = VideoCommon::TextureCacheTestAccess;
+    using VideoCommon::ImageFlagBits;
+    using VideoCommon::ImageViewInOut;
+    const bool old_multi_core = Settings::values.use_multi_core.GetValue();
+    SCOPE_EXIT {
+        Settings::values.use_multi_core.SetValue(old_multi_core);
+    };
+    Settings::values.use_multi_core.SetValue(false);
+    Core::System system;
+    system.Initialize();
+    Kernel::KProcess process(system.Kernel());
+    SCOPE_EXIT {
+        system.Kernel().UnregisterKernelObject(&process);
+    };
+    auto& cpu = process.GetMemory();
+    auto& table = process.GetPageTable().GetImpl();
+    table.Resize(32, 12);
+    cpu.SetCurrentPageTable(process);
+    constexpr u64 phys = 0x80000, guest = 0x200000, extent = 0x60000, image_span = 0x10000;
+    constexpr DAddr device_base = 0x100000, tic_dev = device_base;
+    constexpr DAddr storage_dev = device_base + 0x40000, texel_dev = device_base + 0x50000;
+    constexpr GPUVAddr tic_gpu = 0x400000, unwritten_gpu = 0x500000, tiled_gpu = 0x510000,
+                       target_gpu = 0x520000, texel_gpu = 0x600000;
+    system.DeviceMemory().buffer.ClearBackingRegion(phys, extent, 0);
+    cpu.MapMemoryRegion(table, Common::ProcessAddress{guest}, extent,
+                        Common::PhysicalAddress{Core::DramMemoryMap::Base + phys},
+                        Common::MemoryPermission::ReadWrite, false);
+    Tegra::MaxwellDeviceMemoryManager device(system.DeviceMemory());
+    device.Map(device_base, guest, extent, device.RegisterProcess(&cpu));
+    Tegra::GPU gpu{system, false, false};
+    BindingRasterizer rasterizer{gpu};
+    auto memory = std::make_shared<Tegra::MemoryManager>(system, device);
+    memory->BindRasterizer(&rasterizer);
+    memory->Map(tic_gpu, tic_dev, 0x1000, Tegra::PTEKind::PITCH, false);
+    memory->Map(unwritten_gpu, device_base + 0x10000, 3 * image_span, Tegra::PTEKind::PITCH, false);
+    memory->Map(texel_gpu, texel_dev, 0x1000, Tegra::PTEKind::PITCH, false);
+
+    const auto make_tic = [](GPUVAddr address) {
+        Tegra::Texture::TICEntry tic{};
+        tic.format.Assign(Tegra::Texture::TextureFormat::R8);
+        tic.r_type.Assign(Tegra::Texture::ComponentType::UNORM);
+        tic.g_type.Assign(Tegra::Texture::ComponentType::UNORM);
+        tic.b_type.Assign(Tegra::Texture::ComponentType::UNORM);
+        tic.a_type.Assign(Tegra::Texture::ComponentType::UNORM);
+        tic.header_version.Assign(Tegra::Texture::TICHeaderVersion::BlockLinear);
+        tic.texture_type.Assign(Tegra::Texture::TextureType::Texture2D);
+        tic.block_height.Assign(1);
+        tic.width_minus_one.Assign(63);
+        tic.height_minus_1.Assign(15);
+        tic.address_low = static_cast<u32>(address);
+        tic.address_high.Assign(static_cast<u32>(address >> 32));
+        return tic;
+    };
+    const std::array tics{make_tic(unwritten_gpu), make_tic(tiled_gpu), make_tic(target_gpu)};
+    device.WriteBlockUnsafe(tic_dev, tics.data(), sizeof(tics));
+
+    TestRuntime runtime;
+    Cache cache{runtime, device};
+    Tegra::Control::ChannelState channel{1};
+    channel.memory_manager = memory.get();
+    channel.Init(system, 0);
+    cache.CreateChannel(channel);
+    cache.BindToChannel(1);
+    auto& maxwell_regs = channel.payload->maxwell_3d.regs;
+    maxwell_regs.tex_header.address_high = static_cast<u32>(tic_gpu >> 32);
+    maxwell_regs.tex_header.address_low = static_cast<u32>(tic_gpu);
+    maxwell_regs.tex_header.limit = 2;
+    maxwell_regs.rt_control.count.Assign(1);
+    maxwell_regs.rt[0].address_high = static_cast<u32>(target_gpu >> 32);
+    maxwell_regs.rt[0].address_low = static_cast<u32>(target_gpu);
+    maxwell_regs.rt[0].format = Tegra::RenderTargetFormat::R8_UNORM;
+    auto& kepler_regs = channel.payload->kepler_compute.regs;
+    kepler_regs.tic.address_high = static_cast<u32>(tic_gpu >> 32);
+    kepler_regs.tic.address_low = static_cast<u32>(tic_gpu);
+    kepler_regs.tic.limit = 2;
+
+    const auto register_image = [&](GPUVAddr gpu_addr) {
+        const auto id = Access::FindOrInsert(cache, VideoCommon::ImageInfo{tics[0]}, gpu_addr);
+        Access::ClearFlag(cache, id, ImageFlagBits::CpuModified);
+        Access::GetImage(cache, id).scale_rating = 3;
+        return id;
+    };
+    const auto unwritten = register_image(unwritten_gpu);
+    Access::MarkUnwrittenSparse(cache, unwritten);
+    const auto tiled = register_image(tiled_gpu);
+    Access::SetFlag(cache, tiled, ImageFlagBits::SparseTiles);
+    Access::GetImage(cache, tiled).dirty_ranges = {{0, 0x100}};
+    const auto target = register_image(target_gpu);
+
+    const u64 old_sparse_low = Tegra::g_nx2_sparse_low.load();
+    const u64 old_sparse_high = Tegra::g_nx2_sparse_high.load();
+    Tegra::g_nx2_sparse_low.store(unwritten_gpu);
+    Tegra::g_nx2_sparse_high.store(tiled_gpu + image_span);
+    Tegra::Nx2SparseRegionCreated(unwritten_gpu, image_span, 0x1000);
+    Tegra::Nx2SparseRegionCreated(tiled_gpu, image_span, 0x1000);
+    SCOPE_EXIT {
+        Tegra::Nx2SparseRegionDestroyed(unwritten_gpu);
+        Tegra::Nx2SparseRegionDestroyed(tiled_gpu);
+        Tegra::g_nx2_sparse_low.store(old_sparse_low);
+        Tegra::g_nx2_sparse_high.store(old_sparse_high);
+    };
+    const bool old_ampere = Tegra::g_nx2_ampere.load();
+    SCOPE_EXIT {
+        Tegra::g_nx2_ampere.store(old_ampere);
+    };
+    Tegra::g_nx2_ampere.store(true);
+    const auto nx2_bit = [](DAddr addr) {
+        const u64 page = addr >> Tegra::Nx2WrittenPageBits;
+        return std::pair<std::atomic<u64>&, u64>{Tegra::g_nx2_gpu_written_pages[page / 64],
+                                                 u64{1} << (page % 64)};
+    };
+    for (const DAddr addr : {storage_dev, texel_dev}) {
+        auto [word, bit] = nx2_bit(addr);
+        word.fetch_and(~bit);
+    }
+    SCOPE_EXIT {
+        for (const DAddr addr : {storage_dev, texel_dev}) {
+            auto [word, bit] = nx2_bit(addr);
+            word.fetch_and(~bit);
+        }
+    };
+
+    FixtureRuntime buffer_runtime;
+    buffer_runtime.current_tick = 7;
+    auto buffers = std::make_unique<NativeFixtureCache>(device, buffer_runtime);
+    buffers->SetAddressSpace(*memory);
+    buffers->EnableChannelState();
+    auto buffer_maxwell = std::make_unique<Tegra::Engines::Maxwell3D>(*memory);
+    buffer_maxwell->dirty.flags.reset();
+    buffers->SetMaxwell3D(buffer_maxwell.get());
+
+    CopyCounter counter;
+    content_observer = &counter;
+    SCOPE_EXIT {
+        content_observer = nullptr;
+    };
+
+    const bool compute = GENERATE(true, false);
+    CAPTURE(compute);
+    auto& buffer_channel = buffers->Channel();
+    const VideoCommon::Binding storage{.device_addr = storage_dev, .size = 0x100};
+    std::array<ImageViewInOut, 3> views{
+        ImageViewInOut{.index = 0, .blacklist = true},
+        ImageViewInOut{.index = 1, .blacklist = true},
+        ImageViewInOut{.index = 2, .blacklist = false},
+    };
+    const auto configure = [&] {
+        cache.SynchronizeDescriptors(compute);
+        cache.FillImageViews(views, compute);
+        if (compute) {
+            buffers->UnbindComputeStorageBuffers();
+            buffers->UnbindComputeTextureBuffers();
+            buffer_channel.enabled_compute_storage_buffers = 1;
+            buffer_channel.written_compute_storage_buffers = 1;
+            buffer_channel.compute_storage_buffers[0] = storage;
+            buffers->BindComputeTextureBuffer(
+                0, texel_gpu, 0x100, VideoCore::Surface::PixelFormat::R32_UINT, true, true);
+            buffers->UpdateComputeBuffers();
+        } else {
+            buffers->UnbindGraphicsStorageBuffers(0);
+            buffers->UnbindGraphicsTextureBuffers(0);
+            buffer_channel.enabled_storage_buffers[0] = 1;
+            buffer_channel.written_storage_buffers[0] = 1;
+            buffer_channel.storage_buffers[0][0] = storage;
+            buffers->BindGraphicsTextureBuffer(
+                0, 0, texel_gpu, 0x100, VideoCore::Surface::PixelFormat::R32_UINT, true, true);
+            buffers->UpdateGraphicsBuffers(false);
+        }
+        if (!TexelBindingsLegal(*buffers, compute)) {
+            return false;
+        }
+        CommitImageViewsIfSplit(cache, views, compute);
+        if (compute) {
+            buffers->BindHostComputeBuffers();
+        } else {
+            buffers->BindHostStageBuffers(0);
+        }
+        for (const ImageViewInOut& view : views) {
+            if (view.blacklist) {
+                cache.MarkModification(cache.GetImageView(view.id).image_id);
+            }
+        }
+        return true;
+    };
+    const auto view_image = [&](size_t index) {
+        return cache.GetImageView(views[index].id).image_id;
+    };
+    const u64 unwritten_tick = Access::ModificationTick(cache, unwritten);
+    const u64 tiled_tick = Access::ModificationTick(cache, tiled);
+    const u64 target_tick = Access::ModificationTick(cache, target);
+    REQUIRE(Tegra::Nx2SparseUnwritten(unwritten_gpu, image_span));
+    REQUIRE(Tegra::Nx2SparseUnwritten(tiled_gpu, image_span));
+
+    SECTION("a rejected texel binding prepares no image and marks no buffer") {
+        buffer_runtime.reject_texel = true;
+        CHECK_FALSE(configure());
+        CHECK(Tegra::Nx2SparseUnwritten(unwritten_gpu, image_span));
+        CHECK(Tegra::Nx2SparseUnwritten(tiled_gpu, image_span));
+        CHECK(view_image(0) == unwritten);
+        CHECK(Access::HasFlag(cache, unwritten, ImageFlagBits::UnwrittenSparse));
+        CHECK(Access::HasFlag(cache, unwritten, ImageFlagBits::Registered));
+        CHECK_FALSE(Access::HasFlag(cache, unwritten, ImageFlagBits::Remapped));
+        CHECK_FALSE(Access::HasFlag(cache, unwritten, ImageFlagBits::CpuModified));
+        CHECK(view_image(1) == tiled);
+        CHECK(Access::HasFlag(cache, tiled, ImageFlagBits::SparseTiles));
+        CHECK(Access::GetImage(cache, tiled).tile_binds == 0);
+        CHECK(Access::GetImage(cache, tiled).dirty_ranges.size() == 1);
+        CHECK(view_image(2) == target);
+        CHECK(counter.copies == 0);
+        CHECK(counter.uploads == 0);
+        CHECK(Access::GetImage(cache, unwritten).scale_rating == 3);
+        CHECK(Access::GetImage(cache, tiled).scale_rating == 3);
+        CHECK(Access::ModificationTick(cache, unwritten) == unwritten_tick);
+        CHECK(Access::ModificationTick(cache, tiled) == tiled_tick);
+        CHECK(Access::ModificationTick(cache, target) == target_tick);
+        const auto storage_id = compute ? buffer_channel.compute_storage_buffers[0].buffer_id
+                                        : buffer_channel.storage_buffers[0][0].buffer_id;
+        const auto texel_id = compute ? buffer_channel.compute_texture_buffers[0].buffer_id
+                                      : buffer_channel.texture_buffers[0][0].buffer_id;
+        CHECK(buffers->BoundBufferById(storage_id).getWriteTick() == 0);
+        CHECK(buffers->BoundBufferById(texel_id).getWriteTick() == 0);
+        CHECK(buffer_runtime.storage_binds.empty());
+        CHECK(buffer_runtime.texel_formats.empty());
+        CHECK_FALSE(buffers->HasUncommittedFlushes());
+        CHECK_FALSE(buffers->IsRegionGpuModified(storage_dev, 0x100));
+        CHECK_FALSE(buffers->IsRegionGpuModified(texel_dev, 0x100));
+        for (const DAddr addr : {storage_dev, texel_dev}) {
+            auto [word, bit] = nx2_bit(addr);
+            CHECK((word.load() & bit) == 0);
+        }
+    }
+
+    SECTION("an accepted binding prepares the written images after validation") {
+        runtime.created_image_flags = ImageFlagBits::SparseTiles;
+        REQUIRE(configure());
+        CHECK_FALSE(Access::HasFlag(cache, view_image(0), ImageFlagBits::SparseTiles));
+        CHECK_FALSE(Tegra::Nx2SparseUnwritten(unwritten_gpu, image_span));
+        CHECK_FALSE(Tegra::Nx2SparseUnwritten(tiled_gpu, image_span));
+        CHECK(Access::HasFlag(cache, view_image(0), ImageFlagBits::Registered));
+        CHECK_FALSE(Access::HasFlag(cache, view_image(0), ImageFlagBits::UnwrittenSparse));
+        CHECK(view_image(1) == tiled);
+        CHECK_FALSE(Access::HasFlag(cache, tiled, ImageFlagBits::SparseTiles));
+        CHECK(Access::GetImage(cache, tiled).tile_binds == 1);
+        CHECK(Access::GetImage(cache, tiled).dirty_ranges.empty());
+        CHECK(Access::GetImage(cache, tiled).scale_rating == 0);
+        CHECK(Access::ModificationTick(cache, tiled) > tiled_tick);
+        CHECK(Access::ModificationTick(cache, target) == target_tick);
+        CHECK(Access::GetImage(cache, target).scale_rating == 3);
+        CHECK((view_image(2) == target) == compute);
+        CHECK(counter.copies == (compute ? 0 : 1));
+        CHECK(buffer_runtime.storage_binds.size() == 1);
+        CHECK(buffers->IsRegionGpuModified(storage_dev, 0x100));
     }
 }

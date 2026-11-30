@@ -6,6 +6,9 @@
 
 #pragma once
 
+#include <memory>
+#include <vector>
+
 #include "common/polyfill_thread.h"
 #include "core/hle/service/sm/sm.h"
 
@@ -17,7 +20,12 @@ class Services final {
 public:
     explicit Services(std::shared_ptr<SM::ServiceManager>& sm, Core::System& system,
                       std::stop_token token);
-    ~Services() = default;
+    ~Services();
+
+private:
+    Kernel::KernelCore& kernel;
+    std::shared_ptr<SM::ServiceManager> service_manager;
+    std::vector<std::jthread> host_threads;
 };
 
 } // namespace Service

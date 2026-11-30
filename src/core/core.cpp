@@ -497,9 +497,8 @@ struct System::Impl {
         // service manager, and the timer thread keeps running during shutdown.
         cheat_engine.reset();
         kernel.SuspendEmulation(true);
-        kernel.CloseServices();
-        kernel.ShutdownCores();
         services.reset();
+        kernel.ShutdownCores();
         service_manager.reset();
         ORCHID_TEST_SEAM("shutdown:service-manager-reset");
         fs_controller.Reset();

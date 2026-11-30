@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <chrono>
 #include <tuple>
 #include "common/assert.h"
 #include "common/scope_exit.h"
@@ -19,6 +20,7 @@
 #include "core/hle/kernel/k_session.h"
 #include "core/hle/kernel/k_thread.h"
 #include "core/hle/kernel/kernel.h"
+#include "core/hle/kernel/svc.h"
 #include "core/hle/result.h"
 #include "core/hle/service/cmif_types.h"
 #include "core/hle/service/hle_ipc.h"
@@ -50,6 +52,27 @@ ServiceManager::~ServiceManager() {
     }
 }
 
+void ServiceManager::Close() {
+    std::scoped_lock lk{lock};
+    closed = true;
+    registration.notify_all();
+}
+
+void ServiceManager::WaitForRegistration(std::unique_lock<std::mutex>& registration_lock) const {
+    if (!Kernel::GetCurrentThread(kernel).IsDummyThread()) {
+        using namespace std::literals::chrono_literals;
+        registration_lock.unlock();
+        Kernel::Svc::SleepThread(kernel.System(),
+                                 std::chrono::duration_cast<std::chrono::nanoseconds>(100ms).count());
+        registration_lock.lock();
+        return;
+    }
+    if (closed) {
+        throw ServiceManagerClosed{};
+    }
+    registration.wait(registration_lock);
+}
+
 void ServiceManager::InvokeControlRequest(HLERequestContext& context) {
     controller_interface->InvokeRequest(context);
 }
@@ -79,6 +102,7 @@ Result ServiceManager::RegisterService(Kernel::KServerPort** out_server_port, st
 
     service_ports.emplace(name, std::addressof(port->GetClientPort()));
     registered_services.emplace(name, handler);
+    registration.notify_all();
     if (deferral_event) {
         deferral_event->Signal(kernel);
     }

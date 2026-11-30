@@ -232,11 +232,8 @@ struct KernelCore::Impl {
 
     void CloseServices() {
         // Ensures all servers gracefully shutdown.
-        {
-            std::scoped_lock registration_lock{service_registration_lock};
-            services_closed = true;
-        }
         std::scoped_lock lk{server_lock};
+        services_closed = true;
         server_managers.clear();
     }
 
@@ -826,7 +823,6 @@ struct KernelCore::Impl {
     ::Common::unordered_set<KAutoObject*> registered_in_use_objects;
 
     std::mutex server_lock;
-    std::mutex service_registration_lock;
     bool services_closed{};
     std::vector<std::unique_ptr<Service::ServerManager>> server_managers;
 
@@ -1037,7 +1033,7 @@ void KernelCore::RunServer(std::unique_ptr<Service::ServerManager>&& server_mana
 
     {
         std::scoped_lock lk{impl->server_lock};
-        if (impl->is_shutting_down) {
+        if (impl->services_closed) {
             return;
         }
 
@@ -1045,15 +1041,6 @@ void KernelCore::RunServer(std::unique_ptr<Service::ServerManager>&& server_mana
     }
 
     manager->LoopProcess();
-}
-
-bool KernelCore::RegisterWhileServicesOpen(const std::function<void()>& registration) {
-    std::scoped_lock lk{impl->service_registration_lock};
-    if (impl->services_closed) {
-        return false;
-    }
-    registration();
-    return true;
 }
 
 u32 KernelCore::CreateNewObjectID() {

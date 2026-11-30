@@ -105,6 +105,8 @@ ServerManager::ServerManager(Core::System& system)
     // Link to holder.
     m_wakeup_holder.emplace(std::addressof(m_wakeup_event->GetReadableEvent()));
     m_wakeup_holder->LinkToMultiWait(std::addressof(m_deferred_list));
+
+    m_stopped.Set();
 }
 
 ServerManager::~ServerManager() {
@@ -148,7 +150,12 @@ ServerManager::~ServerManager() {
 }
 
 void ServerManager::RunServer(std::unique_ptr<ServerManager>&& server_manager) {
+    auto& stopped = server_manager->m_stopped;
+    stopped.Reset();
     server_manager->m_system.RunServer(std::move(server_manager));
+    if (server_manager) {
+        stopped.Set();
+    }
 }
 
 Result ServerManager::RegisterSession(Kernel::KServerSession* server_session,
@@ -179,12 +186,8 @@ Result ServerManager::RegisterNamedService(const std::string& service_name,
     // Add the new server to sm: and get the moved server port.
     Kernel::KServerPort* server_port{};
     ORCHID_TEST_SEAM("register:" + service_name);
-    if (!m_system.Kernel().RegisterWhileServicesOpen([&] {
-            R_ASSERT(m_system.ServiceManager().RegisterService(
-                std::addressof(server_port), service_name, max_sessions, handler_factory));
-        })) {
-        R_SUCCEED();
-    }
+    R_ASSERT(m_system.ServiceManager().RegisterService(std::addressof(server_port), service_name,
+                                                       max_sessions, handler_factory));
 
     // We are taking ownership of the server port, so don't open it.
     auto* server = new Port(m_system.Kernel(), server_port, std::move(handler_factory));

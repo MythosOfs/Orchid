@@ -1,41 +1,74 @@
-# 0022. Service registration closes with `CloseServices`
+# 0022. `Services` owns and joins its host service threads
 
-Status: accepted, 2026-11-30.
+Status: accepted, 2026-11-30. Replaces the registration gate from review round R4.
 
 ## Context
 
 `Services` starts the host-core service processes (audio, FS, ldn, nvservices, bsdsocket, vi,
-nx2:gsv) on detached host threads. Each builds a `ServerManager`, registers its named services
-through `System::ServiceManager()` and then hands the manager to `KernelCore::RunServer`.
-`ShutdownMainProcess` can start before a slow thread got that far: it calls
-`kernel.CloseServices()`, `ShutdownCores()`, then resets `services` and `service_manager`. A thread
-that registered after that dereferenced the reset `service_manager` (null, the crash at offset
-0x28 is the `ServiceManager` lock). A cold start followed by an immediate shutdown hits this; in the
-tests it was `[system-load]` "NX: a cold start publishes the native extras to the frontend slot",
-which crashed (SIGSEGV after its assertions passed) in the seed 756319405 order of review R4
-whenever earlier tests changed the timing.
+nx2:gsv) on host threads. Each builds a `ServerManager`, constructs its service objects, registers
+named services through `System::ServiceManager()` and hands the manager to `KernelCore::RunServer`.
+Some constructors look up other services with a blocking `GetService` (audctl waits for `set:sys`,
+the vi container for `dispdrv` and `nvdrv:s`).
 
-Joining the host threads instead does not work: a thread waiting in
-`ServiceManager::GetService(name, true)` sleeps through `Svc::SleepThread`, and after
-`SuspendEmulation` and `ShutdownCores` nothing wakes it, so the join hangs (audio waiting for
-`set:sys`, vi for `dispdrv` when no guest core ever ran).
+Until R5 these threads were detached. `ShutdownMainProcess` could reset `service_manager`, shut the
+kernel down and even start the next kernel while a slow thread was still on its way to `RunServer`.
+Review R5 reproduced every variant with a timing probe (now the `[service_lifetime]` tests):
+
+- audio held before audctl, vi held before its container: after `service_manager.reset()` the
+  constructor's `GetService` dereferences the null service manager (SIGSEGV at 0x28,
+  `sm.h:72`).
+- nvservices held past `kernel.Shutdown()`: its manager lands in `server_managers` of a kernel that
+  has already freed its objects; `~KernelCore` then destroys it and `~ServerManager` signals a freed
+  `KEvent` (`server_manager.cpp:118`).
+- nvservices held into the next `kernel.Initialize()`: the reopened registration lets the stale
+  thread register into a service manager that does not exist yet (`sm.cpp:68`).
+
+The R4 gate (`RegisterWhileServicesOpen`) covered only the registration call itself, so every other
+access of a late thread stayed open. Joining the threads failed in R4 because a thread waiting in a
+blocking `GetService` slept in `Svc::SleepThread`, which nothing wakes after `SuspendEmulation`.
+Eden has the same detached threads and the same sleep loop, so there was nothing to port.
 
 ## Decision
 
-`KernelCore::RegisterWhileServicesOpen` runs a registration under its own mutex unless
-`CloseServices` has marked the services closed; `ServerManager::RegisterNamedService` registers
-through it and skips the port when the services are closed. `CloseServices` sets the mark under the
-same mutex before it clears the server managers, so a registration either finishes before the
-close or does not touch the service manager at all. `KernelCore::Initialize` reopens registration
-for the next load. A late manager still reaches `RunServer`, which keeps it until
-`kernel.Shutdown()` closes the services again, as before.
+`Services` owns the host threads as `std::jthread`s and joins them in its destructor, so no host
+service thread outlives `Services`. `ShutdownMainProcess` destroys `services` right after
+`SuspendEmulation` and before `ShutdownCores`, `service_manager.reset()` and `kernel.Shutdown()`.
+`~Services` makes every thread finish:
+
+1. `ServiceManager::Close()` marks the service manager closed and wakes every blocked lookup.
+   A blocking `GetService` on a host (dummy) thread waits on a condition variable that
+   `RegisterService` and `Close` notify, and throws `ServiceManagerClosed` once the manager is
+   closed. The host thread wrapper in `Services` catches it and ends the thread. Guest threads keep
+   the `SleepThread` loop: they are stopped with their cores and never joined.
+2. `KernelCore::CloseServices()` marks the services closed and destroys the running server
+   managers, which stops their loops. From then on `KernelCore::RunServer` refuses new managers,
+   under the same `server_lock`, until the next `KernelCore::Initialize`.
+3. The threads are joined. A thread that was still constructing services finishes against a live
+   but closed service manager and a live kernel; its `RunServer` is refused and it returns.
+
+A manager that never loops must not wait for its loop: the `ServerManager` constructor sets
+`m_stopped`, so a manager destroyed by an exception unwind or after a refused `RunServer` does not
+block. `ServerManager::RunServer` clears `m_stopped` before it hands the manager to the kernel and
+sets it again when the kernel refused the manager. It can tell the two apart because
+`KernelCore::RunServer` moves from the pointer only when it accepts the manager.
+
+Because no host service thread survives `~Services`, `KernelCore::Initialize` can reopen
+`RunServer` for the next load without a race.
 
 ## Consequences
 
-- The threads stay detached. A thread parked in a blocking `GetService` at shutdown never wakes and
-  leaks as before; a thread that runs service code other than registration after the reset (for
-  example a constructor that calls `System::ServiceManager()` late) is not covered.
-- Test: `[service_registration]` registers through a `ServerManager` after `CloseServices` with no
-  service manager (a null dereference without the gate) and checks that the next
-  `KernelCore::Initialize` reopens registration. The timing-dependent check is the full suite in the
-  seed 756319405 order, which crashed at `nx_archive.cpp:400` without the gate.
+- `Services` must be destroyed through `ShutdownMainProcess` (after `SuspendEmulation`, with the
+  kernel still running). The join waits for every host service thread; a service handler that
+  blocks on something other than a service lookup or its server loop would hang the shutdown.
+- A blocking `GetService` from any other host thread (frontend, applet threads) after `Close`
+  throws `ServiceManagerClosed` instead of sleeping forever. Only the `Services` host threads catch
+  it.
+- Guest-core service processes and host threads that are not started by `Services` are not
+  joined; they end with the kernel as before.
+- `g_nx2_gsv_server` (nx2:gsv) is cleared in `~ServerManager` as before; a manager refused by
+  `RunServer` clears it the same way.
+- Tests: `[service_lifetime]` (`nx_archive.cpp`) holds one host thread through the test seam
+  (`core/test_seam.h`, compiled only with `YUZU_TESTS`) until a shutdown stage and requires the
+  thread to exit before `service_manager.reset()`; all four cases crash without this decision.
+  `[service_registration]` checks that a refused or never-run manager is destroyed without waiting
+  and that a blocking host-thread lookup wakes on registration and on `Close`.

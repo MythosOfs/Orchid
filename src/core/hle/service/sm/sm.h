@@ -6,7 +6,7 @@
 
 #pragma once
 
-#include <chrono>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -14,7 +14,6 @@
 #include <concepts>
 
 #include "core/hle/kernel/k_port.h"
-#include "core/hle/kernel/svc.h"
 #include "core/hle/result.h"
 #include "core/hle/service/service.h"
 
@@ -33,6 +32,8 @@ class SessionRequestHandler;
 namespace Service::SM {
 
 class Controller;
+
+struct ServiceManagerClosed {};
 
 /// Interface to "sm:" service
 class SM final : public ServiceFramework<SM> {
@@ -74,19 +75,15 @@ public:
         if (it == registered_services.end() && !block) {
             LOG_DEBUG(Service, "Can't find service: {}", name);
             return nullptr;
-        } else if (block) {
-            using namespace std::literals::chrono_literals;
-            while (it == registered_services.end()) {
-                l.unlock();
-                Kernel::Svc::SleepThread(
-                    kernel.System(),
-                    std::chrono::duration_cast<std::chrono::nanoseconds>(100ms).count());
-                l.lock();
-                it = registered_services.find(name);
-            }
+        }
+        while (it == registered_services.end()) {
+            WaitForRegistration(l);
+            it = registered_services.find(name);
         }
         return std::static_pointer_cast<T>(it->second());
     }
+
+    void Close();
 
     void InvokeControlRequest(HLERequestContext& context);
 
@@ -95,6 +92,8 @@ public:
     }
 
 private:
+    void WaitForRegistration(std::unique_lock<std::mutex>& registration_lock) const;
+
     std::shared_ptr<SM> sm_interface;
     std::unique_ptr<Controller> controller_interface;
 
@@ -102,6 +101,8 @@ private:
     mutable std::mutex lock;
     ::Common::unordered_map<std::string, SessionRequestHandlerFactory> registered_services;
     ::Common::unordered_map<std::string, Kernel::KClientPort*> service_ports;
+    mutable std::condition_variable registration;
+    bool closed{};
 
     /// Kernel context
     Kernel::KernelCore& kernel;

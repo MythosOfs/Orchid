@@ -74,8 +74,19 @@
 namespace Service {
 
 Services::Services(std::shared_ptr<SM::ServiceManager>& sm, Core::System& system,
-                   std::stop_token token) {
-    auto& kernel = system.Kernel();
+                   std::stop_token token)
+    : kernel{system.Kernel()}, service_manager{sm} {
+    const auto run_on_host_core = [this](std::string name, std::function<void()> service) {
+        host_threads.push_back(kernel.RunOnHostCoreProcess(
+            std::string{name}, [name, body = std::move(service)] {
+                ORCHID_TEST_SEAM("host-thread:" + name);
+                try {
+                    body();
+                } catch (const SM::ServiceManagerClosed&) {
+                }
+                ORCHID_TEST_SEAM("host-thread-exit:" + name);
+            }));
+    };
 
     system.GetFileSystemController().CreateFactories(*system.GetFilesystem(), false);
 
@@ -97,18 +108,10 @@ Services::Services(std::shared_ptr<SM::ServiceManager>& sm, Core::System& system
         {"nvservices", &Nvidia::LoopProcess},
         {"bsdsocket",  &Sockets::LoopProcess},
     })
-        kernel.RunOnHostCoreProcess(std::string(e.first), [&system, f = e.second, name = std::string(e.first)] {
-            ORCHID_TEST_SEAM("host-thread:" + name);
-            f(system);
-            ORCHID_TEST_SEAM("host-thread-exit:" + name);
-        }).detach();
-    kernel.RunOnHostCoreProcess("vi",         [&, token] {
-        ORCHID_TEST_SEAM("host-thread:vi");
-        VI::LoopProcess(system, token);
-        ORCHID_TEST_SEAM("host-thread-exit:vi");
-    }).detach();
+        run_on_host_core(std::string(e.first), [&system, f = e.second] { f(system); });
+    run_on_host_core("vi", [&, token] { VI::LoopProcess(system, token); });
     // Switch 2 graphics system sessions (vi2 presents wait for GPU fences and vblanks there).
-    kernel.RunOnHostCoreProcess("nx2:gsv",    [&system] { RunNx2GsvServer(system); }).detach();
+    run_on_host_core("nx2:gsv", [&system] { RunNx2GsvServer(system); });
     // Avoid cold clones of lambdas -- succintly
     for (auto const& e : std::vector<std::pair<std::string_view, void (*)(Core::System&)>>{
         {"sm",         &SM::LoopProcess},
@@ -167,6 +170,13 @@ Services::Services(std::shared_ptr<SM::ServiceManager>& sm, Core::System& system
         {"gpio",        &GPIO::LoopProcess},
     })
         kernel.RunOnGuestCoreProcess(std::string(e.first), [&system, f = e.second] { f(system); });
+}
+
+Services::~Services() {
+    service_manager->Close();
+    kernel.CloseServices();
+    ORCHID_TEST_SEAM("shutdown:joining-host-service-threads");
+    host_threads.clear();
 }
 
 } // namespace Service

@@ -120,7 +120,7 @@ inline void SetStarFoxRecommendedSettings(Values& settings) {
     }
 }
 
-inline void SetYoshiMysteriousBookRecommendedSettings(Values& settings) {
+inline void SetReactiveFlushingRecommendedSettings(Values& settings) {
     Detail::SetSwitch2BaseSettings(settings);
     const auto session = Detail::SessionSetter();
     // Loading a save stalls with 2162-0001 without reactive flushing: 7 of 7 runs with two
@@ -140,10 +140,10 @@ inline constexpr GamePreset GamePresets[] = {
     {HyruleWarriorsAgeOfImprisonmentProgramId, "Hyrule Warriors: Age of Imprisonment",
      SetHyruleWarriorsRecommendedSettings},
     {KirbyAirRidersProgramId, "Kirby Air Riders", Detail::SetSwitch2BaseSettings},
-    {PokemonPokopiaProgramId, "Pokemon Pokopia", Detail::SetSwitch2BaseSettings},
+    {PokemonPokopiaProgramId, "Pokemon Pokopia", SetReactiveFlushingRecommendedSettings},
     {StarFoxProgramId, "Star Fox", SetStarFoxRecommendedSettings},
     {YoshiMysteriousBookProgramId, "Yoshi and the Mysterious Book",
-     SetYoshiMysteriousBookRecommendedSettings},
+     SetReactiveFlushingRecommendedSettings},
     {SuperMarioBrosWonderProgramId, "Super Mario Bros. Wonder", Detail::SetGraphicsBaseSettings},
     {KirbyForgottenLandProgramId, "Kirby and the Forgotten Land", Detail::SetGraphicsBaseSettings},
 };

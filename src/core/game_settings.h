@@ -54,6 +54,7 @@ enum class TitleID : std::uint64_t {
     XenobladeChroniclesDENintendoSwitch2Edition = 0x0400FF500E34A001ULL,
     SuperMarioBrosWonderNintendoSwitch2Edition = 0x040015100B514001ULL,
     KirbyForgottenLandNintendoSwitch2Edition = 0x04004D300C5AE001ULL,
+    PokemonPokopia = 0x0400A3A01EE4C000ULL,
 };
 
 struct EnvironmentInfo {

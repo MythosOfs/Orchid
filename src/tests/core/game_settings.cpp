@@ -157,7 +157,7 @@ TEST_CASE("Orbitals uses coherent native defaults while preserving custom settin
     }
 }
 
-TEST_CASE("Yoshi keeps reactive flushing unless the game's own setting turns it off",
+TEST_CASE("Yoshi and Pokopia keep reactive flushing unless the game's own setting turns it off",
           "[game_settings]") {
     auto& reactive = Settings::values.use_reactive_flushing;
     SettingSnapshot saved_reactive{reactive};
@@ -169,27 +169,27 @@ TEST_CASE("Yoshi keeps reactive flushing unless the game's own setting turns it 
     reactive.SetValue(false);
     FakeWindow window;
     FakeRenderer renderer{window};
-    constexpr u64 yoshi = 0x0400245021D2C000ULL;
+    const u64 title = GENERATE(0x0400245021D2C000ULL, 0x0400A3A01EE4C000ULL);
 
     SECTION("An inherited global off is overridden at boot and after the properties dialog") {
-        Core::GameSettings::LoadEarlyOverrides(yoshi);
+        Core::GameSettings::LoadEarlyOverrides(title);
         CHECK(reactive.GetValue());
         CHECK_FALSE(reactive.UsingGlobal());
         CHECK_FALSE(reactive.GetValue(true));
         reactive.SetGlobal(true);
-        Core::GameSettings::LoadOverrides(yoshi, renderer);
+        Core::GameSettings::LoadOverrides(title, renderer);
         CHECK(reactive.GetValue());
         CHECK_FALSE(reactive.GetValue(true));
     }
     SECTION("An explicit per-game choice remains authoritative") {
         reactive.SetGlobal(false);
         reactive.SetValue(false);
-        Core::GameSettings::LoadEarlyOverrides(yoshi);
-        Core::GameSettings::LoadOverrides(yoshi, renderer);
+        Core::GameSettings::LoadEarlyOverrides(title);
+        Core::GameSettings::LoadOverrides(title, renderer);
         CHECK_FALSE(reactive.GetValue());
     }
     SECTION("A different title retains its inherited setting") {
-        Core::GameSettings::LoadEarlyOverrides(yoshi + 0x1000);
+        Core::GameSettings::LoadEarlyOverrides(title + 0x1000);
         CHECK_FALSE(reactive.GetValue());
         CHECK(reactive.UsingGlobal());
     }

@@ -23,3 +23,4 @@ Decisions and facts the code cannot show. Code in `src/` carries no comments ([0
 | [0017](0017-switch-2-guest-counter-rate.md) | Switch 2 guest counter rate across CPU clock settings |
 | [0019](0019-switch-2-edition-program-selection.md) | Switch 2 Edition restarts, program indices and loose or packed update data |
 | [0023](0023-cubeb-recovery-clock-and-watchdog-test-seam.md) | Cubeb recovery clock and the watchdog test seam |
+| [0024](0024-reactive-flushing-per-title.md) | Titles that keep reactive flushing on instead of read traps (Yoshi, Kirby, Pokopia) |

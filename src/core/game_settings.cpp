@@ -162,6 +162,13 @@ void LoadEarlyOverrides(std::uint64_t program_id) {
             // Loading a save stalls with 2162-0001 without reactive flushing (issue 181).
             OverrideIfGlobal(Settings::values.use_reactive_flushing, true);
             break;
+        case TitleID::PokemonPokopia:
+            if (Settings::values.use_reactive_flushing.UsingGlobal() &&
+                !Settings::values.use_reactive_flushing.GetValue()) {
+                LOG_INFO(Core, "Pokopia: reactive flushing on (read traps miss GPU writes)");
+            }
+            OverrideIfGlobal(Settings::values.use_reactive_flushing, true);
+            break;
         default:
             break;
     }

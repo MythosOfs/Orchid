@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <optional>
 #include <utility>
@@ -55,6 +56,13 @@ NCA::NCA(VirtualFile file_, const NCA* base_nca, bool allow_missing_base)
 
     reader = std::make_shared<NcaReader>();
     if (Result rc = reader->Initialize(file, GetCryptoConfiguration(), GetNcaCompressionConfiguration()); R_FAILED(rc)) {
+        if (u32 magic{}; file->ReadObject(&magic, offsetof(NcaHeader, magic)) == sizeof(magic) &&
+                         magic == NcaHeader::MagicSwitch2) {
+            LOG_ERROR(Loader, "Cannot read {}: Switch 2 NCA format (NHR0), not supported yet",
+                      file->GetName());
+            status = Loader::ResultStatus::ErrorSwitch2NcaFormat;
+            return;
+        }
         status = !keys.HasKey(Core::Crypto::S256KeyType::Header) && IsUnreadablePlaintextHeader(file)
                      ? Loader::ResultStatus::ErrorMissingHeaderKey
                      : Loader::ResultStatus::ErrorBadNCAHeader;

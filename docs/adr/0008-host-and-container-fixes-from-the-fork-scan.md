@@ -106,6 +106,12 @@ a qlaunch only when its NCA reads with the installed keys: Switch 2 first, then 
 neither it tells an empty NAND apart from NCA files that do not index or read. That state covers
 missing or mismatched keys (without keys the firmware CNMTs do not index at all) and an interrupted
 install (the installer deletes the old registered files before copying), so the warning names both.
+Switch 2 firmware NCAs carry the plaintext magic `NHR0` at 0x200 (all 299 files of the 23.0.1
+dump: `NHR0`, u32 1, then zeros to 0x20F; the rest is encrypted with an unpublished scheme). No
+public parser exists, so keys cannot make them readable. `NCA` reports `ErrorSwitch2NcaFormat`
+for that magic with or without the header key, and a NAND holding such a file is its own Home Menu
+state: the warning and the firmware install say the format is not supported yet and point to
+Switch 1 firmware with its keys instead of asking for Switch 2 keys.
 The NCA check is archive-level: a qlaunch whose PartitionFS fails to parse still counts. The Home Menu
 entry stays enabled so it can explain this. The Switch 1 Home Menu cannot start Switch 2 games
 (`application_creator.cpp`), so Orchid asks first. The question is a nested event loop in which a

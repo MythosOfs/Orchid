@@ -82,6 +82,8 @@ struct NcaHeader {
     // None), as produced by game converters and stored in NX archives.
     static constexpr u32 MagicDecrypted = Common::MakeMagic('D', 'N', 'C', 'A');
 
+    static constexpr u32 MagicSwitch2 = Common::MakeMagic('N', 'H', 'R', '0');
+
     static constexpr u32 Magic = Magic3;
 
     static constexpr std::size_t Size = 1_KiB;

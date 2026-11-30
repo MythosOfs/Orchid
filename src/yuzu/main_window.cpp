@@ -4689,29 +4689,37 @@ void MainWindow::LaunchFirmwareApplet(u64 raw_program_id,
             if (QMessageBox::question(
                     this, tr("Switch 2 Home Menu missing"),
                     tr("The installed firmware has no readable Switch 2 Home Menu. The Switch 1 "
-                       "Home Menu cannot start Switch 2 games. Install your Switch 2 console's "
-                       "keys with Tools > Install Decryption Keys and its firmware with Tools > "
-                       "Install Firmware to use the Switch 2 Home Menu.\n\n"
+                       "Home Menu cannot start Switch 2 games.\n\n"
                        "Start the Switch 1 Home Menu anyway?"),
                     QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes) {
                 LaunchFirmwareApplet(raw_program_id, cabinet_mode, true);
             }
+            return;
+        case FirmwareManager::HomeMenu::Switch2Format:
+            QMessageBox::warning(
+                this, tr("Switch 2 firmware not supported yet"),
+                tr("The installed firmware uses the Switch 2 format (NHR0). Orchid cannot read it "
+                   "yet, with or without decryption keys, so the Switch 2 Home Menu cannot start. "
+                   "The Switch 1 Home Menu runs with Switch 1 firmware: install its prod.keys with "
+                   "Tools > Install Decryption Keys, then the firmware with Tools > Install "
+                   "Firmware."));
             return;
         case FirmwareManager::HomeMenu::Unreadable:
             QMessageBox::warning(
                 this, tr("Firmware cannot be read"),
                 tr("Orchid cannot read a Home Menu from the installed firmware files. Either the "
                    "decryption keys are missing or do not match the firmware, or the firmware is "
-                   "incomplete. Install the keys from the same Switch 2 console with Tools > "
-                   "Install Decryption Keys, then install its firmware again with Tools > Install "
-                   "Firmware."));
+                   "incomplete. Install the prod.keys from the console the firmware came from with "
+                   "Tools > Install Decryption Keys, then install the firmware again with Tools > "
+                   "Install Firmware."));
             return;
         case FirmwareManager::HomeMenu::Missing:
             QMessageBox::warning(
                 this, tr("No firmware available"),
-                tr("The Home Menu needs Switch 2 firmware. Install your Switch 2 console's keys "
-                   "with Tools > Install Decryption Keys, then its firmware with Tools > Install "
-                   "Firmware."));
+                tr("No firmware is installed. Switch 2 firmware (NHR0) is not supported yet, with "
+                   "or without keys. The Switch 1 Home Menu runs with Switch 1 firmware: install "
+                   "its prod.keys with Tools > Install Decryption Keys, then the firmware with "
+                   "Tools > Install Firmware."));
             return;
         }
     }

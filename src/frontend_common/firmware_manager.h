@@ -84,6 +84,7 @@ inline bool CheckFirmwarePresence(Core::System &system)
 enum class HomeMenu {
     Switch2,
     Switch1,
+    Switch2Format,
     Unreadable,
     Missing,
 };

@@ -165,6 +165,7 @@ enum class ResultStatus : u16 {
     ErrorIntegrityVerificationFailed,
     ErrorNUPBadFormat,
     ErrorNUPNoBasePackage,
+    ErrorSwitch2NcaFormat,
 };
 
 std::string GetResultStatusString(ResultStatus status);

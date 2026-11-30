@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
+#include <array>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -60,6 +63,15 @@ std::vector<u8> PlaintextHeader(u32 magic, u32 sdk_addon_version) {
     header.magic = magic;
     header.sdk_addon_version = sdk_addon_version;
     std::memcpy(bytes.data(), &header, sizeof(header));
+    return bytes;
+}
+
+std::vector<u8> Switch2Header() {
+    std::vector<u8> bytes(0xC00);
+    std::mt19937 random{153};
+    std::ranges::generate(bytes, [&random] { return static_cast<u8>(random()); });
+    constexpr std::array<u8, 16> prefix{'N', 'H', 'R', '0', 1};
+    std::ranges::copy(prefix, bytes.begin() + 0x200);
     return bytes;
 }
 
@@ -198,6 +210,11 @@ TEST_CASE("NCA asks for the header key only when the header needs it", "[core][f
         CHECK(StatusOf(PlaintextHeader(NcaHeader::MagicDecrypted, 0x000C0000)) ==
               Loader::ResultStatus::Success);
     }
+}
+
+TEST_CASE("A Switch 2 NCA is reported as an unsupported format with or without keys",
+          "[core][file_sys][nca_header_key]") {
+    CHECK(StatusOf(Switch2Header()) == Loader::ResultStatus::ErrorSwitch2NcaFormat);
 }
 
 TEST_CASE("NSP launch reports the missing header key of its metadata NCA",
@@ -411,7 +428,15 @@ TEST_CASE("Firmware version comes from the first readable SystemVersion", "[home
 
 TEST_CASE("Home Menu state names the readable Home Menu and keeps Switch 1 applets separate",
           "[home-menu]") {
-    enum Nand { Empty, Garbage, Switch2Only, Switch1Only, Both, Switch2UnreadableWithSwitch1 };
+    enum Nand {
+        Empty,
+        Garbage,
+        Switch2Only,
+        Switch1Only,
+        Both,
+        Switch2UnreadableWithSwitch1,
+        Switch2Format,
+    };
     const auto [nand, expected, switch1_applets] =
         GENERATE(table<Nand, FirmwareManager::HomeMenu, bool>({
             {Empty, FirmwareManager::HomeMenu::Missing, false},
@@ -420,12 +445,22 @@ TEST_CASE("Home Menu state names the readable Home Menu and keeps Switch 1 apple
             {Switch1Only, FirmwareManager::HomeMenu::Switch1, true},
             {Both, FirmwareManager::HomeMenu::Switch2, true},
             {Switch2UnreadableWithSwitch1, FirmwareManager::HomeMenu::Switch1, true},
+            {Switch2Format, FirmwareManager::HomeMenu::Switch2Format, false},
         }));
     ScopedSystemTestContext environment;
     const auto registered = SystemRegistered();
     if (nand == Garbage) {
         std::ofstream{registered / "000102030405060708090a0b0c0d0e0f.nca", std::ios::binary}
             << std::string(0xC00, '\xA5');
+    }
+    if (nand == Switch2Format) {
+        for (const auto* name : {"000102030405060708090a0b0c0d0e0f.nca",
+                                 "101112131415161718191a1b1c1d1e1f.cnmt.nca"}) {
+            const auto header = Switch2Header();
+            std::ofstream{registered / name, std::ios::binary}.write(
+                reinterpret_cast<const char*>(header.data()),
+                static_cast<std::streamsize>(header.size()));
+        }
     }
     if (nand == Switch2Only || nand == Both) {
         InstallHomeMenu(registered, Switch2, true);

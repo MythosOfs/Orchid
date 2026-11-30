@@ -171,6 +171,15 @@ void InstallFirmware(const QString& location, bool recursive) {
     progress->close();
     QGuiApplication::processEvents();
 
+    if (FirmwareManager::FindHomeMenu(*system) == FirmwareManager::HomeMenu::Switch2Format) {
+        QtCommon::Frontend::Warning(
+            tr("Switch 2 firmware not supported yet"),
+            tr("The firmware files were copied, but they use the Switch 2 format (NHR0), which "
+               "Orchid cannot read yet, with or without decryption keys. The Switch 1 Home Menu "
+               "runs with Switch 1 firmware and its prod.keys."));
+        return;
+    }
+
     const auto pair = FirmwareManager::GetFirmwareVersion(*system);
     const auto firmware_data = pair.first;
     const std::string display_version(firmware_data.display_version.data());

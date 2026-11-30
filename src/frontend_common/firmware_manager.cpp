@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "firmware_manager.h"
+#include <algorithm>
 #include <filesystem>
 #include <common/fs/fs_paths.h>
 
@@ -133,8 +134,16 @@ FirmwareManager::HomeMenu FirmwareManager::FindHomeMenu(Core::System &system) {
     }
     const auto contents = fsc.GetSystemNANDContentDirectory();
     const auto registered = contents ? contents->GetSubdirectory("registered") : nullptr;
-    const bool has_files =
-        registered && (!registered->GetFiles().empty() || !registered->GetSubdirectories().empty());
+    if (!registered) {
+        return HomeMenu::Missing;
+    }
+    const auto files = registered->GetFiles();
+    if (std::ranges::any_of(files, [](const FileSys::VirtualFile& file) {
+            return FileSys::NCA{file}.GetStatus() == Loader::ResultStatus::ErrorSwitch2NcaFormat;
+        })) {
+        return HomeMenu::Switch2Format;
+    }
+    const bool has_files = !files.empty() || !registered->GetSubdirectories().empty();
     return has_files ? HomeMenu::Unreadable : HomeMenu::Missing;
 }
 

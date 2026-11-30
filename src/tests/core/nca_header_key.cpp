@@ -290,7 +290,7 @@ namespace {
 constexpr u64 Switch1 = 0x0100000000000000;
 constexpr u64 Switch2 = 0x0400000000000000;
 
-enum class VersionArchive { None, Valid, NoRomFS, WrongSize, ShortRead };
+enum class VersionArchive { None, Valid, NoRomFS, WrongSize, ShortRead, Oversized };
 
 Service::Set::FirmwareVersionFormat PlatformVersion(u64 platform) {
     Service::Set::FirmwareVersionFormat version{};
@@ -323,6 +323,16 @@ void InstallSystemVersion(const std::filesystem::path& registered, u64 platform,
                                      std::make_shared<VectorVfsFile>(std::move(file), "file")},
                                  std::vector<VirtualDir>{}))
                      ->ReadAllBytes();
+    if (kind == VersionArchive::Oversized) {
+        constexpr std::size_t file_meta_offset_field = 0x38;
+        constexpr std::size_t first_file_size_field = 0x10;
+        u64 file_meta_offset{};
+        std::memcpy(&file_meta_offset, romfs.data() + file_meta_offset_field,
+                    sizeof(file_meta_offset));
+        const u64 oversized = ~u64{0};
+        std::memcpy(romfs.data() + file_meta_offset + first_file_size_field, &oversized,
+                    sizeof(oversized));
+    }
     if (kind == VersionArchive::ShortRead) {
         constexpr std::size_t data_offset_field = 0x48;
         const u64 past_the_end = 0x100000;
@@ -374,6 +384,8 @@ TEST_CASE("Firmware version comes from the first readable SystemVersion", "[home
             {VersionArchive::WrongSize, VersionArchive::None, 0},
             {VersionArchive::ShortRead, VersionArchive::Valid, Switch1},
             {VersionArchive::ShortRead, VersionArchive::None, 0},
+            {VersionArchive::Oversized, VersionArchive::Valid, Switch1},
+            {VersionArchive::Oversized, VersionArchive::None, 0},
         }));
     ScopedSystemTestContext environment;
     const auto registered = SystemRegistered();

@@ -74,9 +74,10 @@ Result GetFirmwareVersionImpl(FirmwareVersionFormat& out_firmware, Core::System&
         const auto nca_romfs = nca ? nca->GetRomFS() : nullptr;
         return nca_romfs ? FileSys::ExtractRomFS(nca_romfs) : nullptr;
     };
-    const auto holds_version = [](const FileSys::VirtualDir& archive) {
-        const auto file = archive->GetFile("file");
-        return file && file->ReadAllBytes().size() == sizeof(FirmwareVersionFormat);
+    FirmwareVersionFormat version{};
+    const auto read_version = [&version](const FileSys::VirtualFile& file) {
+        return file && file->GetSize() == sizeof(version) &&
+               file->ReadObject(&version) == sizeof(version);
     };
 
     FileSys::VirtualDir romfs{};
@@ -85,7 +86,7 @@ Result GetFirmwareVersionImpl(FirmwareVersionFormat& out_firmware, Core::System&
         if (!archive) {
             continue;
         }
-        if (holds_version(archive)) {
+        if (read_version(archive->GetFile("file"))) {
             romfs = archive;
             break;
         }
@@ -109,14 +110,12 @@ Result GetFirmwareVersionImpl(FirmwareVersionFormat& out_firmware, Core::System&
         return early_exit_failure("The system version archive didn't contain the file 'file'.",
                                   FileSys::ResultInvalidArgument);
     }
-
-    auto data = ver_file->ReadAllBytes();
-    if (data.size() != sizeof(FirmwareVersionFormat)) {
+    if (!read_version(ver_file)) {
         return early_exit_failure("The system version file 'file' was not the correct size.",
                                   FileSys::ResultOutOfRange);
     }
 
-    std::memcpy(&out_firmware, data.data(), sizeof(FirmwareVersionFormat));
+    out_firmware = version;
 
     // If the command is GetFirmwareVersion (as opposed to GetFirmwareVersion2), hardware will
     // zero out the REVISION_MINOR field.

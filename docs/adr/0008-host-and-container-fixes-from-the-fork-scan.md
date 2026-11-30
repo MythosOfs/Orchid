@@ -90,12 +90,12 @@ legacy Home Menu sessions retain the existing transition behavior.
 
 Switch 2 firmware carries only `0400` system titles: SystemVersion `0400000000000809`, MiiEdit
 `0400000000001009`, qlaunch `0400000000001000` (23.0.1 dump: 150 titles, none `0100`). The firmware
-version takes the first SystemVersion whose RomFS version file reads back at the right size, Switch 2
-before Switch 1 (reading, not the advertised size, because a RomFS file view can advertise more
-than its backing returns). When neither is valid, the first archive found still decides (so a
-broken version file stays an error) and the built-in version is used only when neither title
-yields an extractable RomFS. v0.13.0 read only
-the Switch 1 record, so a Switch 2-only NAND showed the built-in 23.0.0 and no status-bar version
+version takes the first SystemVersion whose version file has the right advertised size and reads
+back in full into one fixed-size buffer, Switch 2 before Switch 1. A RomFS file view advertises the
+size from its metadata: a damaged size must not reach an allocation, and the backing can return
+less than advertised. When neither is valid, the first archive found still decides (so a broken
+version file stays an error) and the built-in version is used only when neither title yields an
+extractable RomFS. v0.13.0 read only the Switch 1 record, so a Switch 2-only NAND showed the built-in 23.0.0 and no status-bar version
 (reproduced with a plaintext fixture; a v0.13.0 user log from 2026-11-29 shows the built-in
 23.0.0 after a firmware install whose contents the log does not show).
 

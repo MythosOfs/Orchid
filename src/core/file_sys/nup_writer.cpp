@@ -174,6 +174,29 @@ bool HasBootableExeFS(const fs::path& root) {
            !FindDirectory(base, "romfs").empty();
 }
 
+bool DirHasFiles(const fs::path& dir) {
+    std::error_code ec;
+    for (auto it = fs::recursive_directory_iterator(dir, ec);
+         !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        if (it->is_regular_file(ec)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fs::path EditionProgramDir(const fs::path& dir) {
+    const auto wrapped = FindDirectory(dir, "program");
+    for (const auto& candidate :
+         {FindDirectory(dir, "program1"), FindDirectory(wrapped, "program1"),
+          FindDirectory(wrapped, "1")}) {
+        if (HasCompleteExeFS(candidate) || DirHasFiles(FindDirectory(candidate, "romfs"))) {
+            return candidate;
+        }
+    }
+    return {};
+}
+
 std::optional<fs::path> FindUnversionedUpdate(const fs::path& root) {
     std::error_code ec;
     for (const auto& storage : {FindDirectory(root, "updates"), FindDirectory(root, "upgrade")}) {
@@ -184,7 +207,8 @@ std::optional<fs::path> FindUnversionedUpdate(const fs::path& root) {
             if (!entry.is_directory(ec) || ParseDecimal(ToUtf8(entry.path().filename()))) {
                 continue;
             }
-            if (HasCompleteExeFS(entry.path()) || Loader::ResolveLooseProgramPath(entry.path())) {
+            if (HasCompleteExeFS(entry.path()) || Loader::ResolveLooseProgramPath(entry.path()) ||
+                !EditionProgramDir(entry.path()).empty()) {
                 return entry.path();
             }
         }
@@ -778,18 +802,6 @@ public:
     }
 
 private:
-    static fs::path EditionProgramDir(const fs::path& dir) {
-        const auto wrapped = FindDirectory(dir, "program");
-        for (const auto& candidate :
-             {FindDirectory(dir, "program1"), FindDirectory(wrapped, "program1"),
-              FindDirectory(wrapped, "1")}) {
-            if (HasCompleteExeFS(candidate) || DirHasFiles(FindDirectory(candidate, "romfs"))) {
-                return candidate;
-            }
-        }
-        return {};
-    }
-
     static bool HasContent(const fs::path& dir) {
         return DirHasFiles(FindDirectory(dir, "exefs")) ||
                DirHasFiles(FindDirectory(dir, "romfs"));
@@ -823,17 +835,6 @@ private:
             }
         }
         return found;
-    }
-
-    static bool DirHasFiles(const fs::path& dir) {
-        std::error_code ec;
-        for (auto it = fs::recursive_directory_iterator(dir, ec);
-             !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            if (it->is_regular_file(ec)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     // Returns the package's title ID: the NPDM program ID, else the folder's or base's.

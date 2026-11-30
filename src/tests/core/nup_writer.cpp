@@ -6242,3 +6242,18 @@ TEST_CASE("NUP rejects two update folders with the same version before removing 
     REQUIRE(fs::exists(root / "updates/327680/exefs/main"));
     REQUIRE(fs::exists(root / "updates/0327680/exefs/main"));
 }
+
+TEST_CASE("NUP refuses a dotted update folder that holds only the edition program", "[nup]") {
+    for (const char* layout : {"program1", "program/program1"}) {
+        TempDir t;
+        const auto root = MakeBaseDump(t.path / "Wonder");
+        PutPackage(root / "updates/1.2.1" / layout, "edition");
+        std::string error;
+        INFO(layout);
+        REQUIRE(FileSys::Nup::PackDump(root, t.path / "Wonder.nup", {}, {}, nullptr, &error) ==
+                FileSys::Nup::PackResult::InvalidSource);
+        REQUIRE(error.find("updates") != std::string::npos);
+        REQUIRE(error.find("1.2.1") != std::string::npos);
+        REQUIRE(error.find("numeric title version") != std::string::npos);
+    }
+}

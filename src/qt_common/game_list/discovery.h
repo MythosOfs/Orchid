@@ -125,6 +125,9 @@ Result Discover(const std::filesystem::path& root, bool deep, Supported supporte
                                            ec};
                  !ec && it != fs::directory_iterator{} && !stopped(); it.increment(ec)) {
                 probe(it->path() / "exefs");
+                for (const auto* edition : {"program1", "program/program1", "program/1"}) {
+                    probe(it->path() / edition / "exefs");
+                }
             }
         }
     };

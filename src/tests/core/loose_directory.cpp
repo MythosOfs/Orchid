@@ -19,6 +19,7 @@
 #include "core/hle/service/am/applet_manager.h"
 #include "core/hle/service/filesystem/filesystem.h"
 #include "core/loader/loader.h"
+#include "core/file_sys/nup_writer.h"
 #include "qt_common/game_list/discovery.h"
 
 namespace {
@@ -258,6 +259,25 @@ TEST_CASE("Loose nested edition discovery omits sibling and DLC executables",
         const auto result = scan(t.root, deep);
         REQUIRE(result.files.size() == 1);
         CHECK(result.files.front() == game / "base/program/0/exefs/main");
+    }
+}
+
+TEST_CASE("Loose discovery lists an update-only edition in a dotted version folder",
+          "[loose_directory]") {
+    LooseTestDirectory t;
+    const auto game = t.root / "Game";
+    const auto exefs = game / "updates/1.2.1/program/1/exefs";
+    LooseTestDirectory::ExeFS(exefs);
+    LooseTestDirectory::Put(exefs.parent_path() / "romfs/data.bin", "payload");
+    for (const bool deep : {false, true}) {
+        const auto result = GameListDiscovery::Discover(
+            t.root, deep, [](const fs::path& file) { return file.filename() == "main"; },
+            [] { return false; });
+        REQUIRE(result.files.size() == 1);
+        CHECK(result.files.front() == exefs / "main");
+        const auto root = FileSys::Nup::DumpRootFromMain(result.files.front());
+        REQUIRE(root.has_value());
+        CHECK(*root == game);
     }
 }
 

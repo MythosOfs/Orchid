@@ -6257,3 +6257,19 @@ TEST_CASE("NUP refuses a dotted update folder that holds only the edition progra
         REQUIRE(error.find("numeric title version") != std::string::npos);
     }
 }
+
+TEST_CASE("NUP refuses a dotted RomFS-only update that carries its own control", "[nup]") {
+    for (const char* control : {"control.nacp", "control/control.nacp"}) {
+        TempDir t;
+        const auto root = MakeBaseDump(t.path / "Wonder");
+        Put(root / "updates/1.2.1/romfs/file", "update rom");
+        Put(root / "updates/1.2.1" / control, std::string(0x4000, 'n'));
+        Put(root / "updates/backup/romfs/README", "notes");
+        std::string error;
+        INFO(control);
+        REQUIRE(FileSys::Nup::PackDump(root, t.path / "Wonder.nup", {}, {}, nullptr, &error) ==
+                FileSys::Nup::PackResult::InvalidSource);
+        REQUIRE(error.find("1.2.1") != std::string::npos);
+        REQUIRE(error.find("numeric title version") != std::string::npos);
+    }
+}

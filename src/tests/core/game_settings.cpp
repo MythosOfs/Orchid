@@ -226,7 +226,7 @@ TEST_CASE("Wonder and Kirby Switch 2 Editions get the split-friendly GPU default
         CHECK(accuracy.GetValue() == Settings::GpuAccuracy::Low);
         CHECK(Settings::values.current_gpu_accuracy == Settings::GpuAccuracy::Low);
         CHECK(fences.GetValue() == Settings::GpuFenceBehavior::Balanced);
-        CHECK_FALSE(reactive.GetValue());
+        CHECK(reactive.GetValue() == (switch1 == 0x01004D300C5AE000ULL));
         CHECK(accuracy.GetValue(true) == Settings::GpuAccuracy::High);
     }
     SECTION("Again after the configuration dialog reset them, which calls LoadOverrides only") {
@@ -234,7 +234,7 @@ TEST_CASE("Wonder and Kirby Switch 2 Editions get the split-friendly GPU default
         CHECK(accuracy.GetValue() == Settings::GpuAccuracy::Low);
         CHECK(Settings::values.current_gpu_accuracy == Settings::GpuAccuracy::Low);
         CHECK(fences.GetValue() == Settings::GpuFenceBehavior::Balanced);
-        CHECK_FALSE(reactive.GetValue());
+        CHECK(reactive.GetValue() == (switch1 == 0x01004D300C5AE000ULL));
     }
     SECTION("The Switch 1 release keeps the inherited settings") {
         Core::GameSettings::LoadEarlyOverrides(switch1);
@@ -242,6 +242,53 @@ TEST_CASE("Wonder and Kirby Switch 2 Editions get the split-friendly GPU default
         CHECK(accuracy.GetValue() == Settings::GpuAccuracy::High);
         CHECK(fences.GetValue() == Settings::GpuFenceBehavior::Default);
         CHECK(reactive.GetValue());
+    }
+}
+
+TEST_CASE("Kirby Switch 2 Edition keeps reactive flushing unless the game's own setting turns it off",
+          "[game_settings]") {
+    auto& accuracy = Settings::values.gpu_accuracy;
+    auto& fences = Settings::values.gpu_fence_behavior;
+    auto& reactive = Settings::values.use_reactive_flushing;
+    SettingSnapshot saved_accuracy{accuracy};
+    SettingSnapshot saved_fences{fences};
+    SettingSnapshot saved_reactive{reactive};
+    const bool old_preemptive = Settings::values.preemptive_cpu_reads;
+    const auto old_runtime_accuracy = Settings::values.current_gpu_accuracy;
+    SCOPE_EXIT {
+        Settings::values.preemptive_cpu_reads = old_preemptive;
+        Settings::values.current_gpu_accuracy = old_runtime_accuracy;
+    };
+    accuracy.SetGlobal(true);
+    accuracy.SetValue(Settings::GpuAccuracy::High);
+    fences.SetGlobal(true);
+    fences.SetValue(Settings::GpuFenceBehavior::Default);
+    reactive.SetGlobal(true);
+    reactive.SetValue(false);
+    FakeWindow window;
+    FakeRenderer renderer{window};
+    constexpr u64 kirby = 0x04004D300C5AE001ULL;
+
+    SECTION("An inherited global off is overridden at boot and after the properties dialog") {
+        Core::GameSettings::LoadEarlyOverrides(kirby);
+        CHECK(reactive.GetValue());
+        CHECK_FALSE(reactive.UsingGlobal());
+        CHECK_FALSE(reactive.GetValue(true));
+        reactive.SetGlobal(true);
+        Core::GameSettings::LoadOverrides(kirby, renderer);
+        CHECK(reactive.GetValue());
+        CHECK_FALSE(reactive.GetValue(true));
+        CHECK(accuracy.GetValue() == Settings::GpuAccuracy::Low);
+        CHECK(fences.GetValue() == Settings::GpuFenceBehavior::Balanced);
+    }
+    SECTION("An explicit per-game off remains authoritative at boot and after the properties dialog") {
+        reactive.SetGlobal(false);
+        reactive.SetValue(false);
+        Core::GameSettings::LoadEarlyOverrides(kirby);
+        CHECK_FALSE(reactive.GetValue());
+        Core::GameSettings::LoadOverrides(kirby, renderer);
+        CHECK_FALSE(reactive.GetValue());
+        CHECK_FALSE(reactive.UsingGlobal());
     }
 }
 

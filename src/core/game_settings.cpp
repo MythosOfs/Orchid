@@ -133,15 +133,16 @@ static void OverrideIfGlobal(Settings::SwitchableSetting<T, ranged>& setting, T 
 
 void LoadEarlyOverrides(std::uint64_t program_id) {
     switch (static_cast<TitleID>(program_id)) {
+        case TitleID::KirbyForgottenLandNintendoSwitch2Edition:
+            // Wonder's GPU thread split, 51-53 -> 60 fps in Waddle Dee Town; reactive flushing
+            // stays on: off, the game aborts with 2162-0001 after a hint clip (item 150).
+            OverrideIfGlobal(Settings::values.use_reactive_flushing, true);
+            [[fallthrough]];
         case TitleID::SuperMarioBrosWonderNintendoSwitch2Edition:
             // High accuracy keeps the GPU thread split off, and reactive flushing had ~34 MB of
             // GPU-written buffers copied back per frame once the game had read a page of them.
             // RX 9070 XT, first world map with the fps option at 240: 140 presents a second
             // before, 182 after (three runs each). Balanced fences signal as High did.
-            [[fallthrough]];
-        case TitleID::KirbyForgottenLandNintendoSwitch2Edition:
-            // Same GPU thread split. RX 9070 XT, Waddle Dee Town at 1x: 51-53 fps with the global
-            // defaults (four runs), 60.0 with these (three runs, alternating), 1% low 32 -> 55.
             [[fallthrough]];
         case TitleID::Orbitals:
             // Apply before CPU/renderer setup, including their cached accuracy and memory policy.

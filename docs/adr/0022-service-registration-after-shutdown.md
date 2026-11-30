@@ -75,6 +75,17 @@ Because no host service thread survives `~Services`, `KernelCore::Initialize` ca
   (`core/test_seam.h`, compiled only with `YUZU_TESTS`) until a shutdown stage and requires the
   thread to exit before `service_manager.reset()`; all four cases crash without this decision.
   `[service_registration]` checks that a refused or unwound manager is destroyed without waiting,
-  that destroying a manager waits for a loop running on another thread (seam
-  `server-loop:return`), and that a blocking host-thread lookup wakes on registration and on
-  `Close`.
+  that a blocking host-thread lookup wakes on registration and on `Close`, and that the destructor
+  waits for a directly started loop in three cases: a loop already running at scope end, a loop
+  that starts while the destructor runs, and a loop already running when an exception unwind
+  destroys the manager. The seam `server-manager:destroying` marks the destructor start and
+  `server-loop:return` holds the returning loop until the destructor would have finished, so a
+  missing wait fails deterministically.
+- Both test groups run under `HangWatchdog` (`tests/core/system_test_context.h`): a join or wait
+  that hangs for 5 s fails the test binary with a message instead of stalling the run. 5 s stays
+  below the mutation runner's per-test limit, so a mutant that hangs counts as detected.
+- `host_resources.cpp` (`[host_resources]`) measures RSS growth on a block from `mmap`
+  (`VirtualAlloc` on Windows) instead of a `std::vector`. With the host threads now joined, glibc
+  can serve the 64 MiB vector from freed, still-resident heap pages, so RSS did not grow and the
+  48 MiB check failed on some seeds (spec-A 3029471885, full 1186427319). Fresh pages make the
+  growth real again; the test still fails when the block is not touched.

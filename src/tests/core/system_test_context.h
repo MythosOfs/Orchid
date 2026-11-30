@@ -59,7 +59,7 @@ public:
               if (!stop.stop_requested()) {
                   std::fprintf(stderr, "FAILED: %s\n", failure);
                   std::fflush(stderr);
-                  std::_Exit(EXIT_FAILURE);
+                  std::abort();
               }
           }} {}
 

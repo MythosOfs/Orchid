@@ -4,8 +4,13 @@
 #pragma once
 
 #include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
 #include "common/fs/path_util.h"
 #include "common/settings.h"
 
@@ -41,4 +46,23 @@ private:
     const std::filesystem::path directory = std::filesystem::temp_directory_path() /
         ("orchid-system-test-" +
          std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+};
+
+class HangWatchdog {
+public:
+    HangWatchdog(std::chrono::seconds limit, const char* failure)
+        : thread{[limit, failure](std::stop_token stop) {
+              std::mutex mutex;
+              std::condition_variable_any wake;
+              std::unique_lock lock{mutex};
+              wake.wait_for(lock, stop, limit, [] { return false; });
+              if (!stop.stop_requested()) {
+                  std::fprintf(stderr, "FAILED: %s\n", failure);
+                  std::fflush(stderr);
+                  std::_Exit(EXIT_FAILURE);
+              }
+          }} {}
+
+private:
+    std::jthread thread;
 };

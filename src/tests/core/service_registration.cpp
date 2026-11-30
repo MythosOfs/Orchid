@@ -39,6 +39,7 @@ public:
         kernel.UnregisterKernelObject(&bootstrap);
     }
 
+    HangWatchdog watchdog{std::chrono::seconds{60}, "a service registration test hung for 60 s"};
     ScopedSystemTestContext test_context;
     Core::System system;
     Kernel::KernelCore& kernel{system.Kernel()};

@@ -85,7 +85,10 @@ struct TestImage : VideoCommon::ImageBase {
         return false;
     }
     bool ScaleDown(bool = false) {
-        return false;
+        if (image_view_ids.empty()) {
+            ++scale_downs_without_views;
+        }
+        return std::exchange(scale_down_pending, false);
     }
     bool BindTiles(std::span<const VideoCommon::LevelRect>, std::vector<VideoCommon::LevelRect>&) {
         ++tile_binds;
@@ -103,6 +106,8 @@ struct TestImage : VideoCommon::ImageBase {
     std::vector<u8> content;
     u64 allocation_tick{};
     u32 tile_binds{};
+    bool scale_down_pending{};
+    u32 scale_downs_without_views{};
 };
 
 struct TestRuntime {
@@ -2262,4 +2267,87 @@ TEST_CASE("Pipelines: a rejected draw or dispatch leaves every write-side state 
         CHECK(buffer_runtime.storage_binds.size() == 1);
         CHECK(buffers->IsRegionGpuModified(storage_dev, 0x100));
     }
+}
+
+TEST_CASE("Texture cache: committing views after a scale-down looks the views up again",
+          "[texture_cache]") {
+    using VideoCommon::ImageViewInOut;
+    const bool old_multi_core = Settings::values.use_multi_core.GetValue();
+    SCOPE_EXIT {
+        Settings::values.use_multi_core.SetValue(old_multi_core);
+    };
+    Settings::values.use_multi_core.SetValue(false);
+    Core::System system;
+    system.Initialize();
+    Kernel::KProcess process(system.Kernel());
+    SCOPE_EXIT {
+        system.Kernel().UnregisterKernelObject(&process);
+    };
+    auto& cpu = process.GetMemory();
+    auto& table = process.GetPageTable().GetImpl();
+    table.Resize(32, 12);
+    cpu.SetCurrentPageTable(process);
+    constexpr u64 phys = 0x80000, guest = 0x200000, extent = 0x20000;
+    constexpr DAddr device_base = 0x100000, tic_dev = device_base;
+    constexpr GPUVAddr tic_gpu = 0x400000, image_gpu = 0x500000;
+    system.DeviceMemory().buffer.ClearBackingRegion(phys, extent, 0);
+    cpu.MapMemoryRegion(table, Common::ProcessAddress{guest}, extent,
+                        Common::PhysicalAddress{Core::DramMemoryMap::Base + phys},
+                        Common::MemoryPermission::ReadWrite, false);
+    Tegra::MaxwellDeviceMemoryManager device(system.DeviceMemory());
+    device.Map(device_base, guest, extent, device.RegisterProcess(&cpu));
+    Tegra::GPU gpu{system, false, false};
+    BindingRasterizer rasterizer{gpu};
+    auto memory = std::make_shared<Tegra::MemoryManager>(system, device);
+    memory->BindRasterizer(&rasterizer);
+    memory->Map(tic_gpu, tic_dev, 0x1000, Tegra::PTEKind::PITCH, false);
+    memory->Map(image_gpu, device_base + 0x10000, 0x10000, Tegra::PTEKind::PITCH, false);
+    Tegra::Texture::TICEntry tic{};
+    tic.format.Assign(Tegra::Texture::TextureFormat::R8);
+    tic.r_type.Assign(Tegra::Texture::ComponentType::UNORM);
+    tic.g_type.Assign(Tegra::Texture::ComponentType::UNORM);
+    tic.b_type.Assign(Tegra::Texture::ComponentType::UNORM);
+    tic.a_type.Assign(Tegra::Texture::ComponentType::UNORM);
+    tic.header_version.Assign(Tegra::Texture::TICHeaderVersion::BlockLinear);
+    tic.texture_type.Assign(Tegra::Texture::TextureType::Texture2D);
+    tic.block_height.Assign(1);
+    tic.width_minus_one.Assign(63);
+    tic.height_minus_1.Assign(15);
+    tic.address_low = static_cast<u32>(image_gpu);
+    tic.address_high.Assign(static_cast<u32>(image_gpu >> 32));
+    device.WriteBlockUnsafe(tic_dev, &tic, sizeof(tic));
+    TestRuntime runtime;
+    Cache cache{runtime, device};
+    Tegra::Control::ChannelState channel{1};
+    channel.memory_manager = memory.get();
+    channel.Init(system, 0);
+    cache.CreateChannel(channel);
+    cache.BindToChannel(1);
+    const bool compute = GENERATE(true, false);
+    CAPTURE(compute);
+    auto& regs = channel.payload->maxwell_3d.regs;
+    regs.tex_header.address_high = static_cast<u32>(tic_gpu >> 32);
+    regs.tex_header.address_low = static_cast<u32>(tic_gpu);
+    regs.tex_header.limit = 0;
+    auto& kepler = channel.payload->kepler_compute.regs;
+    kepler.tic.address_high = static_cast<u32>(tic_gpu >> 32);
+    kepler.tic.address_low = static_cast<u32>(tic_gpu);
+    kepler.tic.limit = 0;
+    std::array<ImageViewInOut, 2> views{
+        ImageViewInOut{.index = 0, .blacklist = true},
+        ImageViewInOut{.index = 0, .blacklist = true},
+    };
+    cache.SynchronizeDescriptors(compute);
+    cache.FillImageViews(views, compute);
+    REQUIRE(views[0].id == views[1].id);
+    const auto image_id = cache.GetImageView(views[0].id).image_id;
+    REQUIRE(image_id != VideoCommon::NULL_IMAGE_ID);
+    auto& image = VideoCommon::TextureCacheTestAccess::GetImage(cache, image_id);
+    image.scale_down_pending = true;
+    image.scale_downs_without_views = 0;
+    CommitImageViewsIfSplit(cache, views, compute);
+    CHECK_FALSE(image.scale_down_pending);
+    CHECK(image.scale_downs_without_views == 0);
+    CHECK(cache.GetImageView(views[0].id).image_id == image_id);
+    CHECK(cache.GetImageView(views[1].id).image_id == image_id);
 }

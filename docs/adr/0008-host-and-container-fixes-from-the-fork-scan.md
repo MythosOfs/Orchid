@@ -93,15 +93,25 @@ platform settings are Switch 1. When it creates a `0400` title or a loader-backe
 creator hands the path to the frontend, which ends the qlaunch session and boots the title in a
 new one marked as started from the Home Menu. Only a creator whose caller is the Switch 1 qlaunch
 (`0100000000001000`) hands off, and the frontend registers the handler only when it booted that
-qlaunch; every other session keeps the old rejection. Every queued guest request (exit, program
-switch, Home Menu launch, Home return) carries the emulation session it came from and runs only
-while that session is current and no shutdown has begun. A frontend transition (Restart, program
+qlaunch; every other session keeps the old rejection. Every producer that can act on the running
+session binds to the session it came from through `SessionCounter::Bind` and acts only while that
+session is current and no shutdown has begun: the guest requests (exit, program switch, Home Menu
+launch, Home return, application change; queued to the Qt thread by `QueueForSession`), the Home
+prompt's Close software and the Restart and Stop confirmations. The binding is taken when the
+producer starts, before any modal loop, because a queued program switch can replace the session
+inside that loop. Ending a session also dismisses an open Home prompt, so it cannot block the next
+session's prompt. A frontend transition (Restart, program
 switch, Home Menu launch, exit) owns the outgoing teardown: once its shutdown starts, an exit the
 outgoing guest queued before or during that shutdown is dropped, so it can neither stop the
 replacement nor boot qlaunch over it. The session counter keeps the return destination across that
-transition and clears it when a session ends without one. The frontend installs all session
-callbacks through `System::StartFrontendSession` before it starts the emulation thread, so a
-guest that exits at once still reaches the new session's handlers, not the previous one's. Without a
+transition and clears it when a session ends without one. The core holds the session's callbacks
+under one mutex. `System::StartFrontendSession` publishes them together before the emulation
+thread starts, so a guest that exits at once still reaches the new session's handlers.
+`ShutdownMainProcess` and the frontend's session end retract them, so input between sessions
+(the AM button poller is live from core load and Joy-Con and SDL deliver Home on their own threads)
+finds no handler and goes to the guest as before. Readers copy the callback under the lock and call
+the copy outside it: a reader that is mid-call when the next session publishes keeps its closure
+alive, and the exit callback's `ForceStop` cannot deadlock against a publication. Without a
 registered frontend handler (headless, tests), creation fails as before. In that marked session a
 Home short press without a guest Home Menu asks whether to close the software; closing or a guest
 exit boots qlaunch again. The exit of the marked application triggers the return even when an

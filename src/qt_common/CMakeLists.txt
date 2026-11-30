@@ -37,6 +37,7 @@ add_library(qt_common STATIC
     game_list/game_list_p.h
 
     qt_string_lookup.h
+    session_delivery.h
     qt_compat.h
 
     discord/discord.h

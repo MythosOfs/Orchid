@@ -481,6 +481,7 @@ public:
     };
     void StartFrontendSession(FrontendSessionCallbacks&& callbacks,
                               const std::function<void()>& start_guest);
+    void EndFrontendSession();
 
     /// Applies any changes to settings to this core instance.
     void ApplySettings();

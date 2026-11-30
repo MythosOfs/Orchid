@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <utility>
+
 #include "common/common_types.h"
 
 namespace Common {
@@ -19,6 +21,15 @@ public:
 
     bool Accepts(u64 session) const {
         return IsCurrent(session) && !shutting_down;
+    }
+
+    template <typename Action>
+    auto Bind(Action action) const {
+        return [this, source = current, action = std::move(action)](auto&&... args) {
+            if (Accepts(source)) {
+                action(std::forward<decltype(args)>(args)...);
+            }
+        };
     }
 
     bool ReturnsToHomeMenu() const {

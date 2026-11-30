@@ -15,6 +15,7 @@
 #include <QElapsedTimer>
 #include <QMainWindow>
 #include <QMessageBox>
+#include <QPointer>
 #include <QFutureWatcher>
 #include <QPushButton>
 #include <QTimer>
@@ -563,7 +564,7 @@ private:
     // Whether emulation is currently running in yuzu.
     bool emulation_running = false;
     bool native_home_menu_running = false;
-    bool home_menu_return_prompt_open = false;
+    QPointer<QMessageBox> home_menu_return_prompt;
     /// The modern theme replaced the application palette; undone when switching back.
     bool modern_palette_set = false;
     // The crash log is this run's once a game has booted, else the previous run's.

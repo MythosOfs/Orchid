@@ -475,6 +475,7 @@ struct System::Impl {
     }
 
     void ShutdownMainProcess() {
+        SetFrontendSession({});
         SetShuttingDown(true);
         Common::ADPF::Shutdown();
 
@@ -573,11 +574,25 @@ struct System::Impl {
     /// Network instance
     Network::NetworkInstance network_instance;
     Core::SpeedLimiter speed_limiter;
-    ExecuteProgramCallback execute_program_callback;
-    ExitCallback exit_callback;
-    HomeMenuLaunchCallback home_menu_launch_callback;
-    HomeMenuReturnCallback home_menu_return_callback;
-    ApplicationChangedCallback application_changed_callback;
+    std::mutex frontend_session_mutex;
+    FrontendSessionCallbacks frontend_session;
+
+    template <auto member>
+    auto FrontendCallback() {
+        std::scoped_lock lock{frontend_session_mutex};
+        return frontend_session.*member;
+    }
+
+    template <auto member, typename Callback>
+    void SetFrontendCallback(Callback&& callback) {
+        std::scoped_lock lock{frontend_session_mutex};
+        frontend_session.*member = std::move(callback);
+    }
+
+    void SetFrontendSession(FrontendSessionCallbacks&& callbacks) {
+        std::scoped_lock lock{frontend_session_mutex};
+        frontend_session = std::move(callbacks);
+    }
 
     std::optional<Service::Services> services;
     std::optional<Core::Debugger> debugger;
@@ -1097,15 +1112,16 @@ void System::RunServer(std::unique_ptr<Service::ServerManager>&& server_manager)
 }
 
 void System::RegisterExecuteProgramCallback(ExecuteProgramCallback&& callback) {
-    impl->execute_program_callback = std::move(callback);
+    impl->SetFrontendCallback<&FrontendSessionCallbacks::execute_program>(std::move(callback));
 }
 
 void System::ExecuteProgram(std::size_t program_index,
                             std::shared_ptr<Loader::ProgramLaunch> launch) {
-    if (impl->execute_program_callback) {
-        impl->execute_program_callback(program_index, std::move(launch));
+    if (const auto execute_program =
+            impl->FrontendCallback<&FrontendSessionCallbacks::execute_program>()) {
+        execute_program(program_index, std::move(launch));
     } else {
-        LOG_CRITICAL(Core, "execute_program_callback must be initialized by the frontend");
+        LOG_WARNING(Core, "ExecuteProgram requested outside a frontend session");
     }
 }
 
@@ -1158,64 +1174,66 @@ Service::Event& System::GetGeneralChannelEvent() {
 }
 
 void System::RegisterExitCallback(ExitCallback&& callback) {
-    impl->exit_callback = std::move(callback);
+    impl->SetFrontendCallback<&FrontendSessionCallbacks::exit>(std::move(callback));
 }
 
 void System::Exit() {
-    if (impl->exit_callback) {
-        impl->exit_callback();
+    if (const auto exit = impl->FrontendCallback<&FrontendSessionCallbacks::exit>()) {
+        exit();
     } else {
-        LOG_CRITICAL(Core, "exit_callback must be initialized by the frontend");
+        LOG_WARNING(Core, "Exit requested outside a frontend session");
     }
 }
 
 void System::RegisterHomeMenuLaunchCallback(HomeMenuLaunchCallback&& callback) {
-    impl->home_menu_launch_callback = std::move(callback);
+    impl->SetFrontendCallback<&FrontendSessionCallbacks::home_menu_launch>(std::move(callback));
 }
 
 bool System::LaunchFromHomeMenuInNewSession(u64 program_id, std::string path) {
-    if (!impl->home_menu_launch_callback) {
+    const auto launch = impl->FrontendCallback<&FrontendSessionCallbacks::home_menu_launch>();
+    if (!launch) {
         return false;
     }
-    impl->home_menu_launch_callback(program_id, std::move(path));
+    launch(program_id, std::move(path));
     return true;
 }
 
 void System::RegisterHomeMenuReturnCallback(HomeMenuReturnCallback&& callback) {
-    impl->home_menu_return_callback = std::move(callback);
+    impl->SetFrontendCallback<&FrontendSessionCallbacks::home_menu_return>(std::move(callback));
 }
 
 bool System::RequestHomeMenuReturn() {
-    if (!impl->home_menu_return_callback) {
+    const auto home_menu_return =
+        impl->FrontendCallback<&FrontendSessionCallbacks::home_menu_return>();
+    if (!home_menu_return) {
         return false;
     }
-    impl->home_menu_return_callback();
+    home_menu_return();
     return true;
 }
 
 bool System::ReturnsToHomeMenu() const {
-    return static_cast<bool>(impl->home_menu_return_callback);
+    return static_cast<bool>(impl->FrontendCallback<&FrontendSessionCallbacks::home_menu_return>());
 }
 
 void System::RegisterApplicationChangedCallback(ApplicationChangedCallback&& callback) {
-    impl->application_changed_callback = std::move(callback);
+    impl->SetFrontendCallback<&FrontendSessionCallbacks::application_changed>(std::move(callback));
 }
 
 void System::StartFrontendSession(FrontendSessionCallbacks&& callbacks,
                                   const std::function<void()>& start_guest) {
-    RegisterExecuteProgramCallback(std::move(callbacks.execute_program));
-    RegisterExitCallback(std::move(callbacks.exit));
-    RegisterHomeMenuLaunchCallback(std::move(callbacks.home_menu_launch));
-    RegisterHomeMenuReturnCallback(std::move(callbacks.home_menu_return));
-    RegisterApplicationChangedCallback(std::move(callbacks.application_changed));
+    impl->SetFrontendSession(std::move(callbacks));
     start_guest();
 }
 
-void System::NotifyApplicationChanged(u64 program_id) {
-    //LOG_DEBUG(Core, "Running application changed to {:016X}", program_id);
+void System::EndFrontendSession() {
+    impl->SetFrontendSession({});
+}
 
-    if (impl->application_changed_callback) {
-        impl->application_changed_callback(program_id);
+void System::NotifyApplicationChanged(u64 program_id) {
+    if (const auto application_changed =
+            impl->FrontendCallback<&FrontendSessionCallbacks::application_changed>()) {
+        application_changed(program_id);
     }
 }
 

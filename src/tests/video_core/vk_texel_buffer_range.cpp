@@ -527,3 +527,37 @@ TEST_CASE("Vulkan graphics draws allocate descriptors and recheck geometry only 
     RequireBefore(draw, "AllocateDrawDescriptorsThenRebindGeometry(",
                   {"RequestRenderpass(", "scheduler.Record("});
 }
+
+TEST_CASE("The push-descriptor diagnostic env changes nothing on hardware drivers",
+          "[vk_texel_buffer_range][descriptor_ring_diagnostic]") {
+    for (const auto driver : {VK_DRIVER_ID_MESA_RADV, VK_DRIVER_ID_AMD_PROPRIETARY,
+                              VK_DRIVER_ID_AMD_OPEN_SOURCE, VK_DRIVER_ID_NVIDIA_PROPRIETARY,
+                              VK_DRIVER_ID_MESA_NVK, VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA,
+                              VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS, VK_DRIVER_ID_MESA_TURNIP,
+                              VK_DRIVER_ID_QUALCOMM_PROPRIETARY, VK_DRIVER_ID_ARM_PROPRIETARY}) {
+        CAPTURE(driver);
+        CHECK_FALSE(Vulkan::DropsPushDescriptorsForRingDiagnostic(driver, true, "1"));
+        CHECK_FALSE(Vulkan::DropsPushDescriptorsForRingDiagnostic(driver, true, nullptr));
+    }
+    CHECK(Vulkan::DropsPushDescriptorsForRingDiagnostic(VK_DRIVER_ID_MESA_LLVMPIPE, true, "1"));
+    CHECK(Vulkan::DropsPushDescriptorsForRingDiagnostic(VK_DRIVER_ID_MESA_LLVMPIPE, true, ""));
+    CHECK_FALSE(
+        Vulkan::DropsPushDescriptorsForRingDiagnostic(VK_DRIVER_ID_MESA_LLVMPIPE, true, nullptr));
+    CHECK_FALSE(
+        Vulkan::DropsPushDescriptorsForRingDiagnostic(VK_DRIVER_ID_MESA_LLVMPIPE, false, "1"));
+
+    const std::string device = ReadVideoCoreSource("vulkan_common/vulkan_device.cpp");
+    const auto count = [&](std::string_view needle) {
+        size_t found{};
+        for (auto pos = device.find(needle); pos != std::string::npos;
+             pos = device.find(needle, pos + 1)) {
+            ++found;
+        }
+        return found;
+    };
+    CHECK(count("std::getenv(\"EDEN_NX2_NO_PUSH_DESCRIPTORS\")") == 1);
+    const auto gate = device.find(
+        "if (DropsPushDescriptorsForRingDiagnostic(GetDriverID(), extensions.push_descriptor,");
+    REQUIRE(gate != std::string::npos);
+    CHECK(device.find("std::getenv(\"EDEN_NX2_NO_PUSH_DESCRIPTORS\")", gate) - gate < 160);
+}

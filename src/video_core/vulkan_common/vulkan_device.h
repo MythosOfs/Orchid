@@ -252,6 +252,11 @@ bool WriteStaticPipelineCache(const std::filesystem::path& filename, std::span<c
 void CreateStaticPipelineCache(std::span<const char> data,
                                const std::function<void(std::span<const char>)>& create);
 
+constexpr bool DropsPushDescriptorsForRingDiagnostic(VkDriverId driver, bool push_descriptor,
+                                                     const char* env) {
+    return push_descriptor && env != nullptr && driver == VK_DRIVER_ID_MESA_LLVMPIPE;
+}
+
 /// Handles data specific to a physical device.
 class Device {
 public:

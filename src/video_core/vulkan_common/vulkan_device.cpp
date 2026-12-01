@@ -738,7 +738,8 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
         descriptor_indexing.runtimeDescriptorArray = false;
     }
 
-    if (extensions.push_descriptor && std::getenv("EDEN_NX2_NO_PUSH_DESCRIPTORS")) {
+    if (DropsPushDescriptorsForRingDiagnostic(GetDriverID(), extensions.push_descriptor,
+                                              std::getenv("EDEN_NX2_NO_PUSH_DESCRIPTORS"))) {
         RemoveExtension(extensions.push_descriptor, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
         extensions.buffer_device_address = features.buffer_device_address.bufferDeviceAddress;
         LOG_INFO(Render_Vulkan,

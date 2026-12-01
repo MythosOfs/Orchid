@@ -7,9 +7,11 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <spirv/unified1/spirv.hpp11>
 
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
@@ -310,4 +312,77 @@ TEST_CASE("Vulkan preflight gates module construction on task and mesh declarati
     REQUIRE(rejected.name != nullptr);
     CHECK(std::string_view{rejected.name} == "maxMeshOutputComponents");
     CHECK(rejected.declared == 128);
+}
+
+TEST_CASE("Mesh programs on RADV before 26.2.5 emit no primitives without a grid size",
+          "[video_core][ampere][mesh][mesh_user_sgprs]") {
+    const std::array code{ClearAddress, StoreFirst, OutputRead, StoreRead, Exit};
+    const auto lowered = LowerToMaxwellUpstream(code);
+    REQUIRE(lowered);
+    StageEnvironment env{Shader::Stage::Mesh, lowered.instructions, 32};
+    Shader::ObjectPool<Shader::Maxwell::Flow::Block> flow_pool;
+    Shader::Maxwell::Flow::CFG cfg{env, flow_pool, Shader::Maxwell::Location{0x50}};
+    Shader::ObjectPool<IR::Inst> inst_pool;
+    Shader::ObjectPool<IR::Block> block_pool;
+    auto program = Shader::Maxwell::TranslateProgram(inst_pool, block_pool, env, cfg,
+                                                     Shader::HostTranslateInfo{});
+    REQUIRE(program.stage == Shader::Stage::Mesh);
+
+    const bool broken = GENERATE(false, true);
+    CAPTURE(broken);
+    Shader::Profile profile{};
+    profile.supported_spirv = 0x00010500;
+    profile.has_broken_mesh_user_sgprs = broken;
+    Shader::RuntimeInfo runtime{};
+    Shader::Backend::Bindings bindings{};
+    const auto spirv = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime, program, bindings);
+
+    std::unordered_map<u32, std::span<const u32>> defs;
+    u32 grid_variable{}, u32_type{}, zero{}, primitive_count{};
+    for (size_t i = 5; i < spirv.size();) {
+        const u32 wc = spirv[i] >> 16;
+        REQUIRE(wc != 0);
+        const auto op = static_cast<spv::Op>(spirv[i] & 0xFFFFU);
+        const std::span<const u32> inst{spirv.data() + i, wc};
+        if (op == spv::Op::OpDecorate && inst[2] == u32(spv::Decoration::BuiltIn) &&
+            inst[3] == u32(spv::BuiltIn::NumWorkgroups)) {
+            grid_variable = inst[1];
+        } else if (op == spv::Op::OpTypeInt && inst[2] == 32 && inst[3] == 0) {
+            u32_type = inst[1];
+        } else if (op == spv::Op::OpConstant && wc == 4 && inst[1] == u32_type && inst[3] == 0) {
+            zero = inst[2];
+        } else if (op == spv::Op::OpSetMeshOutputsEXT) {
+            primitive_count = inst[2];
+        } else if (op == spv::Op::OpExtInst || op == spv::Op::OpSelect ||
+                   op == spv::Op::OpIEqual || op == spv::Op::OpCompositeExtract ||
+                   op == spv::Op::OpLoad) {
+            defs[inst[2]] = inst;
+        }
+        i += wc;
+    }
+    REQUIRE(primitive_count != 0);
+    const auto op_of = [&](u32 id) { return static_cast<spv::Op>(defs.at(id)[0] & 0xFFFFU); };
+    constexpr u32 GlslUMin = 38;
+    const auto is_umin = [&](u32 id) {
+        return op_of(id) == spv::Op::OpExtInst && defs.at(id)[4] == GlslUMin;
+    };
+    if (!broken) {
+        CHECK(grid_variable == 0);
+        CHECK(is_umin(primitive_count));
+        return;
+    }
+    REQUIRE(grid_variable != 0);
+    REQUIRE(op_of(primitive_count) == spv::Op::OpSelect);
+    const auto select = defs.at(primitive_count);
+    CHECK(select[4] == zero);
+    CHECK(is_umin(select[5]));
+    REQUIRE(op_of(select[3]) == spv::Op::OpIEqual);
+    const auto equal = defs.at(select[3]);
+    const u32 grid_x = equal[3] == zero ? equal[4] : equal[3];
+    CHECK((equal[3] == zero) != (equal[4] == zero));
+    REQUIRE(op_of(grid_x) == spv::Op::OpCompositeExtract);
+    CHECK(defs.at(grid_x)[4] == 0);
+    const auto load = defs.at(defs.at(grid_x)[3]);
+    CHECK(static_cast<spv::Op>(load[0] & 0xFFFFU) == spv::Op::OpLoad);
+    CHECK(load[3] == grid_variable);
 }

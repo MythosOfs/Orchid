@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <unordered_map>
 #include <unordered_set>
@@ -34,7 +35,10 @@ std::vector<std::vector<u32>> Instructions(const std::vector<u32>& code, u32 opc
 void CheckIntegerOperandTypes(const std::vector<u32>& code) {
     std::unordered_map<u32, u32> type_of;
     std::unordered_map<u32, u32> pointee_of;
+    std::unordered_map<u32, std::vector<u32>> parameters_of;
     std::vector<std::vector<u32>> checked;
+    std::vector<std::vector<u32>> calls;
+    u32 function{};
     for (size_t offset = 5; offset < code.size();) {
         const u32 count = code[offset] >> 16;
         REQUIRE(count != 0);
@@ -52,7 +56,20 @@ void CheckIntegerOperandTypes(const std::vector<u32>& code) {
         if (op == spv::Op::OpLoad) {
             CHECK(pointee_of.at(type_of.at(inst[3])) == inst[1]);
         }
-        if (op == spv::Op::OpIAdd || op == spv::Op::OpSelect) {
+        if (op == spv::Op::OpBitcast) {
+            CHECK(type_of.at(inst[3]) != inst[1]);
+        }
+        if (op == spv::Op::OpFunction) {
+            function = inst[2];
+            parameters_of[function];
+        }
+        if (op == spv::Op::OpFunctionParameter) {
+            parameters_of[function].push_back(inst[1]);
+        }
+        if (op == spv::Op::OpFunctionCall) {
+            calls.push_back(inst);
+        }
+        if (op == spv::Op::OpIAdd || op == spv::Op::OpSelect || op == spv::Op::OpBitFieldInsert) {
             checked.push_back(std::move(inst));
         }
         offset += count;
@@ -63,6 +80,33 @@ void CheckIntegerOperandTypes(const std::vector<u32>& code) {
         CAPTURE(select, inst[2]);
         CHECK(type_of.at(inst[first]) == inst[1]);
         CHECK(type_of.at(inst[first + 1]) == inst[1]);
+    }
+    for (const auto& call : calls) {
+        CAPTURE(call[2]);
+        const auto& parameters = parameters_of.at(call[3]);
+        REQUIRE(parameters.size() == call.size() - 4);
+        for (size_t i = 0; i < parameters.size(); ++i) {
+            CHECK(type_of.at(call[4 + i]) == parameters[i]);
+        }
+    }
+}
+void CheckFunctionVariablesFirst(const std::vector<u32>& code) {
+    bool in_function{};
+    bool in_body{};
+    for (size_t offset = 5; offset < code.size();) {
+        const u32 count = code[offset] >> 16;
+        REQUIRE(count != 0);
+        const auto op = static_cast<spv::Op>(code[offset] & 0xffffU);
+        if (op == spv::Op::OpFunction) {
+            in_function = true;
+            in_body = false;
+        } else if (op == spv::Op::OpVariable) {
+            CHECK(!in_body);
+        } else if (in_function && op != spv::Op::OpFunctionParameter &&
+                   op != spv::Op::OpLabel) {
+            in_body = true;
+        }
+        offset += count;
     }
 }
 } // namespace
@@ -165,6 +209,27 @@ TEST_CASE("Shared stores order for the rest of the warp", "[shader_recompiler][s
 }
 
 namespace {
+float HalfToFloat(u32 half) {
+    const u32 exponent = (half >> 10) & 0x1f;
+    const u32 mantissa = half & 0x3ff;
+    const float magnitude =
+        exponent == 0    ? std::ldexp(static_cast<float>(mantissa), -24)
+        : exponent == 31 ? INFINITY
+                         : std::ldexp(static_cast<float>(mantissa | 0x400),
+                                      static_cast<int>(exponent) - 25);
+    return (half & 0x8000) != 0 ? -magnitude : magnitude;
+}
+
+u32 HalfPairMax(u32 lhs, u32 rhs) {
+    u32 result{};
+    for (const u32 shift : {0U, 16U}) {
+        const u32 a = (lhs >> shift) & 0xffff;
+        const u32 b = (rhs >> shift) & 0xffff;
+        result |= (HalfToFloat(a) >= HalfToFloat(b) ? a : b) << shift;
+    }
+    return result;
+}
+
 class CasLoopInterpreter {
 public:
     explicit CasLoopInterpreter(const std::vector<u32>& code) {
@@ -196,8 +261,10 @@ public:
     u32 word{};
     u32 contended_attempts{};
     bool stuck{};
+    u32 aba_failures{};
     u32 attempts{};
     u32 writes{};
+    u32 replaced{};
 
     void Run(const std::vector<u32>& scalars) {
         Call(cas_function, std::vector<u64>(scalars.begin(), scalars.end()));
@@ -242,10 +309,20 @@ private:
         if (attempts <= contended_attempts) {
             word += 0x100;
         }
+        const bool peers_active = failures < aba_failures;
+        if (peers_active) {
+            word = 0x5600;
+        }
         if (word != expected) {
-            return word;
+            const u32 seen = word;
+            if (peers_active) {
+                ++failures;
+                word = 0x1200;
+            }
+            return seen;
         }
         word = desired;
+        replaced = expected;
         ++writes;
         return expected;
     }
@@ -327,6 +404,10 @@ private:
                 set((a() & ~mask) | ((b() << offset) & mask));
                 break;
             }
+            case spv::Op::OpExtInst:
+                REQUIRE(o[3] == 40);
+                set(HalfPairMax(static_cast<u32>(Value(o[4])), static_cast<u32>(Value(o[5]))));
+                break;
             case spv::Op::OpAtomicCompareExchange:
                 set(CompareExchange(static_cast<u32>(Value(o[6])), static_cast<u32>(Value(o[7]))));
                 break;
@@ -363,6 +444,7 @@ private:
     std::unordered_map<u32, u32> locals;
     u32 current_function{};
     u32 cas_function{};
+    u32 failures{};
     u64 steps{};
 };
 
@@ -373,7 +455,6 @@ struct CasLoopCase {
         build;
     std::vector<u32> scalars;
     std::function<u32(u32)> stored;
-    u32 stuck_attempts;
 };
 
 std::vector<u32> EmitCasProgram(const CasLoopCase& test) {
@@ -397,7 +478,7 @@ std::vector<u32> EmitCasProgram(const CasLoopCase& test) {
 }
 }
 
-TEST_CASE("Compare-exchange loops keep retrying while the word changes and stop when it stalls",
+TEST_CASE("Compare-exchange loops expect the returned word and never drop a contended write",
           "[shader_recompiler][atomic_retry]") {
     using namespace Shader;
     const auto storage = [](IR::Program& program) {
@@ -415,8 +496,7 @@ TEST_CASE("Compare-exchange loops keep retrying while the word changes and stop 
              program.info.uses_global_increment = true;
          },
          {0, ~0U},
-         increment,
-         2},
+         increment},
         {"shared increment",
          [&](IR::IREmitter& ir, IR::Block& block, IR::Program& program, Profile&) {
              block.AppendNewInst(IR::Opcode::SharedAtomicInc32, {ir.Imm32(0), ir.Imm32(~0U)});
@@ -424,8 +504,7 @@ TEST_CASE("Compare-exchange loops keep retrying while the word changes and stop 
              program.info.uses_shared_increment = true;
          },
          {0, ~0U},
-         increment,
-         2},
+         increment},
         {"shared byte store",
          [&](IR::IREmitter& ir, IR::Block&, IR::Program& program, Profile& profile) {
              ir.WriteShared(8, ir.Imm32(0), ir.Imm32(0xab));
@@ -435,8 +514,7 @@ TEST_CASE("Compare-exchange loops keep retrying while the word changes and stop 
              profile.support_storage_buffer_8bit = true;
          },
          {0, 0xab},
-         byte_store,
-         1024},
+         byte_store},
         {"storage byte store",
          [&](IR::IREmitter& ir, IR::Block& block, IR::Program& program, Profile&) {
              block.AppendNewInst(IR::Opcode::WriteStorageU8,
@@ -445,36 +523,53 @@ TEST_CASE("Compare-exchange loops keep retrying while the word changes and stop 
              program.info.uses_int8 = true;
          },
          {0xab, 0, 8},
-         byte_store,
-         2},
+         byte_store},
+        {"storage f16x2 max",
+         [&](IR::IREmitter& ir, IR::Block& block, IR::Program& program, Profile&) {
+             block.AppendNewInst(IR::Opcode::StorageAtomicMaxF16x2,
+                                 {ir.Imm32(0), ir.Imm32(0), ir.UnpackFloat2x16(ir.Imm32(0))});
+             storage(program);
+             program.info.uses_fp16 = true;
+             program.info.uses_atomic_f16x2_max = true;
+         },
+         {0, 0x3c000000},
+         [](u32 seen) { return HalfPairMax(seen, 0x3c000000); }},
     };
     for (const auto& test : cases) {
         CAPTURE(test.name);
         const auto code = EmitCasProgram(test);
         CheckIntegerOperandTypes(code);
-        const auto run = [&](u32 contended, bool stuck) {
+        CheckFunctionVariablesFirst(code);
+        const auto run = [&](u32 word, u32 contended, bool stuck, u32 aba) {
             CasLoopInterpreter loop{code};
-            loop.word = 0x11223305;
+            loop.word = word;
             loop.contended_attempts = contended;
             loop.stuck = stuck;
+            loop.aba_failures = aba;
             loop.Run(test.scalars);
             return loop;
         };
 
-        const auto first = run(0, false);
+        const auto first = run(0x11223305, 0, false, 0);
         CHECK(first.attempts == 1);
         CHECK(first.writes == 1);
         CHECK(first.word == test.stored(0x11223305));
 
-        const auto contended = run(2048, false);
+        const auto contended = run(0x11223305, 2048, false, 0);
         CHECK(contended.attempts == 2049);
         CHECK(contended.writes == 1);
         CHECK(contended.word == test.stored(0x11223305 + 2048 * 0x100));
 
-        const auto stuck = run(0, true);
-        CHECK(stuck.attempts == test.stuck_attempts);
+        const auto stuck = run(0x11223305, 0, true, 0);
+        CHECK(stuck.attempts == 2);
         CHECK(stuck.writes == 0);
         CHECK(stuck.word == 0x11223305);
+
+        const auto aba = run(0x1200, 0, false, 1024);
+        CHECK(aba.attempts == 2);
+        CHECK(aba.writes == 1);
+        CHECK(aba.replaced == 0x5600);
+        CHECK(aba.word == test.stored(0x5600));
     }
 }
 

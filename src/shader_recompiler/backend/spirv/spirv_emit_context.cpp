@@ -403,32 +403,8 @@ Id CasFunction(EmitContext& ctx, Operation operation, Id value_type) {
     return func;
 }
 
-constexpr u32 CAS_LOOP_MAX_TRIES = 1024;
-
-struct CasStallCounter {
-    Id tries;
-    Id last_seen;
-};
-
-CasStallCounter CasStallVariables(EmitContext& ctx) {
-    const Id pointer{ctx.TypePointer(spv::StorageClass::Function, ctx.U32[1])};
-    return {ctx.AddLocalVariable(pointer, spv::StorageClass::Function, ctx.u32_zero_value),
-            ctx.AddLocalVariable(pointer, spv::StorageClass::Function, ctx.u32_zero_value)};
-}
-
-Id CasLoopDone(EmitContext& ctx, const CasStallCounter& stall, Id seen, Id success) {
-    const Id progressed{ctx.OpINotEqual(ctx.U1, seen, ctx.OpLoad(ctx.U32[1], stall.last_seen))};
-    ctx.OpStore(stall.last_seen, seen);
-    const Id stalled_tries{
-        ctx.OpIAdd(ctx.U32[1], ctx.OpLoad(ctx.U32[1], stall.tries), ctx.Const(1U))};
-    const Id tries{ctx.OpSelect(ctx.U32[1], progressed, ctx.Const(1U), stalled_tries)};
-    ctx.OpStore(stall.tries, tries);
-    return ctx.OpLogicalOr(ctx.U1, success,
-                           ctx.OpUGreaterThanEqual(ctx.U1, tries, ctx.Const(CAS_LOOP_MAX_TRIES)));
-}
-
 Id CasLoop(EmitContext& ctx, Operation operation, Id array_pointer, Id element_pointer,
-           Id value_type, Id memory_type, spv::Scope scope) {
+           Id value_type, spv::Scope scope) {
     const bool is_shared{scope == spv::Scope::Workgroup};
     const bool is_struct{!is_shared || ctx.uses_explicit_workgroup_layout};
     const Id cas_func{CasFunction(ctx, operation, value_type)};
@@ -448,49 +424,13 @@ Id CasLoop(EmitContext& ctx, Operation operation, Id array_pointer, Id element_p
     const Id base{is_shared ? ctx.shared_memory_u32 : ctx.OpFunctionParameter(array_pointer)};
     ctx.AddLabel();
     const bool packed_half{value_type.value == ctx.F32[2].value};
-    if (packed_half || memory_type.value == ctx.U32[1].value) {
-        // Each attempt expects the word the previous compare-exchange returned. A plain reload can
-        // keep returning a stale copy (AMD), and the invocations that lost would never match again.
-        const Id expected_var{ctx.AddLocalVariable(
-            ctx.TypePointer(spv::StorageClass::Function, ctx.U32[1]), spv::StorageClass::Function)};
-        const Id word_pointer{is_struct ? ctx.OpAccessChain(element_pointer, base, zero, index)
-                                        : ctx.OpAccessChain(element_pointer, base, index)};
-        ctx.OpStore(expected_var, ctx.OpLoad(ctx.U32[1], word_pointer));
-        ctx.OpBranch(loop_header);
-        ctx.AddLabel(loop_header);
-
-        ctx.OpLoopMerge(merge_block, continue_block, spv::LoopControlMask::MaskNone);
-        ctx.OpBranch(continue_block);
-
-        ctx.AddLabel(continue_block);
-        const Id expected{ctx.OpLoad(ctx.U32[1], expected_var)};
-        const bool is_u32{value_type.value == ctx.U32[1].value};
-        Id new_word{};
-        if (packed_half) {
-            const Id value{ctx.OpUnpackHalf2x16(ctx.F32[2], expected)};
-            const Id new_value{ctx.OpFunctionCall(value_type, cas_func, value, op_b)};
-            new_word = ctx.OpPackHalf2x16(ctx.U32[1], new_value);
-        } else {
-            const Id value{is_u32 ? expected : ctx.OpBitcast(value_type, expected)};
-            const Id new_value{ctx.OpFunctionCall(value_type, cas_func, value, op_b)};
-            new_word = is_u32 ? new_value : ctx.OpBitcast(ctx.U32[1], new_value);
-        }
-        const Id atomic_res{ctx.OpAtomicCompareExchange(ctx.U32[1], word_pointer, scope_id, zero,
-                                                        zero, new_word, expected)};
-        ctx.OpStore(expected_var, atomic_res);
-        const Id success{ctx.OpIEqual(ctx.U1, atomic_res, expected)};
-        ctx.OpBranchConditional(success, merge_block, loop_header);
-
-        ctx.AddLabel(merge_block);
-        if (packed_half) {
-            ctx.OpReturnValue(ctx.OpUnpackHalf2x16(ctx.F32[2], atomic_res));
-        } else {
-            ctx.OpReturnValue(is_u32 ? atomic_res : ctx.OpBitcast(value_type, atomic_res));
-        }
-        ctx.OpFunctionEnd();
-        return func;
-    }
-    const CasStallCounter stall{CasStallVariables(ctx)};
+    // Each attempt expects the word the previous compare-exchange returned. A plain reload can
+    // keep returning a stale copy (AMD), and the invocations that lost would never match again.
+    const Id expected_var{ctx.AddLocalVariable(
+        ctx.TypePointer(spv::StorageClass::Function, ctx.U32[1]), spv::StorageClass::Function)};
+    const Id word_pointer{is_struct ? ctx.OpAccessChain(element_pointer, base, zero, index)
+                                    : ctx.OpAccessChain(element_pointer, base, index)};
+    ctx.OpStore(expected_var, ctx.OpLoad(ctx.U32[1], word_pointer));
     ctx.OpBranch(loop_header);
     ctx.AddLabel(loop_header);
 
@@ -498,21 +438,30 @@ Id CasLoop(EmitContext& ctx, Operation operation, Id array_pointer, Id element_p
     ctx.OpBranch(continue_block);
 
     ctx.AddLabel(continue_block);
-    const Id word_pointer{is_struct ? ctx.OpAccessChain(element_pointer, base, zero, index)
-                                    : ctx.OpAccessChain(element_pointer, base, index)};
-    const Id value{ctx.OpLoad(memory_type, word_pointer)};
-    const bool matching_type{value_type.value == memory_type.value};
-    const Id bitcast_value{matching_type ? value : ctx.OpBitcast(value_type, value)};
-    const Id cal_res{ctx.OpFunctionCall(value_type, cas_func, bitcast_value, op_b)};
-    const Id new_value{matching_type ? cal_res : ctx.OpBitcast(memory_type, cal_res)};
+    const Id expected{ctx.OpLoad(ctx.U32[1], expected_var)};
+    const bool is_u32{value_type.value == ctx.U32[1].value};
+    Id new_word{};
+    if (packed_half) {
+        const Id value{ctx.OpUnpackHalf2x16(ctx.F32[2], expected)};
+        const Id new_value{ctx.OpFunctionCall(value_type, cas_func, value, op_b)};
+        new_word = ctx.OpPackHalf2x16(ctx.U32[1], new_value);
+    } else {
+        const Id value{is_u32 ? expected : ctx.OpBitcast(value_type, expected)};
+        const Id new_value{ctx.OpFunctionCall(value_type, cas_func, value, op_b)};
+        new_word = is_u32 ? new_value : ctx.OpBitcast(ctx.U32[1], new_value);
+    }
     const Id atomic_res{ctx.OpAtomicCompareExchange(ctx.U32[1], word_pointer, scope_id, zero,
-                                                    zero, new_value, value)};
-    const Id success{ctx.OpIEqual(ctx.U1, atomic_res, value)};
-    ctx.OpBranchConditional(CasLoopDone(ctx, stall, atomic_res, success), merge_block,
-                            loop_header);
+                                                    zero, new_word, expected)};
+    ctx.OpStore(expected_var, atomic_res);
+    const Id success{ctx.OpIEqual(ctx.U1, atomic_res, expected)};
+    ctx.OpBranchConditional(success, merge_block, loop_header);
 
     ctx.AddLabel(merge_block);
-    ctx.OpReturnValue(ctx.OpBitcast(value_type, atomic_res));
+    if (packed_half) {
+        ctx.OpReturnValue(ctx.OpUnpackHalf2x16(ctx.F32[2], atomic_res));
+    } else {
+        ctx.OpReturnValue(is_u32 ? atomic_res : ctx.OpBitcast(value_type, atomic_res));
+    }
     ctx.OpFunctionEnd();
     return func;
 }
@@ -838,26 +787,28 @@ void EmitContext::DefineSharedMemory(const IR::Program& program) {
         const Id offset{OpFunctionParameter(U32[1])};
         const Id insert_value{OpFunctionParameter(U32[1])};
         AddLabel();
-        const CasStallCounter stall{CasStallVariables(*this)};
-        OpBranch(loop_header);
-
-        AddLabel(loop_header);
+        const Id expected_var{AddLocalVariable(TypePointer(spv::StorageClass::Function, U32[1]),
+                                               spv::StorageClass::Function)};
         const Id word_offset{OpShiftRightArithmetic(U32[1], offset, Const(2U))};
         const Id shift_offset{OpShiftLeftLogical(U32[1], offset, Const(3U))};
         const Id bit_offset{OpBitwiseAnd(U32[1], shift_offset, Const(mask))};
         const Id count{Const(size)};
+        const Id word_pointer{OpAccessChain(shared_u32, shared_memory_u32, word_offset)};
+        OpStore(expected_var, OpLoad(U32[1], word_pointer));
+        OpBranch(loop_header);
+
+        AddLabel(loop_header);
         OpLoopMerge(merge_block, continue_block, spv::LoopControlMask::MaskNone);
         OpBranch(continue_block);
 
         AddLabel(continue_block);
-        const Id word_pointer{OpAccessChain(shared_u32, shared_memory_u32, word_offset)};
-        const Id old_value{OpLoad(U32[1], word_pointer)};
-        const Id new_value{OpBitFieldInsert(U32[1], old_value, insert_value, bit_offset, count)};
+        const Id expected{OpLoad(U32[1], expected_var)};
+        const Id new_value{OpBitFieldInsert(U32[1], expected, insert_value, bit_offset, count)};
         const Id atomic_res{OpAtomicCompareExchange(U32[1], word_pointer, Const(1U), u32_zero_value,
-                                                    u32_zero_value, new_value, old_value)};
-        const Id success{OpIEqual(U1, atomic_res, old_value)};
-        OpBranchConditional(CasLoopDone(*this, stall, atomic_res, success), merge_block,
-                            loop_header);
+                                                    u32_zero_value, new_value, expected)};
+        OpStore(expected_var, atomic_res);
+        const Id success{OpIEqual(U1, atomic_res, expected)};
+        OpBranchConditional(success, merge_block, loop_header);
 
         AddLabel(merge_block);
         OpReturn();
@@ -875,11 +826,11 @@ void EmitContext::DefineSharedMemory(const IR::Program& program) {
 void EmitContext::DefineSharedMemoryFunctions(const IR::Program& program) {
     if (program.info.uses_shared_increment) {
         increment_cas_shared = CasLoop(*this, Operation::Increment, shared_memory_u32_type,
-                                       shared_u32, U32[1], U32[1], spv::Scope::Workgroup);
+                                       shared_u32, U32[1], spv::Scope::Workgroup);
     }
     if (program.info.uses_shared_decrement) {
         decrement_cas_shared = CasLoop(*this, Operation::Decrement, shared_memory_u32_type,
-                                       shared_u32, U32[1], U32[1], spv::Scope::Workgroup);
+                                       shared_u32, U32[1], spv::Scope::Workgroup);
     }
 }
 
@@ -1598,39 +1549,39 @@ void EmitContext::DefineStorageBuffers(const Info& info, u32& binding) {
     }
     if (info.uses_global_increment) {
         increment_cas_ssbo = CasLoop(*this, Operation::Increment, storage_types.U32.array,
-                                     storage_types.U32.element, U32[1], U32[1], spv::Scope::Device);
+                                     storage_types.U32.element, U32[1], spv::Scope::Device);
     }
     if (info.uses_global_decrement) {
         decrement_cas_ssbo = CasLoop(*this, Operation::Decrement, storage_types.U32.array,
-                                     storage_types.U32.element, U32[1], U32[1], spv::Scope::Device);
+                                     storage_types.U32.element, U32[1], spv::Scope::Device);
     }
     if (info.uses_atomic_f32_add) {
         f32_add_cas = CasLoop(*this, Operation::FPAdd, storage_types.U32.array,
-                              storage_types.U32.element, F32[1], U32[1], spv::Scope::Device);
+                              storage_types.U32.element, F32[1], spv::Scope::Device);
     }
     if (info.uses_atomic_f16x2_add) {
         f16x2_add_cas = CasLoop(*this, Operation::FPAdd, storage_types.U32.array,
-                                storage_types.U32.element, F16[2], F16[2], spv::Scope::Device);
+                                storage_types.U32.element, F16[2], spv::Scope::Device);
     }
     if (info.uses_atomic_f16x2_min) {
         f16x2_min_cas = CasLoop(*this, Operation::FPMin, storage_types.U32.array,
-                                storage_types.U32.element, F16[2], F16[2], spv::Scope::Device);
+                                storage_types.U32.element, F16[2], spv::Scope::Device);
     }
     if (info.uses_atomic_f16x2_max) {
         f16x2_max_cas = CasLoop(*this, Operation::FPMax, storage_types.U32.array,
-                                storage_types.U32.element, F16[2], F16[2], spv::Scope::Device);
+                                storage_types.U32.element, F16[2], spv::Scope::Device);
     }
     if (info.uses_atomic_f32x2_add) {
         f32x2_add_cas = CasLoop(*this, Operation::FPAdd, storage_types.U32.array,
-                                storage_types.U32.element, F32[2], F32[2], spv::Scope::Device);
+                                storage_types.U32.element, F32[2], spv::Scope::Device);
     }
     if (info.uses_atomic_f32x2_min) {
         f32x2_min_cas = CasLoop(*this, Operation::FPMin, storage_types.U32.array,
-                                storage_types.U32.element, F32[2], F32[2], spv::Scope::Device);
+                                storage_types.U32.element, F32[2], spv::Scope::Device);
     }
     if (info.uses_atomic_f32x2_max) {
         f32x2_max_cas = CasLoop(*this, Operation::FPMax, storage_types.U32.array,
-                                storage_types.U32.element, F32[2], F32[2], spv::Scope::Device);
+                                storage_types.U32.element, F32[2], spv::Scope::Device);
     }
 }
 

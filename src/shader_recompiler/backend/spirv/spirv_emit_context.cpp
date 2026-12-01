@@ -1188,9 +1188,9 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
             }
             const Id then_label{OpLabel()};
             const Id merge_label{OpLabel()};
+            const Id routed{OpIEqual(U1, route, Const(static_cast<u32>(index)))};
             OpSelectionMerge(merge_label, spv::SelectionControlMask::MaskNone);
-            OpBranchConditional(OpIEqual(U1, route, Const(static_cast<u32>(index))), then_label,
-                                merge_label);
+            OpBranchConditional(routed, then_label, merge_label);
             AddLabel(then_label);
             const Id ssbo_id{ssbos[index].*ssbo_member};
             const Id ssbo_offset{OpUConvert(U32[1], OpISub(U64, addr, bases[index]))};

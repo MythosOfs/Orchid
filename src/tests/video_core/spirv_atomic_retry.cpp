@@ -521,6 +521,9 @@ TEST_CASE("Global memory helpers branch per buffer and return only from their la
 
         std::vector<u32> routes;
         for (size_t i = 0; i + 1 < function.size(); ++i) {
+            if (op_of(function[i]) == spv::Op::OpSelectionMerge) {
+                CHECK(op_of(function[i + 1]) == spv::Op::OpBranchConditional);
+            }
             if (op_of(function[i]) != spv::Op::OpBranchConditional) {
                 continue;
             }

@@ -4,6 +4,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <spirv/unified1/spirv.hpp11>
 
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
@@ -67,4 +68,58 @@ TEST_CASE("Storage float atomic retries use the returned word", "[shader_recompi
     CHECK(std::ranges::any_of(stores, [&](const auto& store) {
         return store[0] == (*expected)[2] && store[1] == exchange[1];
     }));
+}
+
+TEST_CASE("Shared stores order for the rest of the warp", "[shader_recompiler][shared_order]") {
+    using namespace Shader;
+    for (const bool explicit_layout : {false, true}) {
+        CAPTURE(explicit_layout);
+        ObjectPool<IR::Inst> pool;
+        IR::Block block{pool};
+        IR::IREmitter ir{block};
+        ir.WriteShared(8, ir.Imm32(0), ir.Imm32(1));
+        ir.WriteShared(16, ir.Imm32(2), ir.Imm32(2));
+        ir.WriteShared(32, ir.Imm32(4), ir.Imm32(3));
+        ir.WriteShared(64, ir.Imm32(8), ir.CompositeConstruct(ir.Imm32(4), ir.Imm32(5)));
+        ir.WriteShared(128, ir.Imm32(16),
+                       ir.CompositeConstruct(ir.Imm32(6), ir.Imm32(7), ir.Imm32(8), ir.Imm32(9)));
+
+        IR::Program program;
+        program.stage = Stage::Compute;
+        program.workgroup_size = {32, 1, 1};
+        program.shared_memory_size = 32;
+        program.blocks = {&block};
+        program.post_order_blocks = {&block};
+        program.syntax_list = {{{.block = &block}, IR::AbstractSyntaxNode::Type::Block},
+                               {{}, IR::AbstractSyntaxNode::Type::Return}};
+        program.info.uses_int8 = true;
+        program.info.uses_int16 = true;
+
+        Profile profile{};
+        profile.supported_spirv = 0x00010400;
+        profile.support_int8 = true;
+        profile.support_int16 = true;
+        profile.support_explicit_workgroup_layout = explicit_layout;
+        profile.support_workgroup_layout_8bit_access = explicit_layout;
+        profile.support_workgroup_layout_16bit_access = explicit_layout;
+        const auto code = Backend::SPIRV::EmitSPIRV(profile, program);
+
+        constexpr u32 OpConstant = 43;
+        constexpr u32 OpMemoryBarrier = 225;
+        const auto constant = [&](u32 id) {
+            for (const auto& operands : Instructions(code, OpConstant)) {
+                if (operands[1] == id) return operands[2];
+            }
+            FAIL("missing constant " << id);
+            return 0U;
+        };
+        const auto barriers = Instructions(code, OpMemoryBarrier);
+        CHECK(barriers.size() == 5);
+        for (const auto& barrier : barriers) {
+            CHECK(constant(barrier[0]) == static_cast<u32>(spv::Scope::Subgroup));
+            CHECK(constant(barrier[1]) ==
+                  static_cast<u32>(spv::MemorySemanticsMask::AcquireRelease |
+                                   spv::MemorySemanticsMask::WorkgroupMemory));
+        }
+    }
 }

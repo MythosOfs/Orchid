@@ -125,6 +125,20 @@ void SyncpointManager::WaitHost(u32 syncpoint_id, u32 expected_value) {
     Wait(syncpoints_host[syncpoint_id], wait_host_cv, expected_value);
 }
 
+bool SyncpointManager::WaitHostFor(u32 syncpoint_id, u32 expected_value,
+                                   std::chrono::milliseconds timeout) {
+    if (!IsValidSyncpoint(syncpoint_id)) {
+        return true;
+    }
+    const auto& syncpoint = syncpoints_host[syncpoint_id];
+    const auto reached = [&] { return syncpoint.load(std::memory_order_acquire) >= expected_value; };
+    if (reached()) {
+        return true;
+    }
+    std::unique_lock lk(guard);
+    return wait_host_cv.wait_for(lk, timeout, reached);
+}
+
 void SyncpointManager::Increment(std::atomic<u32>& syncpoint, std::condition_variable& wait_cv,
                                  std::list<RegisteredAction>& action_storage,
                                  std::optional<u32> mirrored_id) {

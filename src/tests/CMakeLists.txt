@@ -106,6 +106,7 @@ add_executable(tests
     core/service_registration.cpp
     core/ioctl_serialization.cpp
     core/nvhost_as_gpu.cpp
+    core/nvhost_ctrl.cpp
     core/nx2_identified_replies.cpp
     core/internal_network/network.cpp
     video_core/shader_object_pool.cpp

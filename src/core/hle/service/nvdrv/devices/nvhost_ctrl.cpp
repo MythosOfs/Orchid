@@ -147,10 +147,17 @@ NvResult nvhost_ctrl::IocCtrlEventWait(IocCtrlEventWaitParams& params, bool is_a
 
     const auto check_failing = [&]() {
         if (events[slot].fails > 2) {
+            bool reached{};
             {
                 auto lk = system.StallApplication();
-                host1x_syncpoint_manager.WaitHost(fence_id, target_value);
+                reached = host1x_syncpoint_manager.WaitHostFor(fence_id, target_value,
+                                                               StalledHostWaitBound);
                 system.UnstallApplication();
+            }
+            if (!reached) {
+                LOG_WARNING(Service_NVDRV, "Syncpoint {} did not reach {} within {} ms", fence_id,
+                            target_value, StalledHostWaitBound.count());
+                return false;
             }
             params.value.raw = target_value;
             return true;

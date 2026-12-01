@@ -5,6 +5,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <vector>
 #include "common/bit_field.h"
 #include "common/common_types.h"
@@ -21,6 +22,8 @@ namespace Service::Nvidia::Devices {
 
 class nvhost_ctrl final : public nvdevice {
 public:
+    static constexpr std::chrono::milliseconds StalledHostWaitBound{500};
+
     explicit nvhost_ctrl(Core::System& system_, EventInterface& events_interface_,
                          NvCore::Container& core);
     ~nvhost_ctrl() override;

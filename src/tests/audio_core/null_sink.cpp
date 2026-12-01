@@ -147,3 +147,77 @@ TEST_CASE("Null sink mixes buffers during concurrent volume updates", "[audio_co
     stream->AppendBuffer(block, samples);
     CHECK((samples == std::array<s16, 2>{128, 128}));
 }
+
+namespace {
+class SilentDeviceStream final : public AudioCore::Sink::SinkStream {
+public:
+    explicit SilentDeviceStream(Core::System& system_)
+        : SinkStream{system_, AudioCore::Sink::StreamType::Render} {}
+    void Start(bool = false) override {
+        paused = false;
+    }
+};
+
+void FillPastRing(SilentDeviceStream& stream) {
+    stream.SetRingSize(4);
+    stream.Start();
+    AudioCore::Sink::SinkBuffer block{240, 0, 0, false};
+    std::array<s16, 480> samples{};
+    for (int i = 0; i < 8; ++i) {
+        stream.AppendBuffer(block, samples);
+    }
+    REQUIRE(stream.GetQueueSize() == 8);
+}
+}
+
+TEST_CASE("Sink stream drops audio once its device stops calling back",
+          "[audio_core][sink_stall]") {
+    Core::System system;
+    SilentDeviceStream stream{system};
+    FillPastRing(stream);
+
+    std::stop_source stop;
+    const auto start = std::chrono::steady_clock::now();
+    stream.WaitFreeSpace(stop.get_token());
+    CHECK(std::chrono::steady_clock::now() - start >= SilentDeviceStream::DeviceStallTimeout);
+
+    AudioCore::Sink::SinkBuffer block{240, 0, 0, false};
+    std::array<s16, 480> samples{};
+    stream.AppendBuffer(block, samples);
+    CHECK(stream.GetQueueSize() == 8);
+
+    std::array<s16, 2> output{};
+    stream.ProcessAudioOutAndRender(output, 0);
+    stream.AppendBuffer(block, samples);
+    CHECK(stream.GetQueueSize() == 9);
+}
+
+TEST_CASE("Sink stream keeps waiting while its device still calls back",
+          "[audio_core][sink_stall]") {
+    Core::System system;
+    SilentDeviceStream stream{system};
+    FillPastRing(stream);
+
+    std::stop_source stop;
+    const auto start = std::chrono::steady_clock::now();
+    const auto waited_long = [&] {
+        return std::chrono::steady_clock::now() - start >
+               SilentDeviceStream::DeviceStallTimeout + std::chrono::milliseconds{500};
+    };
+    std::jthread device{[&](std::stop_token) {
+        std::array<s16, 2> output{};
+        while (!waited_long()) {
+            stream.ProcessAudioOutAndRender(output, 0);
+            std::this_thread::yield();
+        }
+        stop.request_stop();
+    }};
+    stream.WaitFreeSpace(stop.get_token());
+    CHECK(waited_long());
+    device.join();
+
+    AudioCore::Sink::SinkBuffer block{240, 0, 0, false};
+    std::array<s16, 480> samples{};
+    stream.AppendBuffer(block, samples);
+    CHECK(stream.GetQueueSize() == 9);
+}

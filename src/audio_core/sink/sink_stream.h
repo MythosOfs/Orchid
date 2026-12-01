@@ -216,6 +216,8 @@ public:
      */
     void WaitFreeSpace(std::stop_token stop_token);
 
+    static constexpr std::chrono::seconds DeviceStallTimeout{2};
+
 protected:
     /**
      * Unblocks the ADSP if the stream is paused.
@@ -258,6 +260,8 @@ private:
     u64 level_frames{};
     /// Number of buffers waiting to be played
     std::atomic<u32> queued_buffers{};
+    std::atomic<u64> callback_count{};
+    std::atomic<bool> stalled{};
     /// The ring size for audio out buffers (usually 4, rarely 2 or 8)
     u32 max_queue_size{};
     /// Locks access to sample count tracking info

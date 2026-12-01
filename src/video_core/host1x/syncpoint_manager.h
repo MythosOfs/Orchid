@@ -5,6 +5,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <functional>
 #include <list>
@@ -87,6 +88,8 @@ public:
     void WaitGuest(u32 syncpoint_id, u32 expected_value);
 
     void WaitHost(u32 syncpoint_id, u32 expected_value);
+
+    bool WaitHostFor(u32 syncpoint_id, u32 expected_value, std::chrono::milliseconds timeout);
 
     bool IsReadyGuest(u32 syncpoint_id, u32 expected_value) const {
         return !IsValidSyncpoint(syncpoint_id) ||

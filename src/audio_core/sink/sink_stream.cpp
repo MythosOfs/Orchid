@@ -29,6 +29,8 @@ namespace AudioCore::Sink {
 void SinkStream::AppendBuffer(SinkBuffer& buffer, std::span<s16> samples) {
     if (type == StreamType::In)
         return;
+    if (stalled)
+        return;
 
     constexpr s32 min = (std::numeric_limits<s16>::min)();
     constexpr s32 max = (std::numeric_limits<s16>::max)();
@@ -174,6 +176,8 @@ void SinkStream::ProcessAudioOutAndRender(std::span<s16> output_buffer, std::siz
     const std::size_t frame_size_bytes = frame_size * sizeof(s16);
     size_t frames_written{0};
     size_t actual_frames_written{0};
+    callback_count.fetch_add(1, std::memory_order_relaxed);
+    stalled = false;
 
     if (system.IsPaused() || system.IsShuttingDown()) {
         if (system.IsShuttingDown()) {
@@ -252,13 +256,26 @@ void SinkStream::WaitFreeSpace(std::stop_token stop_token) {
     std::unique_lock lk{release_mutex};
 
     auto can_continue = [this]() {
-        return paused || queued_buffers < max_queue_size;
+        return paused || stalled || queued_buffers < max_queue_size;
     };
 
     release_cv.wait_for(lk, std::chrono::milliseconds(7), can_continue);
 
-    if (queued_buffers > max_queue_size + 3) {
-        release_cv.wait(lk, stop_token, can_continue);
+    if (queued_buffers <= max_queue_size + 3) {
+        return;
+    }
+    for (;;) {
+        const u64 callbacks_before = callback_count.load(std::memory_order_relaxed);
+        if (release_cv.wait_for(lk, stop_token, DeviceStallTimeout, can_continue) ||
+            stop_token.stop_requested()) {
+            return;
+        }
+        if (callback_count.load(std::memory_order_relaxed) == callbacks_before) {
+            stalled = true;
+            LOG_ERROR(Audio_Sink, "Stream {} got no device callback for {} s, dropping audio",
+                      name, DeviceStallTimeout.count());
+            return;
+        }
     }
 }
 

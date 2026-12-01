@@ -374,6 +374,7 @@ TEST_CASE("Mesh programs on RADV before 26.2.5 emit no primitives without a grid
     REQUIRE(grid_variable != 0);
     REQUIRE(op_of(primitive_count) == spv::Op::OpSelect);
     const auto select = defs.at(primitive_count);
+    CHECK(select[1] == u32_type);
     CHECK(select[4] == zero);
     CHECK(is_umin(select[5]));
     REQUIRE(op_of(select[3]) == spv::Op::OpIEqual);

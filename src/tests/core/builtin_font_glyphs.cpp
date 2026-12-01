@@ -13,6 +13,7 @@
 #include "core/file_sys/romfs.h"
 #include "core/file_sys/system_archive/system_archive.h"
 #include "core/file_sys/vfs/vfs.h"
+#include "core/file_sys/vfs/vfs_vector.h"
 #include "core/hle/service/ns/platform_service_manager.h"
 
 namespace {
@@ -143,4 +144,32 @@ TEST_CASE("Switch 2 system data ids reuse the synthesized Switch 1 archives", "[
     REQUIRE(size(0x0400000000000803) == empty);
     // Only the Switch 2 (04) prefix is remapped.
     REQUIRE(FileSys::SystemArchive::SynthesizeSystemArchive(0x0500000000000811) == nullptr);
+}
+
+TEST_CASE("An unreadable installed font archive falls back to the built-in font", "[font]") {
+    using namespace FileSys;
+    constexpr auto archive = Service::NS::FontArchives::Standard;
+    const char* const name = Service::NS::SHARED_FONTS[0].second;
+    const auto built_in = Service::NS::OpenSharedFontFile(nullptr, archive, name);
+    REQUIRE(built_in != nullptr);
+    const auto built_in_bytes = built_in->ReadAllBytes();
+
+    const auto romfs_with = [](VirtualFile file) {
+        return CreateRomFS(std::make_shared<VectorVfsDirectory>(std::vector<VirtualFile>{file}));
+    };
+    const std::vector<u8> installed_bytes{1, 2, 3, 4, 5, 6, 7, 8};
+    const auto installed = Service::NS::OpenSharedFontFile(
+        romfs_with(std::make_shared<VectorVfsFile>(installed_bytes, name)), archive, name);
+    REQUIRE(installed != nullptr);
+    CHECK(installed->ReadAllBytes() == installed_bytes);
+
+    const VirtualFile garbage =
+        std::make_shared<VectorVfsFile>(std::vector<u8>(0x200), "garbage");
+    REQUIRE(ExtractRomFS(garbage) == nullptr);
+    const auto without_font = romfs_with(std::make_shared<VectorVfsFile>(installed_bytes, "other"));
+    for (const auto& romfs : {garbage, without_font}) {
+        const auto file = Service::NS::OpenSharedFontFile(romfs, archive, name);
+        REQUIRE(file != nullptr);
+        CHECK(file->ReadAllBytes() == built_in_bytes);
+    }
 }

@@ -124,6 +124,23 @@ static void DecryptSharedFont(const std::span<u32 const> input, std::span<u8> ou
     offset += transformed_font.size() * sizeof(u32);
 }
 
+FileSys::VirtualFile OpenSharedFontFile(const FileSys::VirtualFile& installed_romfs,
+                                        FontArchives archive, const char* file_name) {
+    const auto open = [&](const FileSys::VirtualFile& romfs) -> FileSys::VirtualFile {
+        const auto extracted = romfs ? FileSys::ExtractRomFS(romfs) : nullptr;
+        return extracted ? extracted->GetFile(file_name) : nullptr;
+    };
+    if (installed_romfs) {
+        if (auto file = open(installed_romfs)) {
+            return file;
+        }
+        LOG_WARNING(Service_NS,
+                    "Cannot read \"{}\" from the installed {:016X}, using the built-in font",
+                    file_name, static_cast<u64>(archive));
+    }
+    return open(FileSys::SystemArchive::SynthesizeSystemArchive(static_cast<u64>(archive)));
+}
+
 void DecryptSharedFontToTTF(const std::vector<u32>& input, std::vector<u8>& output) {
     ASSERT_MSG(input[0] == EXPECTED_MAGIC, "Failed to derive key, unexpected magic number");
     if (input.size() < 2) {
@@ -200,28 +217,10 @@ IPlatformServiceManager::IPlatformServiceManager(Core::System& system_, const ch
     std::size_t offset = 0;
     // Rebuild shared fonts from data ncas or synthesize
     for (auto& font : SHARED_FONTS) {
-        FileSys::VirtualFile romfs;
         const auto nca =
             nand->GetEntry(static_cast<u64>(font.first), FileSys::ContentRecordType::Data);
-        if (nca) {
-            romfs = nca->GetRomFS();
-        }
-
-        if (!romfs) {
-            romfs = FileSys::SystemArchive::SynthesizeSystemArchive(static_cast<u64>(font.first));
-        }
-
-        if (!romfs) {
-            LOG_ERROR(Service_NS, "Failed to find or synthesize {:016X}! Skipping", font.first);
-            continue;
-        }
-
-        const auto extracted_romfs = FileSys::ExtractRomFS(romfs);
-        if (!extracted_romfs) {
-            LOG_ERROR(Service_NS, "Failed to extract RomFS for {:016X}! Skipping", font.first);
-            continue;
-        }
-        const auto font_fp = extracted_romfs->GetFile(font.second);
+        const auto font_fp =
+            OpenSharedFontFile(nca ? nca->GetRomFS() : nullptr, font.first, font.second);
         if (!font_fp) {
             LOG_ERROR(Service_NS, "{:016X} has no file \"{}\"! Skipping", font.first, font.second);
             continue;

@@ -447,6 +447,8 @@ source and author in its message.
   (kurebeyashi-noah: `c03600de70`), [atmanli/Lichii](https://github.com/atmanli/Lichii)
   (atmanli: `5fcc5329d0`) and [SoyMoikas/Eglantine](https://github.com/SoyMoikas/Eglantine)
   (SoyMoikas: `b291757872`).
+- Bounded argument copies in the profile select applet:
+  [atmanli/Lichii](https://github.com/atmanli/Lichii) (Luke Evanson, GoatTech-42: `c3572f09a`).
 
 ## License
 

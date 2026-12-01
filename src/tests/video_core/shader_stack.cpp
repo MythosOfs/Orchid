@@ -88,7 +88,7 @@ TEST_CASE("Storage iterator analysis handles deep graphs", "[shader_stack]") {
     CHECK(phi.Arg(0).InstRecursive() == value.Inst());
 }
 
-TEST_CASE("Identity accessors handle long chains", "[shader_stack]") {
+TEST_CASE("Identity accessors agree on a long identity chain", "[shader_stack]") {
     constexpr size_t depth = 65536;
     Shader::ObjectPool<IR::Inst> pool;
     IR::Inst* terminal = pool.Create(IR::Opcode::IAdd32, 0);

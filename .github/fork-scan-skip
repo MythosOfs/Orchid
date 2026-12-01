@@ -1702,7 +1702,7 @@ d590d5182 zortos293/Eglantine: Older combined ASTC proposal overlaps the focused
 0ba4d5f2d Amnesia1000/Fritchii: FRITCHII_EXTENT_SHARED builds on the fork's storage write extent analysis (shader_recompiler/storage_write_extent.h, StoreFootprintAnalysis, via_shared extents, nx2_debug_control) which main lacks; fork switch, default 0
 0ba9a30a6 rdenno/Eglantine: Marked 'DIAG (local only) / never for a PR' diagnostics
 0bc4643b0 Takoroka/Eglantine: Already in main: ssa_rewrite_pass.cpp SsaRewritePass ends with the post-order loop that invalidates and erases unused Identity instructions; main 60ef6d2750 "COMMIT TO nx2 source"
-0be4bcd6b sof006/Lichii: Mesh emulation compute parts built in parallel: main has no mesh emulation (task/mesh draws are skipped, EDEN_NX2_NO_MESH)
+0be4bcd6b sof006/Lichii: Mesh emulation compute parts built in parallel: main has no mesh emulation (task/mesh draws need VK_EXT_mesh_shader, vk_rasterizer.cpp:369)
 0be8fffb7 joebenberry-afk/Eglantine: Tests only, no runtime change in Orchid code
 0bea88e09 anthonyloukinas/Lichii: Descriptor arrays for light-table shadow maps are an Ocarina of Time fix (not in README scope); main has no support_handle_table_arrays / handle-table array path in texture_pass.cpp or shader_handle_program.h, and the commit is a…
 0befb75a1 danieljesus/Lichii: Review follow-ups of Lichii #1285 dead-render-target early deletion (TransientTarget/MarkStale/stale_pages, MaxTransientTargets) which main does not have; Ocarina of Time Market
@@ -2426,7 +2426,7 @@ d590d5182 zortos293/Eglantine: Older combined ASTC proposal overlaps the focused
 2d6ccbecd tasarren/Lichii: OpenGL-only: main's GL UploadMemory has no ConvertedLayout copies and the GL backend carries no Switch 2 support
 2d6e39459 danieljesus/Lichii: fork UI feature: warning before booting a Switch 2 game below 16 GB RAM (GetHostRam, qt/cli dialogs, udev installed-RAM parsing); not in main and a frontend feature, not an emulation fix
 2d6f6c3fc HypeLP/Lichii9070XT-Tests: Adds or changes only files main lacks (src/video_core/renderer_vulkan/vk_amd_frame_generation.cpp): fork-only feature, nothing to apply
-2d8d07716 zortos293/Eglantine: duplicate of 0d4e1627d (same patch, ported there)
+2d8d07716 zortos293/Eglantine: same patch as 0d4e1627d, low value with it (not ported: main still loads the SM4E S-box with lea, emit_x64_sm4.cpp:56; matters only if a guest runs SM4E)
 2d925eb3a Amnesia1000/Fritchii: Fork frontend UI, launcher or room server code, no emulator fix
 2d93f35d0 bjakra/Lichii-FSR4: Nextendo network provider patch catalogue (common/nextendo.cpp absent in main); online feature
 2d9e80c2a danieljesus/Lichii: point/line mesh compute fallback (Ocarina foliage shadows) for devices without VK_EXT_mesh_shader; main has no mesh compute fallback
@@ -2830,7 +2830,7 @@ d590d5182 zortos293/Eglantine: Older combined ASTC proposal overlaps the focused
 3fbecec8d Riddsc/satronho-nx: Satronho build 54: background compute optimizer on AMD (pipeline_optimization.h, BuildsUnoptimized, pipeline_build_failure) does not exist in main; superseded by its own b793258c8
 3fd0d52a4 the-cashman/Lichii: same subject as 34a36a831: Ocarina of Time (Switch 2) high-refresh/FPS-unlock patch: title outside README scope, main has no BuiltinPatchRecord framework or FPS Unlock (patch_manager.cpp has only FPS30 patches)
 3fef0fb67 rikomusicx-lgtm/Ocarina2: Documentation or fork notes, no runtime change
-3ff41f05e Amnesia1000/Fritchii: Fork frontend UI, launcher or room server code, no emulator fix
+3ff41f05e Amnesia1000/Fritchii: low value, cosmetic: of its five dialogs only nup_dialogs.cpp:419 exists in main; there a pixel-sized font keeps its normal size (Qt ignores a point size <= 0 with a warning)
 400046cd9 joebenberry-afk/Eglantine: Documentation or fork notes, no runtime change
 40064ada3 myshadowww/Lichii: Adds or changes only files main lacks (src/video_core/shader_warm/shader_archives.cpp): fork-only feature, nothing to apply
 400c830df Octelly/Eglantine: CI, packaging or build tooling of the fork
@@ -2843,7 +2843,7 @@ d590d5182 zortos293/Eglantine: Older combined ASTC proposal overlaps the focused
 40555eb21 moonzzeyy/Lichii: duplicate of 2600ab3c7 (same patch, ported there)
 40583dd83 rikomusicx-lgtm/Ocarina2: Documentation or fork notes, no runtime change
 406ebf399 Venari-Hunt/Lichii: settings_share.cpp (settings codes) does not exist in main (fork feature)
-407359795 n0ctbyte/Lichii: LDN/room-member multiplayer (network/room_member.cpp proxy packets and ENet generations); online and local-wireless play is not part of the project scope (single-player Switch 2 titles)
+407359795 n0ctbyte/Lichii: low priority, deferred: tags queued room proxy sends with an ENet generation so a rejoin drops stale ones; applies to main's room_member.cpp (send_list has no generation), affects only LDN room play, which no tested Switch 2 title uses
 4074d09c8 MycroftGrok/Lichii_Odin: Odin deck-uhid bridge for ArmadaOS handhelds (28DE:12F0 InputPlumber, LICHII_ODIN_DECK_UHID_BRIDGE) is device-specific and not in main
 4076f4897 fab918/Eglantine: step of the fork's mesh-emulation hoisting series (RecordBeforeRenderPass, PrePassStage); emulated task/mesh draws (mesh_emulation, mesh_compute_pipeline) do not exist in main's renderer_vulkan
 408d0bc46 ElisonSz/Lichii: TEST experiment: host image pool keeping deleted images (stale_targets.h absent)
@@ -5587,7 +5587,7 @@ bc6573921 Reiixan/Lichii: same subject as 649c59d3f: Ocarina of Time FPS Unlock/
 bc7cd17ae Amnesia1000/Fritchii: Fritchii memory stage 7 (served downloads); Fritchii EXP/memory-stage series (nx2_debug_control.h live switches, memstage_shadow, CacheInputs); none of that infrastructure exists in main
 bc7e2fe1d liubowwen/Lichii: rotates a left Joy-Con's direction buttons to A/B/X/Y for Nintendo Switch Sports local multiplayer; the title is outside the project scope and main has no sideways remap
 bc9ec1ad4 auz466/Lichiistein: Adds or changes only files main lacks (src/video_core/nx2_precompile.cpp): fork-only feature, nothing to apply
-bca3e8aa4 liomaroliveira/Lichii: qlaunch home-menu boot rescale rule for the OoT upscaler; no equivalent boot path or OoT in main
+bca3e8aa4 liomaroliveira/Lichii: no benefit: after a home-menu (qlaunch) boot only system titles rescale, a policy for the fork's OoT upscaler; main applies the user's scale to every title and runs at 1x
 bcb1eabe4 Alleexxi/Eglantine: guest fence wait series (GuestFenceWait/WaitForFrameInGuest/EDEN_NX2_FENCE_WAIT, m_host_while_suspended): main's WaitForFrame has no guest-sleep mode, so there is nothing to tune; the OoT frames-ahead-0 perf case is out of scope
 bcd93aa49 dzervas/Lichii: NVN direct replay (src/video_core/nvn_direct, vk_nvn_direct_astc.cpp, bananative/vka_*) does not exist in main; fork-only Android/NVN replay path
 bcd9cbe66 cira0100/Eglantine-public: Fork frontend UI, launcher or room server code, no emulator fix
@@ -6691,7 +6691,7 @@ ecbc2163b dzervas/Lichii: Adds or changes only files main lacks (src/video_core/
 ecc1b2153 kurebeyashi-noah/Lichii: Gated on The Duskbloods network test program ID (outside README scope), other titles only via EDEN_NX2_MIP_NONE_LODS=1
 eccb9ca1f NoobOFN/Lichii: Main already has the upscale stand-in (KeplerCompute::UpscaleInsteadOfNativeProgram, SrcCopySrgbToLinear); this commit adds the OoT SrcCopySquare variant, EDEN_NX2_TENSOR_EMULATION switch and reject_matrix option, an Ocarina of T…
 eccf7d382 Amnesia1000/Fritchii: memory stage served list draw (vk_mem_stage.h, MemoryStageLink) absent in main
-ecd4537a1 Myoko/Lichii: Documentation or fork notes, no runtime change
+ecd4537a1 Myoko/Lichii: translations of fork-only UI strings (Trigger rumble, folder size hint; absent in main's src/yuzu)
 ecd4a71c7 QuincyForbes/Lichii: Starts the GPU split for the Metal renderer (EDEN_NX2_METAL_SPLIT); no Metal backend in main
 ecdc1de86 Fernandess07/Eglantine: tester-build branch list from repo activity (Djihads80 tester build); main net.cpp has no BranchNamesFromJson tester feature
 ecde0c713 atmanli/Lichii: duplicate of 21b17d2d0 (port Draw configure rebinding)
@@ -8562,7 +8562,7 @@ ef7f6b890 gabriel-saraiva-garcia/Lichii: no benefit: no emulation code (docs, CI
 acf8744c5 puddleglum56/Lichii: no benefit: changes fork-only code missing in Orchid (read-run copies)
 ef1579ac1 puddleglum56/Lichii: low value: same patch as 3f77c820c8 (readback page coalescing, Orchid's dirty manager already splits per page, no measured win)
 779322334 puddleglum56/Lichii: low value: D24S8 download packing, no title repro on Orchid
-66544d376 puddleglum56/Lichii: low value: same patch as 9ffb3639f6, skipped with it
+66544d376 puddleglum56/Lichii: same patch as 9ffb3639f6, deferred with it
 6a3524cf5 puddleglum56/Lichii: low value: mip chain join layout, no title named
 fba80181f puddleglum56/Lichii: low value: single-mip render target matching, no title named
 9ed16e222 puddleglum56/Lichii: no benefit: same patch as 7d8b59d0d2, turned down earlier
@@ -9274,7 +9274,7 @@ edc1b9cf3 QuincyForbes/Lichii: low value: ARM64 host JIT and zero-upload bundle,
 6d16a0395 QuincyForbes/Lichii: no benefit: fork-only or non-emulation change (subject: ios)
 cebe97463 QuincyForbes/Lichii: low value: readback coalescing port, no measurements
 9f11a8b9e QuincyForbes/Lichii: no benefit: fork-only or non-emulation change (subject: metal)
-eb7f8970e QuincyForbes/Lichii: no benefit: fork-only or non-emulation change (subject: oot)
+eb7f8970e QuincyForbes/Lichii: deferred: three parts. (1) BufferCache FindBuffer page memo, ResolveMultiRangeStorage memo and early disabled-stream exit in UpdateVertexBuffer apply to main's buffer_cache.h, perf only, need an A/B bench before porting; (2) the pass-boundary submit changes submission_policy.h, (3) the OoT present-nowait patch and JitStoreFaultLimit fix change code main lacks
 fa8e10a48 QuincyForbes/Lichii: no benefit: fork build fix
 d6ecd28ef QuincyForbes/Lichii: no benefit: fork-only or non-emulation change (subject: metal)
 ed8ad5384 QuincyForbes/Lichii: no benefit: fork-only or non-emulation change (subject: oot)
@@ -9302,7 +9302,7 @@ d0d1b53d7 ThatGuyMcd/Lichii-TGM: low value: defer NCA partition parsing, load-ti
 fd218cb69 ThatGuyMcd/Lichii-TGM: low value: page alignment on format-2 window images
 4c5869942 ThatGuyMcd/Lichii-TGM: no benefit: no emulation code (docs, CI, tooling, assets)
 c548bd52f ThatGuyMcd/Lichii-TGM: low value: null indirect dispatch buffer guard, no repro
-993218c58 ThatGuyMcd/Lichii-TGM: low value: depth feedback check through bound views, adaptation of a Lichii PR
+993218c58 ThatGuyMcd/Lichii-TGM: low value, unverified for main: the fix targets the fork's delta-draw path (ConfigureDelta, delta_views, missing in main); main shares only CheckFeedbackLoop's serial cache (texture_cache.h:755); no game known to miss a depth feedback barrier there
 ad8f9322c ThatGuyMcd/Lichii-TGM: low value: NUP member verification from bounded reads
 e001d7f29 ThatGuyMcd/Lichii-TGM: no benefit: tests only
 873722ab7 ThatGuyMcd/Lichii-TGM: no benefit: changes fork-only code missing in Orchid (query traversal)
@@ -9513,7 +9513,6 @@ acec69cde atmanli/Lichii: low value: scaled copy allocation failure; Orchid runs
 3e10d63a0 atmanli/Lichii: low value: keyboard string read refactor
 031859312 atmanli/Lichii: no benefit: fork-only or non-emulation change (subject: apple)
 0b88ec729 atmanli/Lichii: no benefit: fork-only or non-emulation change (subject: apple)
-c3572f09a atmanli/Lichii: no benefit: fork-only or non-emulation change (subject: apple)
 60b7c6dad atmanli/Lichii: no benefit: fork-only or non-emulation change (subject: apple)
 191c2a2bd atmanli/Lichii: no benefit: fork-only or non-emulation change (subject: apple)
 d21bf88e1 atmanli/Lichii: low value: POSIX shared backing fallback to non-fastmem
@@ -9590,7 +9589,7 @@ fe26aed86 atmanli/Lichii: no benefit: no emulation code (docs, CI, tooling, asse
 ab4d55db9 atmanli/Lichii: no benefit: changes fork-only code missing in Orchid (NSO loader)
 0d5c82842 atmanli/Lichii: no benefit: changes fork-only code missing in Orchid (NSO loader)
 0adf6a7e9 atmanli/Lichii: no benefit: changes fork-only code missing in Orchid (integrated GPU threshold raise)
-e8ba3061d atmanli/Lichii: no benefit: changes fork-only code missing in Orchid (NSO loader)
+e8ba3061d atmanli/Lichii: low value: main's nso.cpp:108-123 already checks each segment's stored bytes against the file before allocating and sizes the compressed buffer from them; this adds only an LZ4 255:1 ratio bound and a process-pool bound on the image, which main caps at the 32-bit image bound (nso.cpp:100-106), so a crafted .nso can still allocate up to ~4 GiB before it is refused; hardening, no game affected
 2da2ee094 atmanli/Lichii: low value: name the missing shader cache record value
 ff1b26773 atmanli/Lichii: no benefit: changes fork-only code missing in Orchid (NRO layout)
 d5b46dd11 atmanli/Lichii: no benefit: fork-only or non-emulation change (subject: Apple)
@@ -9631,7 +9630,7 @@ d9eeb0e57 danieljesus/Lichii: no benefit: tests only
 ad052fc65 danieljesus/Lichii: low value: same change as e42a046584
 7546386e5 danieljesus/Lichii: no benefit: same patch as ab4d55db9f (changes fork-only code missing in Orchid (NSO loader))
 1ade3e4a0 danieljesus/Lichii: no benefit: same patch as 0d5c828420 (changes fork-only code missing in Orchid (NSO loader))
-b6a24446a danieljesus/Lichii: no benefit: same patch as e8ba3061d3 (changes fork-only code missing in Orchid (NSO loader))
+b6a24446a danieljesus/Lichii: same patch as e8ba3061d3 (low value: main's nso.cpp:108-123 already checks each segment's stored bytes against the file before allocating and sizes the compressed buffer from them; this adds only an LZ4 255:1 ratio bound and a process-pool bound on the image, which main caps at the 32-bit image bound (nso.cpp:100-106), so a crafted .nso can still allocate up to ~4 GiB before it is refused; hardening, no game affected)
 0641ef525 danieljesus/Lichii: no benefit: same patch as 28377ff0cb (changes fork-only code missing in Orchid (held size))
 5f757f110 danieljesus/Lichii: low value: same patch as 9533177da1 (NAX size compare overflow)
 b319a6f7e danieljesus/Lichii: no benefit: same patch as 35553360e2 (changes fork-only code missing in Orchid (NCA table bounds))
@@ -9718,7 +9717,7 @@ e2e52d149 danieljesus/Lichii: no benefit: diagnostics or logging
 3f518de6f danieljesus/Lichii: no benefit: changes fork-only code missing in Orchid (NSO segment loop)
 a7138e545 danieljesus/Lichii: no benefit: changes fork-only code missing in Orchid (NSO segment loop)
 5a9cb8931 danieljesus/Lichii: no benefit: changes fork-only code missing in Orchid (NSO pool bound)
-4a8533325 danieljesus/Lichii: no benefit: same patch as e8ba3061d3 (changes fork-only code missing in Orchid (NSO loader))
+4a8533325 danieljesus/Lichii: same patch as e8ba3061d3 (low value: main's nso.cpp:108-123 already checks each segment's stored bytes against the file before allocating and sizes the compressed buffer from them; this adds only an LZ4 255:1 ratio bound and a process-pool bound on the image, which main caps at the 32-bit image bound (nso.cpp:100-106), so a crafted .nso can still allocate up to ~4 GiB before it is refused; hardening, no game affected)
 2c94028bf danieljesus/Lichii: no benefit: fork-only or non-emulation change (subject: MACOS)
 2cc29c51e danieljesus/Lichii: no benefit: test-only or diagnostics build
 31828b321 danieljesus/Lichii: low value: pooled image initialized flag order on a throw path
@@ -10733,7 +10732,7 @@ f3b1f5557 nowhere02/Eglantine-otimizado: low value: ordered guest counter reads 
 d43125da7 nowhere02/Eglantine-otimizado: no benefit: fork-only files absent from Orchid
 aa395d025 nowhere02/Eglantine-otimizado: no benefit: fork-only or non-emulation change (subject: nvn)
 62e391cdc nowhere02/Eglantine-otimizado: no benefit: fork-only files absent from Orchid
-ba4c36ad6 nowhere02/Eglantine-otimizado: no benefit: fork-only or non-emulation change (subject: nvn)
+ba4c36ad6 nowhere02/Eglantine-otimizado: no benefit: the emulation hunks change fork-only code main lacks (NVN HLE renderer src/video_core/nvn and renderer_vulkan/nvn, the direct Ampere translator frontend/ampere/control_flow.cpp and translate/impl, core/memory/page_tracker_state); main lowers Ampere to Maxwell (lower_to_maxwell.h) instead; the one shared hunk, process.reset() on a failed init in core.cpp, is already in main (core.cpp:430)
 adf268f44 rdodoa/Eglantine: no benefit: fork UI/feature (frame gen log)
 12f71eb71 rdenno/Eglantine: low value: same patch as 1cca78a527 (main's TLD4 lowering already takes AOFFI (lower_to_maxwell.h:2125); recheck only if Yoshi's title-screen gather is refused)
 1a1cbe8e3 rdenno/Eglantine: no benefit: already in main (vdecsvc ready event stops after Stop)
@@ -10769,4 +10768,4 @@ d15b022f5 Sssnowyyy/Eglantine: no benefit: fork-only files absent from Orchid
 802f75f00 Sssnowyyy/Eglantine: no benefit: fork-only or non-emulation change (subject: Hypervisor)
 14b9fb953 Sssnowyyy/Eglantine: no benefit: fork-only or non-emulation change (subject: hypervisor)
 994fd5119 Sssnowyyy/Eglantine: no benefit: fork-only or non-emulation change (subject: Hypervisor)
-9ffb3639f zortos293/Eglantine: PR #2538 needs bd0171f7b's descriptor-array handle tables (skipped; main lacks HANDLE_TABLE_SIZE, g_dominance, g_handle_load_depth); main's texture handle programs are draw-uniform, the Kirby light-bake index is per invocation (~400 entries)
+9ffb3639f zortos293/Eglantine: deferred: Kirby light-bake descriptor index. A direct transplant does not fit (it pairs shared-spill tracing, an OR-handle guard and a 512-entry compute cap with the fork's handle tables), but main already has dynamic descriptor arrays (host cap 1,024) and a per-draw handle evaluator (texture_pass.cpp); smaller adaptation: trace a provably unique dominating shared store to recover the dynamic index and keep it through that descriptor-array path, checking the real cap on a captured bake shader. Needs an IR fixture and a bake result; changing only the cap or adding only the OR check can leave the breadth-first fallback sampling the wrong descriptor

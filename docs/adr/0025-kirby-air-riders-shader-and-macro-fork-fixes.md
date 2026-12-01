@@ -13,15 +13,25 @@ fixed each of these; the ports below adapt them to Orchid.
 - Storage buffer pass and identity chains walk iteratively
   (`ir_opt/strongly_connected.h`, `TrackAddend`, `CollectIteratorWords`, `CollectPointerSlots`,
   `Value::InstRecursive`/`Resolve`). Kirby's programs nest phi and iterator graphs deeper than the
-  host stack allows for the recursive walks; `[shader_stack]` reproduces the overflow at depth
-  32768. Takoroka/Eglantine `c4f9f21e3e` and FrsrG/Lichii `8f739adeeb`.
-- A uniform-handle TEX (`0xf60`) always goes through `PrepareRegisterPressure`, which knows the
-  full operand spans; before, only a base register at R216 or above sent it
-  there, so a span that started below R216 and ran into it was missed. Such a span cannot be
-  shadowed and is rejected (`native register shadowing mode`). The step skips RZ and leaves spans
-  below R216 unchanged, so running it for every `0xf60` costs nothing where no span reaches R216.
-  FrsrG/Lichii `d00b8e5a74`, reduced to `0xf60`: main already rejects such spans for
-  `0xb60`/`0x361`.
+  host stack allows for the recursive walks; `[shader_stack]` reproduces the SCC overflow at depth
+  32768 (red on the recursive walk, green on the iterative one). The identity accessors lost their
+  recursion in the same change, but no isolated test shows the old ones overflowing: the
+  65536-link identity test passes with recursion too and only checks that the accessors agree.
+  Takoroka/Eglantine `c4f9f21e3e` and FrsrG/Lichii `8f739adeeb`.
+- A uniform-handle TEX (`0xf60`) always goes through `PrepareRegisterPressure`; before, only a
+  base register at R216 or above sent it there. The fork fixed spans that started below R216 and
+  ran into it, which its lowering read or wrote unchecked. Main's lowering of `0xf60` already
+  rejected each such span itself: destination pairs (`native uniform bindless texture destination
+  pair`), array, LOD, comparison and gradient operand pairs (`... array operands`, `... lod
+  operands`, `... comparison operands`, `native uniform gradient texture registers`) all require
+  `reg + count <= 216`, and a single register at R216 or above already counted as a base register.
+  So main produced no wrong code here: the port moves the rejection into the shadowing step
+  (`native register shadowing mode`), which knows the full spans for every `0xf60` form, and the
+  outcome (the program is not lowered) stays the same. It also runs the operand analysis for every
+  `0xf60` at translation time; `[pressure]` shows the same instruction count for a span below R216,
+  not identical output. FrsrG/Lichii `d00b8e5a74`, reduced to `0xf60`: main already sends
+  `0xb60`/`0x361` through the check. The commit message of `535153a271` overstates this (it says
+  such a span was neither shadowed nor rejected).
 - Every guest shared store (`STS`) is followed by a subgroup `OpMemoryBarrier` with acquire-release
   workgroup semantics. NVIDIA guest code reads words another lane of its warp stored without a
   barrier; Vulkan orders that only through a barrier, and RADV otherwise returns the word from
@@ -32,6 +42,25 @@ fixed each of these; the ports below adapt them to Orchid.
   in `ProcessMacro` and on the split front in `FrontCallMethod`/`FrontCallMultiMethod`). Before,
   the second macro's parameters were appended to the first call. SoyMoikas/Eglantine
   `b291757872`.
+- On the split front, a command-list entry that holds exactly one draw record is taken as the
+  indirect argument of a pending draw macro without reading its GPU-written words
+  (`FrontTakesIndirectParameters`). That holds only when the entry continues the macro's argument
+  method (call method + 1) without incrementing; an incrementing run that reaches the next method
+  writes another macro's call, and its GPU-written words are read as usual. `[macro_calls]` runs
+  both cases through the real `DmaPusher` and split front.
+
+## Deferred
+
+- zortos293/Eglantine `9ffb3639f6` (PR #2538, Kirby light-bake descriptor index; twin
+  puddleglum56/Lichii `66544d376`). A direct transplant does not fit: it combines shared-spill
+  tracing, a guard against reducing a dynamic OR handle to its static word, and a 512-entry compute
+  cap on top of the fork's handle tables. Main already has dynamic descriptor arrays (host cap
+  `DESCRIPTOR_MAX_COUNT` = 1024) and a per-draw handle evaluator (`texture_pass.cpp`, `MakeInst`).
+  The smaller adaptation: trace a provably unique dominating shared store to recover the dynamic
+  index, keep it through the existing descriptor-array path and check the real cap on a captured
+  bake shader. Changing only the cap or adding only the OR check can leave the breadth-first
+  fallback sampling the wrong descriptor. It needs an IR fixture and a bake result first. The
+  message of `afc969f432` (needs handle tables main lacks) is superseded by this.
 
 ## Consequences
 

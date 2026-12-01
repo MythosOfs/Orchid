@@ -5,6 +5,8 @@
 #include <array>
 #include <memory>
 #include <span>
+#include <utility>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -82,7 +84,124 @@ struct DmaPusherTestAccess {
         while (pusher.Step()) {
         }
     }
+
+    static const DmaPusher::DmaState& State(const DmaPusher& pusher) {
+        return pusher.dma_state;
+    }
+
+    static size_t ParkedMethods(const DmaPusher& pusher) {
+        return pusher.parked_methods.size();
+    }
 };
+}
+
+namespace {
+struct SerialEngine final : Tegra::Engines::EngineInterface {
+    void CallMethod(Core::System&, u32 method, u32 argument, bool) override {
+        received.emplace_back(method, argument);
+    }
+    void CallMultiMethod(Core::System&, u32 method, const u32* base, u32 amount, u32) override {
+        for (u32 i = 0; i < amount; ++i) {
+            received.emplace_back(method, base[i]);
+        }
+    }
+    std::vector<std::pair<u32, u32>> received;
+};
+
+struct SplitEntry {
+    GPUVAddr address;
+    std::vector<Tegra::CommandHeader> words;
+};
+
+std::vector<std::pair<u32, u32>> RunSplitEntries(const std::vector<SplitEntry>& entries,
+                                                 size_t* parked_left = nullptr,
+                                                 u32* method_count_left = nullptr) {
+    REQUIRE_FALSE(VideoCommon::GpuSplit::Get().Active());
+    ScopedSystemTestContext context;
+    Core::System system;
+    Core::DeviceMemory physical;
+    Tegra::MaxwellDeviceMemoryManager device_memory{physical};
+    Tegra::MemoryManager memory{system, device_memory, 32, 1ULL << 31};
+    Tegra::Control::ChannelState channel{0};
+    Tegra::DmaPusher pusher{system, memory, channel};
+    const bool ampere = Tegra::g_nx2_ampere.exchange(true);
+    SCOPE_EXIT {
+        Tegra::g_nx2_ampere.store(ampere);
+    };
+    SerialEngine engine;
+    engine.execution_mask.set();
+    pusher.BindSubchannel(&engine, 0, Tegra::Engines::EngineTypes::Fermi2D);
+
+    Tegra::CommandList list{entries.size()};
+    for (size_t i = 0; i < entries.size(); ++i) {
+        list.command_lists[i].addr.Assign(entries[i].address);
+        list.command_lists[i].size.Assign(static_cast<u32>(entries[i].words.size()));
+        list.submitted_offsets.push_back(static_cast<u32>(list.submitted_words.size()));
+        list.submitted_words.insert(list.submitted_words.end(), entries[i].words.begin(),
+                                    entries[i].words.end());
+    }
+    pusher.Push(std::move(list));
+    Tegra::DmaPusherTestAccess::RunAll(pusher);
+    if (parked_left) {
+        *parked_left = Tegra::DmaPusherTestAccess::ParkedMethods(pusher);
+    }
+    if (method_count_left) {
+        *method_count_left = Tegra::DmaPusherTestAccess::State(pusher).method_count;
+    }
+    return engine.received;
+}
+
+Tegra::CommandHeader Write(u32 method, u32 count) {
+    return Tegra::BuildCommandHeader(static_cast<Tegra::BufferMethods>(method), count,
+                                     Tegra::SubmissionMode::Increasing);
+}
+
+Tegra::CommandHeader Data(u32 value) {
+    return Tegra::CommandHeader{.argument = value};
+}
+}
+
+TEST_CASE("GPFIFO returns to a parked register write even when word counts match",
+          "[video_core][dma_pusher]") {
+    size_t parked_left = 99;
+    u32 method_count_left = 99;
+    const auto received = RunSplitEntries({{0x1004, {Write(0x4c7, 2)}},
+                                           {0x2000, {Write(0x5c7, 4), Data(21), Data(22)}},
+                                           {0x1008, {Data(11), Data(12)}},
+                                           {0x200c, {Data(23), Data(24)}}},
+                                          &parked_left, &method_count_left);
+    CHECK(received == std::vector<std::pair<u32, u32>>{
+                          {0x5c7, 21}, {0x5c8, 22}, {0x4c7, 11}, {0x4c8, 12}, {0x5c9, 23}, {0x5ca, 24}});
+    CHECK(parked_left == 0);
+    CHECK(method_count_left == 0);
+}
+
+TEST_CASE("A call entry between a split register write and its rest runs as commands",
+          "[video_core][dma_pusher]") {
+    const auto received =
+        RunSplitEntries({{0x1004, {Write(0x4c7, 2)}},
+                         {0x3000, {Write(0x600, 1), Data(31), Write(0x601, 1), Data(32)}},
+                         {0x1008, {Data(11), Data(12)}}});
+    CHECK(received ==
+          std::vector<std::pair<u32, u32>>{{0x600, 31}, {0x601, 32}, {0x4c7, 11}, {0x4c8, 12}});
+}
+
+TEST_CASE("A macro's parameters continue in an entry elsewhere instead of parking",
+          "[video_core][dma_pusher]") {
+    const auto received =
+        RunSplitEntries({{0x1004, {Write(0xe10, 2)}},
+                         {0x2000, {Data(31), Data(32), Write(0x5c7, 1), Data(41)}},
+                         {0x1008, {Write(0x5c8, 1), Data(42)}}});
+    CHECK(received ==
+          std::vector<std::pair<u32, u32>>{{0xe10, 31}, {0xe11, 32}, {0x5c7, 41}, {0x5c8, 42}});
+}
+
+TEST_CASE("A split register write whose next entry holds exactly its rest continues there",
+          "[video_core][dma_pusher]") {
+    const auto received = RunSplitEntries({{0x1004, {Write(0x4c7, 2)}},
+                                           {0x2000, {Data(11), Data(12)}},
+                                           {0x1008, {Write(0x600, 1), Data(31)}}});
+    CHECK(received == std::vector<std::pair<u32, u32>>{{0x4c7, 11}, {0x4c8, 12}, {0x600, 31}});
 }
 
 namespace {

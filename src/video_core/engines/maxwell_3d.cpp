@@ -38,6 +38,11 @@ namespace Tegra::Engines {
 /// First register id that is actually a Macro call.
 constexpr u32 MacroRegistersStart = 0xE00;
 
+constexpr bool StartsAnotherMacro(u32 executing_macro, u32 method) {
+    return executing_macro != 0 && method >= MacroRegistersStart && method % 2 == 0 &&
+           method != executing_macro && method != executing_macro + 1;
+}
+
 Maxwell3D::Maxwell3D(MemoryManager& memory_manager_)
     : draw_manager()
     , memory_manager{memory_manager_}
@@ -218,6 +223,13 @@ bool Maxwell3D::IsMethodExecutable(u32 method) {
 }
 
 void Maxwell3D::ProcessMacro(Core::System& system, u32 method, const u32* base_start, u32 amount, bool is_last_call) {
+    if (StartsAnotherMacro(executing_macro, method)) {
+        ConsumeSink(system);
+        CallMacroMethod(system, executing_macro, macro_params);
+        macro_params.clear();
+        macro_segments.clear();
+        current_macro_dirty = false;
+    }
     if (executing_macro == 0) {
         // A macro call must begin by writing the macro method's register, not its argument.
         ASSERT((method % 2) == 0 && "Can't start macro execution by writing to the ARGS register");
@@ -484,10 +496,9 @@ void Maxwell3D::TraceFirstMethodWrite(u32 method, u32 argument) {
 void Maxwell3D::CallMethod(Core::System& system, u32 method, u32 method_argument, bool is_last_call) {
     // It is an error to write to a register other than the current macro's ARG register before
     // it has finished execution.
-    if (executing_macro != 0 && method != executing_macro + 1) {
+    if (executing_macro != 0 && method != executing_macro + 1 &&
+        !StartsAnotherMacro(executing_macro, method)) {
         DumpRecentWrites(method);
-    }
-    if (executing_macro != 0) {
         ASSERT(method == executing_macro + 1);
     }
     RecordWrite(method, method_argument, 1, is_last_call ? 1 : 2);
@@ -1075,6 +1086,9 @@ void Maxwell3D::FrontCallMethod(Core::System& system, VideoCommon::GpuSplit& spl
                                 u32 argument, bool is_last_call) {
     auto& fs = Front(system, split);
     if (method >= MacroRegistersStart) {
+        if (StartsAnotherMacro(fs.executing_macro, method)) {
+            FrontRunMacro(system, split, fs);
+        }
         if (fs.executing_macro == 0) {
             fs.executing_macro = method;
         }
@@ -1092,6 +1106,9 @@ void Maxwell3D::FrontCallMultiMethod(Core::System& system, VideoCommon::GpuSplit
                                      u32 methods_pending) {
     auto& fs = Front(system, split);
     if (method >= MacroRegistersStart) {
+        if (StartsAnotherMacro(fs.executing_macro, method)) {
+            FrontRunMacro(system, split, fs);
+        }
         if (fs.executing_macro == 0) {
             fs.executing_macro = method;
         }

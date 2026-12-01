@@ -217,6 +217,7 @@ add_executable(tests
     video_core/shader_invalidation.cpp
     video_core/descriptor_table.cpp
     video_core/invalidation_accumulator.cpp
+    video_core/maxwell_3d_macro_calls.cpp
     video_core/maxwell_dma_const_a.cpp
     video_core/spirv_atomic_retry.cpp
     video_core/spirv_min_max_denorms.cpp

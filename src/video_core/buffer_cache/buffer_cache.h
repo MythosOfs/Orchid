@@ -731,6 +731,7 @@ void BufferCache<P>::RebindHostGeometryBuffersIfSubmitted(bool is_indexed, u64 b
         if (runtime.CurrentTick() == bound_tick) {
             return;
         }
+        LOG_DEBUG(Render_Vulkan, "Draw setup submitted after the geometry binds, rebinding them");
         BindHostGeometryBuffers(is_indexed);
         if (any_buffer_uploaded) {
             runtime.PostCopyBarrier();

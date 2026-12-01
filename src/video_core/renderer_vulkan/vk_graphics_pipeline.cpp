@@ -316,6 +316,9 @@ GraphicsPipeline::GraphicsPipeline(
             uses_descriptor_buffer = false;
             descriptor_buffer_layout = {};
             descriptor_set_layout = builder.CreateDescriptorSetLayout(uses_push_descriptor);
+        } else {
+            LOG_DEBUG(Render_Vulkan, "Graphics pipeline {:016X} takes {} descriptor bytes per draw "
+                      "from the ring", key.Hash(), descriptor_buffer_layout.size);
         }
     }
 

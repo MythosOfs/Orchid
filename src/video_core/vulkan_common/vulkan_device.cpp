@@ -738,6 +738,11 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
         descriptor_indexing.runtimeDescriptorArray = false;
     }
 
+    if (extensions.push_descriptor && std::getenv("EDEN_NX2_NO_PUSH_DESCRIPTORS")) {
+        LOG_INFO(Render_Vulkan, "EDEN_NX2_NO_PUSH_DESCRIPTORS: push descriptors disabled");
+        RemoveExtension(extensions.push_descriptor, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
+    }
+
     // VK_EXT_descriptor_buffer requires VK_KHR_buffer_device_address
     if (extensions.descriptor_buffer && !features.buffer_device_address.bufferDeviceAddress) {
         LOG_WARNING(Render_Vulkan, "Descriptor buffer needs buffer device address, disabling.");

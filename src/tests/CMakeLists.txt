@@ -225,6 +225,8 @@ add_executable(tests
     video_core/spirv_screen_linear.cpp
     video_core/usage_tracker.cpp
     video_core/expect_shader_ir.cpp
+    video_core/strongly_connected.cpp
+    video_core/shader_stack.cpp
     input_common/calibration_configuration_job.cpp
 )
 

@@ -26,3 +26,4 @@ Decisions and facts the code cannot show. Code in `src/` carries no comments ([0
 | [0022](0022-service-registration-after-shutdown.md) | `Services` owns and joins its host service threads; blocking lookups end on `ServiceManager::Close` |
 | [0023](0023-cubeb-recovery-clock-and-watchdog-test-seam.md) | Cubeb recovery clock and the watchdog test seam |
 | [0024](0024-reactive-flushing-per-title.md) | Titles that keep reactive flushing on instead of read traps (Yoshi, Kirby, Pokopia) |
+| [0025](0025-kirby-air-riders-shader-and-macro-fork-fixes.md) | Iterative storage-buffer walks, uniform TEX register spans, warp ordering of shared stores, back-to-back macro calls |

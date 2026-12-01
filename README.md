@@ -436,6 +436,17 @@ source and author in its message.
   [zortos293/Eglantine](https://github.com/zortos293/Eglantine) (Marc Stampfli: `47a1f19d5`;
   Zortos with Frizti: `46c3ee501`; Zortos: `dd0fbdd75`, `5dbd2a787`, `27c37087b`; jpkto:
   `79c151694`).
+- Kirby Air Riders shader and macro fixes of the fork-scan item 24 (iterative storage-buffer
+  walks, complete uniform TEX register spans under shadowing, uniform guards at the geometry exit,
+  the upscale stand-in's single-precision sRGB decode, warp ordering of shared stores,
+  back-to-back macro calls in one method run):
+  [Takoroka/Eglantine](https://github.com/Takoroka/Eglantine) (Takoroka: `c4f9f21e3e`,
+  `d2e3a9f5a7`), [FrsrG/Lichii](https://github.com/FrsrG/Lichii) (FrsrG: `8f739adeeb`,
+  `d00b8e5a74`),
+  [cridus/Lichii-for-duskbloods-cridus](https://github.com/cridus/Lichii-for-duskbloods-cridus)
+  (kurebeyashi-noah: `c03600de70`), [atmanli/Lichii](https://github.com/atmanli/Lichii)
+  (atmanli: `5fcc5329d0`) and [SoyMoikas/Eglantine](https://github.com/SoyMoikas/Eglantine)
+  (SoyMoikas: `b291757872`).
 
 ## License
 

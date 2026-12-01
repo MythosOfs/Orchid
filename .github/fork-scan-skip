@@ -8562,7 +8562,7 @@ ef7f6b890 gabriel-saraiva-garcia/Lichii: no benefit: no emulation code (docs, CI
 acf8744c5 puddleglum56/Lichii: no benefit: changes fork-only code missing in Orchid (read-run copies)
 ef1579ac1 puddleglum56/Lichii: low value: same patch as 3f77c820c8 (readback page coalescing, Orchid's dirty manager already splits per page, no measured win)
 779322334 puddleglum56/Lichii: low value: D24S8 download packing, no title repro on Orchid
-66544d376 puddleglum56/Lichii: low value: same patch as 9ffb3639f6 (tier A), port that one
+66544d376 puddleglum56/Lichii: low value: same patch as 9ffb3639f6, skipped with it
 6a3524cf5 puddleglum56/Lichii: low value: mip chain join layout, no title named
 fba80181f puddleglum56/Lichii: low value: single-mip render target matching, no title named
 9ed16e222 puddleglum56/Lichii: no benefit: same patch as 7d8b59d0d2, turned down earlier
@@ -10769,3 +10769,4 @@ d15b022f5 Sssnowyyy/Eglantine: no benefit: fork-only files absent from Orchid
 802f75f00 Sssnowyyy/Eglantine: no benefit: fork-only or non-emulation change (subject: Hypervisor)
 14b9fb953 Sssnowyyy/Eglantine: no benefit: fork-only or non-emulation change (subject: hypervisor)
 994fd5119 Sssnowyyy/Eglantine: no benefit: fork-only or non-emulation change (subject: Hypervisor)
+9ffb3639f zortos293/Eglantine: PR #2538 needs bd0171f7b's descriptor-array handle tables (skipped; main lacks HANDLE_TABLE_SIZE, g_dominance, g_handle_load_depth); main's texture handle programs are draw-uniform, the Kirby light-bake index is per invocation (~400 entries)

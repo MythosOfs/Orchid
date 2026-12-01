@@ -12,7 +12,8 @@ red (or hangs under `timeout`) on main through the same route.
 
 ## Decision
 
-- **CAS loops expect the returned word** (replaces elkarbeenus/LakuenPlay `670a844fa0`). The
+- **CAS loops expect the returned word** (Orchid's own replacement for the rejected ceiling of
+  elkarbeenus/LakuenPlay `670a844fa0`; the investigation is credited to that commit). The
   source leaves every compare-exchange loop after 1024 attempts to end a livelock: a loop that
   reloads the word before each attempt spins forever when the exchange keeps returning a word the
   load did not see, as for an out-of-bounds word under robust buffer access. Any attempt bound
@@ -27,9 +28,13 @@ red (or hangs under `timeout`) on main through the same route.
     the two remaining reload loops: the shared narrow store and the `F16x2` storage atomics. The
     `F16x2` loop bitcasts the returned `u32` to `f16vec2`. Main's version loaded an `f16vec2`
     through a `u32` pointer, which `spirv-val` rejects.
-  - An exchange that returns its expected word has written, so a loop that leaves on that test
-    has written its update. A stuck exchange that keeps returning one wrong word makes that word
-    the next expectation and leaves on attempt 2 without a write.
+  - Under normal CAS semantics an exchange that returns its expected word has written, so a loop
+    that leaves on that test has written its update. That equality proves nothing about a broken
+    exchange: one that reports the expected word without storing still loses the write. A stuck
+    exchange that keeps returning one wrong word makes that word the next expectation and leaves
+    on attempt 2 without a write.
+  - The original livelock (Ocarina of Time on RADV in the source fork) was not reproduced here, so
+    whether these loops end it is not verified.
   - Still unbounded, as on main: an exchange that returns a different wrong word on every attempt.
     Inside the shader it looks the same as a peer's progress.
   - `[atomic_retry]` runs the emitted functions of five loops (storage and shared increment,
@@ -64,15 +69,21 @@ red (or hangs under `timeout`) on main through the same route.
     submits, and a source check keeps `vk_graphics_pipeline.cpp` from allocating or rechecking
     elsewhere and from passing a fresh `CurrentTick()` in place of the tick taken before the
     geometry bind (review R2).
-  - Diagnostics, off by default: `EDEN_NX2_DESCRIPTOR_FRAME_BYTES` sets the ring's frame size and
-    `EDEN_NX2_NO_PUSH_DESCRIPTORS` drops `VK_KHR_push_descriptor` and sets the buffer-device-address
-    flag, so every graphics pipeline takes the ring. Together they force rollover on lavapipe. With
-    debug logging the draw path logs the ring per pipeline and each rebind.
-  - Without that env the ring is never built: `extensions.buffer_device_address` is set only for
-    instances below Vulkan 1.2 (`FEATURE_EXTENSION` in `GetSuitability`), so
-    `DescriptorBufferRing` returns before creating chunks on every current driver. The R2 lavapipe
-    pair with push descriptors off logged no ring pipeline on either build. The rebind order
-    therefore guards a path that only the diagnostic env reaches today.
+  - Diagnostics, off by default: `EDEN_NX2_DESCRIPTOR_FRAME_BYTES` sets the ring's frame size.
+    `EDEN_NX2_NO_PUSH_DESCRIPTORS` acts only on lavapipe (`VK_DRIVER_ID_MESA_LLVMPIPE`,
+    `DropsPushDescriptorsForRingDiagnostic`); on any other driver its presence changes nothing
+    (`[descriptor_ring_diagnostic]`). On lavapipe it drops `VK_KHR_push_descriptor` and sets the
+    buffer-device-address flag, so graphics pipelines can take the ring. Pipelines without
+    descriptors, pipelines that fail the descriptor-buffer capability checks
+    (`pipeline_helper.h`) and draws whose descriptors exceed a chunk (`vk_graphics_pipeline.cpp`)
+    still skip it. Together the envs force rollover on lavapipe. With debug logging the draw path
+    logs the ring per pipeline and each rebind.
+  - Without that env the ring is not built on physical devices with Vulkan 1.2 or later:
+    `extensions.buffer_device_address` is set only through `FEATURE_EXTENSION` below 1.2
+    (`GetSuitability`), the promoted feature query does not set it, and `DescriptorBufferRing`
+    returns before creating chunks. Vulkan 1.1 devices were not checked. The R2 lavapipe pair with
+    push descriptors off logged no ring pipeline on either build. On 1.2+ devices the rebind order
+    therefore guards a path that only the diagnostic env reaches.
   - With both envs and an 8 KiB frame, Mario Tennis Fever on lavapipe with validation (R2,
     `item24-a3/sol/result-r2-p2b.md`): 107 ring pipelines and about 3150 exhausted frames per run on
     both builds. Base 68d4359113 reports `vkCmdDrawIndexed-None-04007` and `-07312` (missing vertex

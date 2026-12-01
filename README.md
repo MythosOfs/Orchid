@@ -457,10 +457,13 @@ source and author in its message.
   zortos293's Lichii `aa3173300`) and
   [BuildCraft-Team/lichii-dusk](https://github.com/BuildCraft-Team/lichii-dusk) (Mr-Tb:
   `073ee46ee3`, a port of zortos293/Lichii PR #1829).
-- GPU and emulator hang fixes of the fork-scan item 24 (CAS retry ceiling, one return per global
-  memory helper, RADV mesh user SGPRs, geometry rebind after a submit, split register writes
-  around a call, bounded syncpoint and audio waits, shared font fallback):
-  [elkarbeenus/LakuenPlay](https://github.com/elkarbeenus/LakuenPlay) (Claude: `670a844fa0`),
+- Investigation of the shader CAS livelock: [elkarbeenus/LakuenPlay](https://github.com/elkarbeenus/LakuenPlay)
+  (Claude: `670a844fa0`). Its 1024-attempt ceiling is not ported, because it drops legal writes
+  (2048 peer increments; an ABA `0x1200`/`0x5600` schedule). Orchid's CAS loops that expect the
+  returned word are its own replacement; the original Ocarina/RADV livelock is not verified fixed.
+- GPU and emulator hang fixes of the fork-scan item 24 (one return per global memory helper, RADV
+  mesh user SGPRs, geometry rebind after a submit, split register writes around a call, bounded
+  syncpoint and audio waits, shared font fallback):
   [thatrandomalt/Lichii](https://github.com/thatrandomalt/Lichii) (zortos293: `16e476ac21`),
   [myshadowww/Lichii](https://github.com/myshadowww/Lichii) (Oscar/Molier: `8303e71d5f`),
   [BuildCraft-Team/lichii-dusk](https://github.com/BuildCraft-Team/lichii-dusk) (Mr-Tb:

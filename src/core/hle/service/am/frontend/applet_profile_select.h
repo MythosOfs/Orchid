@@ -6,7 +6,7 @@
 
 #pragma once
 
-#include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <span>
 #include <vector>
@@ -120,7 +120,9 @@ static_assert(sizeof(UiReturnArg) == 0x18, "UiReturnArg has incorrect size.");
 template <typename Settings>
 Settings ReadUiSettings(std::span<const u8> storage) {
     Settings settings{};
-    std::memcpy(&settings, storage.data(), (std::min)(storage.size(), sizeof(Settings)));
+    const std::size_t copied =
+        storage.size() < sizeof(Settings) ? storage.size() : sizeof(Settings);
+    std::memcpy(&settings, storage.data(), copied);
     return settings;
 }
 

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <cstddef>
+#include <span>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -17,8 +18,10 @@ std::vector<u8> Filled(std::size_t size) {
 }
 
 TEST_CASE("Profile select short storage leaves the missing fields at zero", "[profile_select]") {
-    const auto storage = Filled(offsetof(UiSettings, display_options));
-    const UiSettings settings = ReadUiSettings<UiSettings>(storage);
+    auto storage = Filled(offsetof(UiSettings, display_options));
+    storage.resize(sizeof(UiSettings), 0xff);
+    const UiSettings settings =
+        ReadUiSettings<UiSettings>(std::span(storage).first(offsetof(UiSettings, display_options)));
     CHECK(settings.mode == UiMode{0x01010101});
     CHECK(settings.application_id == 0x0101010101010101ULL);
     CHECK_FALSE(settings.display_options.show_user_selector);

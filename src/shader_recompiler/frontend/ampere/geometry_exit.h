@@ -122,7 +122,7 @@ GeometryExitEnvelope AnalyzeGeometryExit(const Code& code) {
             if (form == 2 || form == 3 || form == 7) read_register(bits(index, 64, 8));
             if (has_c && (form == 1 || form == 4 || form == 5 || form == 6)) read_register(bits(index, 64, 8));
         };
-        read_predicate(guard & 7);
+        if (opcode != 0xab9) read_predicate(guard & 7);
         if (is_exit(index)) {
             if (guard != 7)
                 return fail(index, "native instruction before exit setup state is dead");

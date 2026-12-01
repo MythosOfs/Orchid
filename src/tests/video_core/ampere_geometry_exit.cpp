@@ -165,6 +165,26 @@ TEST_CASE("Ampere geometry exit setup results must be dead before the body reads
     RequireRejected(code, reads, 0x90);
 }
 
+TEST_CASE("Ampere geometry exit reads uniform guards as uniform predicates", "[video_core][ampere]") {
+    auto code = Program;
+    constexpr std::array<Instruction, 8> body{{
+        {{0x00047ab9, 0x01000c00, 0x00000a00, 0x000fe400}},
+        {{0x00050ab9, 0x01000c00, 0x00000a00, 0x000fe400}},
+        {{0x00007919, 0, 0x00001d00, 0x001e2200}},
+        {{0x00017816, 0x7772, 0x000000ff, 0x001fc400}},
+        {{0x0100720c, 0xff, 0x03f03070, 0x000fc600}},
+        {{0xff027321, 0x0000b001, 0x00000400, 0x000e2400}},
+        Nop,
+        {{0x0000794d, 0, 0x03800000, 0x000fea00}},
+    }};
+    code[3] = Iadd3Carry;
+    std::copy(body.begin(), body.end(), code.begin() + 5);
+    RequireAccepted(code);
+
+    code[8] = Instruction{{0x00010816, 0x7772, 0x000000ff, 0x001fc400}};
+    RequireRejected(code, "native body reads exit setup state", 0x80);
+}
+
 TEST_CASE("Kirby geometry exit tracks the captured immediate funnel shift",
           "[video_core][ampere][kirby][shf_exit]") {
     // da84d8f18a474354, geometry stage, offset 0x250: SHF.R.U32.HI R4, RZ, 16, R66.

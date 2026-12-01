@@ -3213,7 +3213,7 @@ public:
     /// Split front: whether the macro waiting for its remaining parameters takes them, written
     /// by the GPU at `address`, as an indirect draw record, so they need no flush.
     bool FrontTakesIndirectParameters(Core::System& system, GPUVAddr address, u32 entry_words,
-                                      u32 method_count);
+                                      u32 method, bool non_incrementing, u32 method_count);
 
     bool ShouldExecute() const {
         return execute_on;

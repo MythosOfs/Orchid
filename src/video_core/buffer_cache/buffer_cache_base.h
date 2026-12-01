@@ -310,6 +310,8 @@ public:
 
     void BindHostGeometryBuffers(bool is_indexed);
 
+    void RebindHostGeometryBuffersIfSubmitted(bool is_indexed, u64 bound_tick);
+
     [[nodiscard]] bool CanBindStageTextureBuffers(size_t stage);
 
     [[nodiscard]] bool CanBindComputeTextureBuffers();

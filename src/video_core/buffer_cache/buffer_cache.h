@@ -726,6 +726,20 @@ void BufferCache<P>::BindHostGeometryBuffers(bool is_indexed) {
 }
 
 template <class P>
+void BufferCache<P>::RebindHostGeometryBuffersIfSubmitted(bool is_indexed, u64 bound_tick) {
+    if constexpr (!IS_OPENGL) {
+        if (runtime.CurrentTick() == bound_tick) {
+            return;
+        }
+        BindHostGeometryBuffers(is_indexed);
+        if (any_buffer_uploaded) {
+            runtime.PostCopyBarrier();
+            any_buffer_uploaded = false;
+        }
+    }
+}
+
+template <class P>
 bool BufferCache<P>::CanBindStageTextureBuffers(size_t stage) {
     return CanBindTextureBuffers(channel_state->enabled_texture_buffers[stage],
                                  channel_state->texture_buffers[stage]);

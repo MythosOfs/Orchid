@@ -54,6 +54,9 @@ struct FixtureBuffer : VideoCommon::BufferBase {
     void MarkUsage(u64 offset, u64 size) {
         marked.emplace_back(offset, size);
     }
+    const FixtureBuffer* Handle() const {
+        return this;
+    }
 };
 struct FixtureStage {
     std::shared_ptr<FixtureBuffer> buffer;
@@ -231,7 +234,30 @@ struct FixtureRuntime {
         VideoCommon::BufferCopy copy;
     };
     void PreCopyBarrier() {}
-    void PostCopyBarrier() {}
+    void PostCopyBarrier() {
+        ++post_copy_barriers;
+    }
+    u64 post_copy_barriers{};
+    template <class... Args>
+    void BindIndexBuffer(Args&&...) {
+        ++index_binds;
+    }
+    template <class Topology>
+    void BindQuadIndexBuffer(Topology, u32 first, u32 count) {
+        quad_index_binds.emplace_back(first, count);
+    }
+    void ReserveQuadIndirect() {}
+    template <class Bindings>
+    void BindVertexBuffers(Bindings& bindings) {
+        vertex_binds += bindings.buffers.size();
+    }
+    template <class Bindings>
+    void BindTransformFeedbackBuffers(Bindings&) {}
+    template <class... Args>
+    void BindArrayIndirect(Args&&...) {}
+    u64 index_binds{};
+    u64 vertex_binds{};
+    std::vector<std::pair<u32, u32>> quad_index_binds;
     bool host_reads_need_barrier{};
     std::vector<PendingCopy> host_invisible;
     void HostReadBarrier() {

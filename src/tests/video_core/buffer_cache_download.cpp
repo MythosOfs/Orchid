@@ -21,6 +21,7 @@
 #include "core/hle/kernel/k_page_table.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/memory.h"
+#include "tests/core/system_test_context.h"
 #include "shader_recompiler/exception.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/buffer_cache/indirect_buffer.h"
@@ -2595,5 +2596,53 @@ TEST_CASE("BufferCache: texel bindings keep the shader format and rejected work 
             auto [word, bit] = nx2_bit(addr);
             CHECK((word.load() & bit) == 0);
         }
+    }
+}
+
+TEST_CASE("BufferCache: geometry bound before a submission is bound again for the draw",
+          "[video_core][buffer_cache][geometry_rebind]") {
+    ScopedSystemTestContext context;
+    Core::System system;
+    Core::DeviceMemory physical;
+    Tegra::MaxwellDeviceMemoryManager device_memory{physical};
+    Tegra::MemoryManager memory{system, device_memory, 32, 1ULL << 31};
+    FixtureRuntime runtime;
+    runtime.current_tick = 7;
+    auto cache = std::make_unique<NativeFixtureCache>(device_memory, runtime);
+    cache->SetAddressSpace(memory);
+    cache->EnableChannelState();
+    auto maxwell = std::make_unique<Tegra::Engines::Maxwell3D>(memory);
+    maxwell->dirty.flags.reset();
+    cache->SetMaxwell3D(maxwell.get());
+    auto& draw_state = maxwell->draw_manager.draw_state;
+    draw_state.topology = Tegra::Engines::Maxwell3D::Regs::PrimitiveTopology::Quads;
+    draw_state.vertex_buffer.first = 4;
+    draw_state.vertex_buffer.count = 12;
+
+    const u64 bound_tick = runtime.CurrentTick();
+    cache->BindHostGeometryBuffers(false);
+    REQUIRE(runtime.quad_index_binds.size() == 1);
+
+    SECTION("no submission in between keeps the one bind") {
+        cache->any_buffer_uploaded = true;
+        cache->RebindHostGeometryBuffersIfSubmitted(false, bound_tick);
+        CHECK(runtime.quad_index_binds.size() == 1);
+        CHECK(runtime.post_copy_barriers == 0);
+        CHECK(cache->any_buffer_uploaded);
+    }
+    SECTION("a submission in between binds the geometry into the new command buffer") {
+        ++runtime.current_tick;
+        cache->RebindHostGeometryBuffersIfSubmitted(false, bound_tick);
+        CHECK(runtime.quad_index_binds ==
+              std::vector<std::pair<u32, u32>>{{4, 12}, {4, 12}});
+        CHECK(runtime.post_copy_barriers == 0);
+    }
+    SECTION("uploads of the second bind get their barrier before the draw") {
+        ++runtime.current_tick;
+        cache->any_buffer_uploaded = true;
+        cache->RebindHostGeometryBuffersIfSubmitted(false, bound_tick);
+        CHECK(runtime.quad_index_binds.size() == 2);
+        CHECK(runtime.post_copy_barriers == 1);
+        CHECK_FALSE(cache->any_buffer_uploaded);
     }
 }

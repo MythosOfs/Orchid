@@ -29,11 +29,15 @@ fixed each of these; the ports below adapt them to Orchid.
   (`native register shadowing mode`), which knows the full spans for every `0xf60` form, and the
   outcome (the program is not lowered) stays the same. It also runs the operand analysis for every
   `0xf60` at translation time; `[pressure]` shows the same instruction count for a span below R216,
-  not identical output. FrsrG/Lichii `d00b8e5a74`, reduced to `0xf60`. `0xb60`/`0x361` still go
-  through the shadow check only when a scanned base register is at R216 or above; their other
-  spans are protected by the bounds checks in their ordinary emission (`lower_to_maxwell.h`, case
-  `0xb60`: sources, destinations and split destination against the same R216 limit, even register
-  pairs below R248 on the array depth-compare path). The commit message of `535153a271` overstates this (it says
+  not identical output. FrsrG/Lichii `d00b8e5a74`, reduced to `0xf60`. The R216 limit above holds
+  for `0xf60` because it is itself a uniform-bank op, so a program containing it always reserves
+  the uniform bank. `0xb60`/`0x361` do not enable that bank: their limit is R246 when no other op
+  in the program does and R216 when one does, both in the base-register scan of
+  `PrepareRegisterPressure` and in their ordinary emission (`lower_to_maxwell.h`, case `0xb60`).
+  They go through the shadow check only when a scanned base register reaches that limit; their
+  other spans are protected by the emission's bounds checks (sources, destinations and split
+  destination against the same limit, even register pairs below R248 on the array depth-compare
+  path), while `0xf60` is now always forced through the shadow analysis. The commit message of `535153a271` overstates this (it says
   such a span was neither shadowed nor rejected).
 - Every guest shared store (`STS`) is followed by a subgroup `OpMemoryBarrier` with acquire-release
   workgroup semantics. NVIDIA guest code reads words another lane of its warp stored without a

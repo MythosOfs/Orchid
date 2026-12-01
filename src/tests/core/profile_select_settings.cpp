@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: Copyright 2026 Orchid Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
+#include <cstring>
 #include <span>
 #include <vector>
 
@@ -12,21 +15,50 @@
 using namespace Service::AM::Frontend;
 
 namespace {
+
 std::vector<u8> Filled(std::size_t size) {
     return std::vector<u8>(size, 0x01);
 }
+
+bool IsZero(const UiSettingsDisplayOptions& options) {
+    constexpr std::array<u8, sizeof(UiSettingsDisplayOptions)> zero{};
+    return std::memcmp(&options, zero.data(), zero.size()) == 0;
+}
+
+}
+
+TEST_CASE("Profile select empty storage yields the default settings", "[profile_select]") {
+    const UiSettings settings = ReadUiSettings<UiSettings>(std::span<const u8>{});
+    CHECK(settings.mode == UiMode::UserSelector);
+    CHECK(settings.invalid_uid_list == decltype(settings.invalid_uid_list){});
+    CHECK(settings.application_id == 0);
+    CHECK(IsZero(settings.display_options));
+    CHECK(settings.purpose == UserSelectionPurpose::General);
 }
 
 TEST_CASE("Profile select short storage leaves the missing fields at zero", "[profile_select]") {
-    auto storage = Filled(offsetof(UiSettings, display_options));
-    storage.resize(sizeof(UiSettings), 0xff);
-    const UiSettings settings =
+    const auto storage = Filled(sizeof(UiSettings));
+    UiSettings settings = ReadUiSettings<UiSettings>(storage);
+    REQUIRE_FALSE(IsZero(settings.display_options));
+    settings =
         ReadUiSettings<UiSettings>(std::span(storage).first(offsetof(UiSettings, display_options)));
     CHECK(settings.mode == UiMode{0x01010101});
     CHECK(settings.application_id == 0x0101010101010101ULL);
-    CHECK_FALSE(settings.display_options.show_user_selector);
-    CHECK_FALSE(settings.display_options.is_skip_enabled);
+    CHECK(IsZero(settings.display_options));
     CHECK(settings.purpose == UserSelectionPurpose::General);
+}
+
+TEST_CASE("Profile select copies exactly the bytes of every prefix", "[profile_select]") {
+    const auto storage = Filled(sizeof(UiSettings));
+    for (std::size_t length = 1; length <= sizeof(UiSettings); ++length) {
+        const UiSettings settings = ReadUiSettings<UiSettings>(std::span(storage).first(length));
+        std::array<u8, sizeof(UiSettings)> bytes{};
+        std::memcpy(bytes.data(), &settings, bytes.size());
+        std::array<u8, sizeof(UiSettings)> expected{};
+        std::fill_n(expected.begin(), length, u8{0x01});
+        CAPTURE(length);
+        CHECK(bytes == expected);
+    }
 }
 
 TEST_CASE("Profile select exact storage fills every field", "[profile_select]") {

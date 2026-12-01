@@ -122,7 +122,9 @@ Settings ReadUiSettings(std::span<const u8> storage) {
     Settings settings{};
     const std::size_t copied =
         storage.size() < sizeof(Settings) ? storage.size() : sizeof(Settings);
-    std::memcpy(&settings, storage.data(), copied);
+    if (copied != 0) {
+        std::memcpy(&settings, storage.data(), copied);
+    }
     return settings;
 }
 

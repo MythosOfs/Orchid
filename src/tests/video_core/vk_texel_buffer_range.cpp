@@ -502,3 +502,22 @@ TEST_CASE("Vulkan pipelines validate descriptors before any write-side preparati
                   {"CommitImageViews", "BindHostComputeBuffers", "PushImageDescriptors"});
     CHECK(compute.find("Failed to reserve descriptor memory") == std::string::npos);
 }
+
+TEST_CASE("Vulkan graphics draws allocate descriptors and recheck geometry only through one helper",
+          "[vk_texel_buffer_range][geometry_rebind]") {
+    const std::string graphics = ReadVideoCoreSource("renderer_vulkan/vk_graphics_pipeline.cpp");
+    const auto count = [&](std::string_view needle) {
+        size_t found{};
+        for (auto pos = graphics.find(needle); pos != std::string::npos;
+             pos = graphics.find(needle, pos + 1)) {
+            ++found;
+        }
+        return found;
+    };
+    CHECK(count("AllocateDrawDescriptorsThenRebindGeometry(") == 1);
+    CHECK(count("descriptor_buffer_ring.Allocate(") == 0);
+    CHECK(count("RebindHostGeometryBuffersIfSubmitted(") == 0);
+    const auto draw = FunctionBody(graphics, "bool GraphicsPipeline::ConfigureDraw(");
+    RequireBefore(draw, "AllocateDrawDescriptorsThenRebindGeometry(",
+                  {"RequestRenderpass(", "scheduler.Record("});
+}

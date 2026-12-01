@@ -173,7 +173,8 @@ private:
     bool ConfigureImpl(bool is_indexed);
 
     bool ConfigureDraw(const RescalingPushConstant& rescaling,
-                       const RenderAreaPushConstant& render_are);
+                       const RenderAreaPushConstant& render_are, bool is_indexed,
+                       u64 geometry_tick);
 
     void MakePipeline(VkRenderPass render_pass);
 
@@ -216,9 +217,7 @@ private:
 
     DescriptorBufferLayout descriptor_buffer_layout;
     std::vector<DescriptorUpdateEntry> last_descriptor_payload;
-    VkDeviceSize last_descriptor_buffer_offset{};
-    u32 last_descriptor_buffer_chunk{};
-    u64 last_descriptor_buffer_generation{};
+    DescriptorBufferSlot last_descriptor_buffer_slot{};
 
     std::shared_ptr<PipelineBuild> build;
     bool uses_push_descriptor{false};

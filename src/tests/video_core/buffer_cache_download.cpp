@@ -35,6 +35,8 @@
 #include "video_core/memory_manager.h"
 #include "video_core/nx2.h"
 #include "video_core/renderer_null/null_rasterizer.h"
+#include "video_core/renderer_vulkan/vk_descriptor_buffer.h"
+#include "video_core/renderer_vulkan/vk_update_descriptor.h"
 
 #include "tests/video_core/buffer_cache_fixture.h"
 
@@ -2645,4 +2647,191 @@ TEST_CASE("BufferCache: geometry bound before a submission is bound again for th
         CHECK(runtime.post_copy_barriers == 1);
         CHECK_FALSE(cache->any_buffer_uploaded);
     }
+}
+
+namespace {
+struct GeometryBinds {
+    u64 quad_index{};
+    u64 vertex{};
+};
+
+struct SubmittingScheduler {
+    FixtureRuntime& runtime;
+    Tegra::Engines::Maxwell3D& maxwell;
+    GeometryBinds command_buffer_start{};
+    std::vector<GeometryBinds> submitted;
+
+    GeometryBinds Recorded() const {
+        return {runtime.quad_index_binds.size(), runtime.vertex_binds};
+    }
+    GeometryBinds InCurrentCommandBuffer() const {
+        const GeometryBinds now = Recorded();
+        return {now.quad_index - command_buffer_start.quad_index,
+                now.vertex - command_buffer_start.vertex};
+    }
+    u64 CurrentTick() const {
+        return runtime.current_tick;
+    }
+    void Finish() {
+        submitted.push_back(InCurrentCommandBuffer());
+        ++runtime.current_tick;
+        auto& flags = maxwell.dirty.flags;
+        flags[VideoCommon::Dirty::VertexBuffers] = true;
+        for (int index = VideoCommon::Dirty::VertexBuffer0;
+             index <= VideoCommon::Dirty::VertexBuffer31; ++index) {
+            flags[index] = true;
+        }
+        command_buffer_start = Recorded();
+    }
+};
+
+struct LastChunkRing {
+    bool exhausted{};
+    u64 generation{1};
+    u64 allocations{};
+    u64 touches{};
+    std::array<u8, 64> chunk{};
+
+    u64 CurrentGeneration() const {
+        return generation;
+    }
+    void TouchFrame(SubmittingScheduler&) {
+        ++touches;
+    }
+    Vulkan::DescriptorBufferRing::Allocation Allocate(SubmittingScheduler& scheduler,
+                                                      VkDeviceSize) {
+        ++allocations;
+        if (exhausted) {
+            scheduler.Finish();
+            ++generation;
+        }
+        return {.host = chunk.data(),
+                .offset = allocations * 64,
+                .chunk = static_cast<u32>(allocations),
+                .generation = generation};
+    }
+};
+} // namespace
+
+TEST_CASE("Vulkan draws: a descriptor allocation that submits keeps index and vertex binds before "
+          "the draw",
+          "[video_core][buffer_cache][geometry_rebind]") {
+    const bool old_multi_core = Settings::values.use_multi_core.GetValue();
+    SCOPE_EXIT {
+        Settings::values.use_multi_core.SetValue(old_multi_core);
+    };
+    Settings::values.use_multi_core.SetValue(false);
+    Core::System system;
+    system.Initialize();
+    Kernel::KProcess process(system.Kernel());
+    SCOPE_EXIT {
+        system.Kernel().UnregisterKernelObject(&process);
+    };
+    auto& cpu = process.GetMemory();
+    auto& table = process.GetPageTable().GetImpl();
+    table.Resize(32, 12);
+    cpu.SetCurrentPageTable(process);
+    constexpr u64 phys = 0x80000, guest = 0x200000, dev = 0x40000, extent = 0x10000;
+    system.DeviceMemory().buffer.ClearBackingRegion(phys, extent, 0);
+    cpu.MapMemoryRegion(table, Common::ProcessAddress{guest}, extent,
+                        Common::PhysicalAddress{Core::DramMemoryMap::Base + phys},
+                        Common::MemoryPermission::ReadWrite, false);
+    Tegra::MaxwellDeviceMemoryManager manager(system.DeviceMemory());
+    manager.Map(dev, guest, extent, manager.RegisterProcess(&cpu));
+    Tegra::GPU gpu(system, false, false);
+    BindingRasterizer rasterizer(gpu);
+    Tegra::MemoryManager address_space(system, manager);
+    address_space.BindRasterizer(&rasterizer);
+    constexpr GPUVAddr vertex_gpu = 0x100000;
+    address_space.Map(vertex_gpu, dev, 0x1000);
+    FixtureRuntime runtime;
+    runtime.current_tick = 7;
+    auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+    cache->SetAddressSpace(address_space);
+    cache->EnableChannelState();
+    auto maxwell = std::make_unique<Tegra::Engines::Maxwell3D>(address_space);
+    maxwell->dirty.flags.reset();
+    cache->SetMaxwell3D(maxwell.get());
+
+    auto& regs = maxwell->regs;
+    regs.vertex_streams[0].stride.Assign(16);
+    regs.vertex_streams[0].enable.Assign(1);
+    regs.vertex_streams[0].address_high = static_cast<u32>(vertex_gpu >> 32);
+    regs.vertex_streams[0].address_low = static_cast<u32>(vertex_gpu);
+    regs.vertex_stream_limits[0].address_high = static_cast<u32>((vertex_gpu + 0xfff) >> 32);
+    regs.vertex_stream_limits[0].address_low = static_cast<u32>(vertex_gpu + 0xfff);
+    auto& draw_state = maxwell->draw_manager.draw_state;
+    draw_state.topology = Tegra::Engines::Maxwell3D::Regs::PrimitiveTopology::Quads;
+    draw_state.vertex_buffer.first = 4;
+    draw_state.vertex_buffer.count = 12;
+    maxwell->dirty.flags[VideoCommon::Dirty::VertexBuffers] = true;
+    maxwell->dirty.flags[VideoCommon::Dirty::VertexBuffer0] = true;
+    cache->UpdateGraphicsBuffers(false);
+
+    SubmittingScheduler scheduler{runtime, *maxwell};
+    LastChunkRing ring;
+    ring.exhausted = GENERATE(false, true);
+    CAPTURE(ring.exhausted);
+    const std::array<Vulkan::DescriptorUpdateEntry, 2> entries{};
+    Vulkan::DescriptorBufferSlot last{};
+    std::vector<Vulkan::DescriptorUpdateEntry> last_payload;
+    u8* written{};
+
+    const u64 geometry_tick = scheduler.CurrentTick();
+    cache->BindHostGeometryBuffers(false);
+    REQUIRE(scheduler.InCurrentCommandBuffer().quad_index == 1);
+    REQUIRE(scheduler.InCurrentCommandBuffer().vertex == 1);
+    const Vulkan::DescriptorBufferSlot slot = Vulkan::AllocateDrawDescriptorsThenRebindGeometry(
+        ring, scheduler, *cache, false, geometry_tick, true,
+        std::span<const Vulkan::DescriptorUpdateEntry>{entries}, VkDeviceSize{64}, last,
+        last_payload, [&](u8* host) { written = host; });
+
+    CHECK(ring.allocations == 1);
+    CHECK(written == ring.chunk.data());
+    CHECK(slot.generation == ring.generation);
+    CHECK(last.generation == ring.generation);
+    CHECK(last_payload.size() == entries.size());
+    const GeometryBinds draw_command_buffer = scheduler.InCurrentCommandBuffer();
+    CHECK(draw_command_buffer.quad_index == 1);
+    CHECK(draw_command_buffer.vertex == 1);
+    CHECK(scheduler.submitted.size() == (ring.exhausted ? 1u : 0u));
+    CHECK(runtime.quad_index_binds ==
+          std::vector<std::pair<u32, u32>>(ring.exhausted ? 2 : 1, std::pair<u32, u32>{4, 12}));
+    CHECK(slot.offset == 64);
+    CHECK(slot.chunk == 1);
+    CHECK(last.offset == 64);
+    CHECK(last.chunk == 1);
+
+    ring.exhausted = false;
+    const auto draw = [&](std::span<const Vulkan::DescriptorUpdateEntry> payload) {
+        return Vulkan::AllocateDrawDescriptorsThenRebindGeometry(
+            ring, scheduler, *cache, false, scheduler.CurrentTick(), true, payload,
+            VkDeviceSize{64}, last, last_payload, [&](u8* host) { written = host; });
+    };
+    const Vulkan::DescriptorBufferSlot reused = draw(entries);
+    CHECK(ring.allocations == 1);
+    CHECK(ring.touches == 1);
+    CHECK(reused.offset == 64);
+    CHECK(reused.chunk == 1);
+    CHECK(reused.generation == ring.generation);
+
+    const Vulkan::DescriptorBufferSlot shorter = draw(std::span{entries}.first(1));
+    CHECK(ring.allocations == 2);
+    CHECK(shorter.offset == 128);
+    CHECK(last_payload.size() == 1);
+
+    ++ring.generation;
+    const Vulkan::DescriptorBufferSlot next_generation = draw(std::span{entries}.first(1));
+    CHECK(ring.allocations == 3);
+    CHECK(next_generation.generation == ring.generation);
+    CHECK(ring.touches == 1);
+
+    const Vulkan::DescriptorBufferSlot unused = Vulkan::AllocateDrawDescriptorsThenRebindGeometry(
+        ring, scheduler, *cache, false, scheduler.CurrentTick(), false,
+        std::span<const Vulkan::DescriptorUpdateEntry>{entries}, VkDeviceSize{64}, last,
+        last_payload, [&](u8* host) { written = host; });
+    CHECK(ring.allocations == 3);
+    CHECK(ring.touches == 1);
+    CHECK(unused.offset == 0);
+    CHECK(unused.generation == 0);
 }

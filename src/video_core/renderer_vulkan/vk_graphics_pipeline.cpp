@@ -652,43 +652,27 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     if (IsBuilt() && !pipeline) {
         return false;
     }
-    buffer_cache.RebindHostGeometryBuffersIfSubmitted(is_indexed, geometry_tick);
     Profile::Scope scope{Profile::Zone::ConfigureDraw};
-    return ConfigureDraw(rescaling, render_area);
+    return ConfigureDraw(rescaling, render_area, is_indexed, geometry_tick);
 }
 
 bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
-                                     const RenderAreaPushConstant& render_area) {
+                                     const RenderAreaPushConstant& render_area, bool is_indexed,
+                                     u64 geometry_tick) {
     if (guest_descriptor_queue.HasRejectedTexelBuffer()) {
         return false;
     }
     const void* const descriptor_data{guest_descriptor_queue.UpdateData()};
 
-    VkDeviceSize descriptor_buffer_offset{};
-    u32 descriptor_buffer_chunk{};
-    if (descriptor_set_layout && uses_descriptor_buffer) {
-        const auto* const entries = static_cast<const DescriptorUpdateEntry*>(descriptor_data);
-        const bool reuse_allocation =
-            last_descriptor_buffer_generation == descriptor_buffer_ring.CurrentGeneration() &&
-            last_descriptor_payload.size() == num_descriptor_entries &&
-            std::memcmp(last_descriptor_payload.data(), entries,
-                        num_descriptor_entries * sizeof(DescriptorUpdateEntry)) == 0;
-        if (reuse_allocation) {
-            descriptor_buffer_offset = last_descriptor_buffer_offset;
-            descriptor_buffer_chunk = last_descriptor_buffer_chunk;
-            descriptor_buffer_ring.TouchFrame(scheduler);
-        } else {
-            const DescriptorBufferRing::Allocation alloc{
-                descriptor_buffer_ring.Allocate(scheduler, descriptor_buffer_layout.size)};
-            WriteDescriptorBuffer(device, descriptor_buffer_layout, entries, alloc.host);
-            descriptor_buffer_offset = alloc.offset;
-            descriptor_buffer_chunk = alloc.chunk;
-            last_descriptor_buffer_offset = alloc.offset;
-            last_descriptor_buffer_chunk = alloc.chunk;
-            last_descriptor_buffer_generation = alloc.generation;
-            last_descriptor_payload.assign(entries, entries + num_descriptor_entries);
-        }
-    }
+    const auto* const entries = static_cast<const DescriptorUpdateEntry*>(descriptor_data);
+    const DescriptorBufferSlot descriptor_buffer_slot{AllocateDrawDescriptorsThenRebindGeometry(
+        descriptor_buffer_ring, scheduler, buffer_cache, is_indexed, geometry_tick,
+        descriptor_set_layout && uses_descriptor_buffer,
+        std::span<const DescriptorUpdateEntry>{entries, num_descriptor_entries},
+        descriptor_buffer_layout.size, last_descriptor_buffer_slot, last_descriptor_payload,
+        [&](u8* host) { WriteDescriptorBuffer(device, descriptor_buffer_layout, entries, host); })};
+    const VkDeviceSize descriptor_buffer_offset{descriptor_buffer_slot.offset};
+    const u32 descriptor_buffer_chunk{descriptor_buffer_slot.chunk};
 
     scheduler.RequestRenderpass(texture_cache.GetFramebuffer());
     if (!build->IsComplete()) {
@@ -719,7 +703,6 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
 
     bool update_descriptors = true;
     if (descriptor_set_layout && !uses_push_descriptor && !uses_descriptor_buffer) {
-        const auto* const entries = static_cast<const DescriptorUpdateEntry*>(descriptor_data);
         update_descriptors =
             bind_pipeline || last_descriptor_payload.size() != num_descriptor_entries ||
             std::memcmp(last_descriptor_payload.data(), entries,

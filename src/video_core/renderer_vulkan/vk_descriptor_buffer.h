@@ -4,6 +4,8 @@
 #pragma once
 
 #include <array>
+#include <cstring>
+#include <span>
 #include <vector>
 
 #include "common/alignment.h"
@@ -67,5 +69,38 @@ private:
     std::array<u64, FRAMES_IN_FLIGHT> frame_ticks{};
     bool frame_reused{};
 };
+
+struct DescriptorBufferSlot {
+    VkDeviceSize offset{};
+    u32 chunk{};
+    u64 generation{};
+};
+
+template <typename Ring, typename Scheduler, typename BufferCache, typename Entry, typename Write>
+DescriptorBufferSlot AllocateDrawDescriptorsThenRebindGeometry(
+    Ring& ring, Scheduler& scheduler, BufferCache& buffer_cache, bool is_indexed,
+    u64 geometry_tick, bool uses_ring, std::span<const Entry> entries, VkDeviceSize size,
+    DescriptorBufferSlot& last, std::vector<Entry>& last_payload, Write&& write) {
+    DescriptorBufferSlot slot{};
+    if (uses_ring) {
+        const bool reuse = last.generation == ring.CurrentGeneration() &&
+                           last_payload.size() == entries.size() &&
+                           std::memcmp(last_payload.data(), entries.data(),
+                                       entries.size() * sizeof(Entry)) == 0;
+        if (reuse) {
+            slot = last;
+            ring.TouchFrame(scheduler);
+        } else {
+            const auto alloc = ring.Allocate(scheduler, size);
+            write(alloc.host);
+            slot = {alloc.offset, alloc.chunk, alloc.generation};
+            last = slot;
+            last_payload.assign(entries.begin(), entries.end());
+        }
+    }
+    buffer_cache.RebindHostGeometryBuffersIfSubmitted(is_indexed, geometry_tick);
+    return slot;
+}
+
 
 } // namespace Vulkan

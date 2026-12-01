@@ -64,3 +64,7 @@ u32 like the native resolver.
 - No live GL run yet: the checker is proven on pinned positive/negative logs through
   run-ssbo-checker-cases.sh; the orchid MCP transport is agent-session-only, so the launch
   and negative-control stay an agent-side recipe in the gate plan.
+
+## Upscale stand-in: sRGB decode detection
+
+`KeplerCompute::UpscaleInsteadOfNativeProgram` replaces a rejected tensor-core upscaler with a bilinear Fermi2D copy and decodes sRGB in that copy when the program does (`FindNativeSrgbDecode`, `native_upscale.h`). A program decodes when its code holds both the 0.04045 threshold and the 2.4 exponent as instruction immediates. Title 4 uses half precision (HSETP2 0x434 with 0x292d292d, HMUL2 0x832 with 0x40cc40cc). Kirby Air Riders uses single precision, once per channel of each stored pixel (FSETP 0x80b with 0x3d25aee6, FMUL 0x820 with 0x4019999a). Its network's 1920x1080 output equals the sRGB decode of a bilinear copy of its input to 42.7 dB (the plain copy: 13.4 dB), and the plain copy made every frame far brighter (sky luma ~165 against ~107 with the network). Ported from Takoroka/Eglantine d2e3a9f5a7.

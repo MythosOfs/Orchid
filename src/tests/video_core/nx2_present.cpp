@@ -107,3 +107,20 @@ TEST_CASE("Native upscale accepts only the formats it can copy", "[nx2_video]") 
     CHECK_FALSE(IsNativeUpscaleFormat(TextureFormat::DXN1));
     CHECK_FALSE(IsNativeUpscaleFormat(TextureFormat::R16G16));
 }
+
+TEST_CASE("Native upscale finds the sRGB decode in half or single precision", "[nx2_video]") {
+    using Tegra::Engines::FindNativeSrgbDecode;
+    const auto decodes = [](std::initializer_list<u32> code) {
+        bool threshold = false, exponent = false;
+        FindNativeSrgbDecode(std::span{code.begin(), code.size()}, threshold, exponent);
+        return threshold && exponent;
+    };
+    CHECK(decodes({0x7434, 0x292d292d, 0, 0, 0x7832, 0x40cc40cc, 0, 0}));
+    CHECK(decodes({0x780b, 0x3d25aee6, 0, 0, 0x7820, 0x4019999a, 0, 0}));
+    CHECK(decodes({0x7434, 0x292d292d, 0, 0, 0x7820, 0x4019999a, 0, 0}));
+    CHECK_FALSE(decodes({0x780b, 0x3d25aee6, 0, 0, 0x7820, 0x40199999, 0, 0}));
+    CHECK_FALSE(decodes({0x780b, 0x3d25aee6, 0, 0}));
+    CHECK_FALSE(decodes({0x7820, 0x4019999a, 0, 0}));
+    CHECK_FALSE(decodes({0x7821, 0x3d25aee6, 0, 0, 0x780b, 0x4019999a, 0, 0}));
+    CHECK_FALSE(decodes({0, 0x780b, 0x3d25aee6, 0, 0, 0x7820, 0x4019999a, 0}));
+}

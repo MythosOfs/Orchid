@@ -785,11 +785,7 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram() {
         for (u64 offset = 0; offset < 0x20000 && !(threshold && exponent); offset += sizeof(block)) {
             if (!memory_manager.IsFullyMappedRange(program + offset, sizeof(block))) break;
             memory_manager.ReadBlock(program + offset, block.data(), sizeof(block));
-            for (size_t word = 0; word < block.size(); word += 4) {
-                const u32 opcode = block[word] & 0xfff;
-                threshold |= opcode == 0x434 && block[word + 1] == 0x292d292d;
-                exponent |= opcode == 0x832 && block[word + 1] == 0x40cc40cc;
-            }
+            FindNativeSrgbDecode(block, threshold, exponent);
         }
         known->second = threshold && exponent;
         LOG_INFO(HW_GPU, "Upscale for tensor-core program {:#x}: {}", program,

@@ -54,4 +54,14 @@ inline std::optional<NativeUpscaleRegions> DecodeNativeUpscaleRegions(
     return NativeUpscaleRegions{*source, *destination};
 }
 
+inline void FindNativeSrgbDecode(std::span<const u32> code, bool& threshold, bool& exponent) {
+    for (size_t word = 0; word + 1 < code.size(); word += 4) {
+        const u32 opcode = code[word] & 0xfff, immediate = code[word + 1];
+        threshold |= (opcode == 0x434 && immediate == 0x292d292d) ||
+                     (opcode == 0x80b && immediate == 0x3d25aee6);
+        exponent |= (opcode == 0x832 && immediate == 0x40cc40cc) ||
+                    (opcode == 0x820 && immediate == 0x4019999a);
+    }
+}
+
 } // namespace Tegra::Engines

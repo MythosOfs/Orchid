@@ -17,7 +17,8 @@ adapt them to Orchid. Rows that main already covers, or that would do harm, are 
   a CPU write (`MarkImageWritten`) or a replacement marks it `Remapped`, `PrepareImage` allows a
   write into it once it is `Remapped`, and the next overlapping lookup replaces it. There is no
   GPU content to keep. With debug asserts on, the old assert stopped the emulator there
-  (`[sparse]` test: red trap at the assert, green with the exemption). dscx/Eglantine `7b0d9d20a3`
+  (`[sparse]` test: counts the assert's trap in a SIGTRAP handler; red with one trap without the
+  exemption, green with it; a remapped image the GPU never wrote is still dropped without one). dscx/Eglantine `7b0d9d20a3`
   (diamond3500). Not ported from the same commit: the service half (main's
   `ReportUnimplementedFunction` already returns before `UNIMPLEMENTED_MSG` when auto-stub answers,
   `service.cpp:192-200`) and the nx2:camera 23-word request dump with guest pc/lr, which is
@@ -70,7 +71,11 @@ adapt them to Orchid. Rows that main already covers, or that would do harm, are 
   or the store's check sees the bump. Exclusive stores mark again only when the compare-and-swap
   stored. The `[tracked_generation]` test drives `Memory::Write32`, `WriteBlock` and
   `WriteExclusive32` through `HandleRasterizerWrite`, `GPU::OnCPUWrite` and a rasterizer that
-  resyncs the page inside its first report; it goes red without the second mark. The fork's
+  resyncs the page inside its first report; it goes red without the second mark. A store to a
+  page the cache drops in that report, while it re-tracks the page below, is not marked again:
+  only the store's own pages count. `Write16`/`Write32`/`Write64` split unaligned stores
+  (`memory.cpp:211-236`) and `WriteBlock` stores page by page, so `NoteStoredWrite` sees one page
+  per call; its page loop is the fork's general form. The fork's
   `marked_again` counter and its `LOG_INFO` are dropped (diagnostics only); the
   `GpuTrace::NoteCpuWrite` lines around the stores are fork context main does not have. The test reaches
   `system.GPU()` through `System::EmplaceGPUForTest`, built only with `ORCHID_TEST_SEAMS`.

@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdlib>
 #include <functional>
 #include <future>
@@ -757,6 +758,12 @@ TEST_CASE("TextureCache: a clear drops the guest data only of the targets it wri
         regs.clear_surface.Z.Assign(1);
         CHECK(clear() == Uploads{color0, color1});
     }
+    SECTION("a depth clear treats any nonzero depth enable as enabled") {
+        regs.clear_surface.raw = 0;
+        regs.clear_surface.Z.Assign(1);
+        regs.zeta_enable = 2;
+        CHECK(clear() == Uploads{color0, color1});
+    }
     SECTION("a depth clear with the depth target disabled keeps every target") {
         regs.clear_surface.raw = 0;
         regs.clear_surface.Z.Assign(1);
@@ -791,35 +798,61 @@ TEST_CASE("TextureCache: a clear drops the guest data only of the targets it wri
     }
 }
 
+namespace {
+volatile std::sig_atomic_t assert_traps = 0;
+void CountAssertTrap(int) {
+    ++assert_traps;
+}
+}
+
 TEST_CASE("TextureCache: a join drops a GPU-written unwritten sparse image without an assert",
           "[video_core][texture_cache][sparse]") {
     using Access = VideoCommon::TextureCacheTestAccess;
     using VideoCommon::ImageFlagBits;
     const bool old_debug_asserts = Settings::values.use_debug_asserts.GetValue();
+    struct sigaction trap_action {}, old_trap_action {};
+    trap_action.sa_handler = CountAssertTrap;
+    sigemptyset(&trap_action.sa_mask);
+    REQUIRE(sigaction(SIGTRAP, &trap_action, &old_trap_action) == 0);
     SCOPE_EXIT {
+        sigaction(SIGTRAP, &old_trap_action, nullptr);
         Settings::values.use_debug_asserts.SetValue(old_debug_asserts);
     };
     Settings::values.use_debug_asserts.SetValue(true);
+    assert_traps = 0;
     Fixture f;
+    LatchingRasterizer remap_notifier{f.gpu};
+    remap_notifier.cache = &f.cache;
+    f.memory.BindRasterizer(&remap_notifier);
     f.CreateChannels();
     f.cache.BindToChannel(1);
     constexpr GPUVAddr gpu_addr = 0x400000;
     constexpr DAddr device_addr = 0x100000;
     f.memory.Map(gpu_addr, device_addr, 0x10000, Tegra::PTEKind::PITCH, false);
 
-    f.runtime.created_image_flags = ImageFlagBits::UnwrittenSparse;
-    const auto unwritten = Access::FindOrInsert(f.cache, MakeImageInfo(), gpu_addr);
-    f.runtime.created_image_flags = {};
-    REQUIRE(Access::HasFlag(f.cache, unwritten, ImageFlagBits::UnwrittenSparse));
-    f.cache.WriteMemory(device_addr, 0x100);
-    REQUIRE(Access::HasFlag(f.cache, unwritten, ImageFlagBits::Remapped));
-    f.cache.MarkModification(unwritten);
-    REQUIRE(Access::HasFlag(f.cache, unwritten, ImageFlagBits::GpuModified));
+    SECTION("an unwritten sparse image the GPU wrote") {
+        f.runtime.created_image_flags = ImageFlagBits::UnwrittenSparse;
+        const auto unwritten = Access::FindOrInsert(f.cache, MakeImageInfo(), gpu_addr);
+        f.runtime.created_image_flags = {};
+        REQUIRE(Access::HasFlag(f.cache, unwritten, ImageFlagBits::UnwrittenSparse));
+        f.cache.WriteMemory(device_addr, 0x100);
+        REQUIRE(Access::HasFlag(f.cache, unwritten, ImageFlagBits::Remapped));
+        f.cache.MarkModification(unwritten);
+        REQUIRE(Access::HasFlag(f.cache, unwritten, ImageFlagBits::GpuModified));
+    }
+    SECTION("a remapped image the GPU did not write") {
+        const auto remapped = Access::FindOrInsert(f.cache, MakeImageInfo(), gpu_addr);
+        f.memory.Map(gpu_addr, device_addr + 0x10000, 0x10000, Tegra::PTEKind::PITCH, false);
+        f.memory.Map(gpu_addr, device_addr, 0x10000, Tegra::PTEKind::PITCH, false);
+        REQUIRE(Access::HasFlag(f.cache, remapped, ImageFlagBits::Remapped));
+        REQUIRE_FALSE(Access::HasFlag(f.cache, remapped, ImageFlagBits::GpuModified));
+    }
 
     auto taller = MakeImageInfo();
     taller.size.height = 64;
     const auto joined = Access::FindOrInsert(f.cache, taller, gpu_addr);
     REQUIRE(joined);
+    CHECK(assert_traps == 0);
     size_t registered = 0;
     Access::ForEachRegistered(f.cache, [&](auto& image) {
         ++registered;

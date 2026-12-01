@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <cstring>
+#include <optional>
 #include <thread>
 
 #include <catch2/catch_test_macros.hpp>
@@ -143,11 +144,15 @@ public:
 class ResyncingRasterizer final : public Null::RasterizerNull {
 public:
     ResyncingRasterizer(Tegra::GPU& gpu, Tegra::MaxwellDeviceMemoryManager& device_memory_,
-                        DAddr page_)
-        : RasterizerNull(gpu), device_memory{device_memory_}, page{page_} {}
+                        DAddr page_, std::optional<DAddr> dropped_page_)
+        : RasterizerNull(gpu), device_memory{device_memory_}, page{page_},
+          dropped_page{dropped_page_} {}
 
     bool OnCPUWrite(DAddr, u64) override {
         if (++reports == 1) {
+            if (dropped_page) {
+                device_memory.UpdatePagesCachedCount(*dropped_page, Core::Memory::YUZU_PAGESIZE, -1);
+            }
             device_memory.UpdatePagesCachedCount(page, Core::Memory::YUZU_PAGESIZE, -1);
             std::memcpy(&cached, device_memory.GetPointer<u8>(page), sizeof(cached));
             device_memory.UpdatePagesCachedCount(page, Core::Memory::YUZU_PAGESIZE, 1);
@@ -159,6 +164,7 @@ public:
 
     Tegra::MaxwellDeviceMemoryManager& device_memory;
     DAddr page;
+    std::optional<DAddr> dropped_page;
     int reports = 0;
     u32 cached = 0;
     bool cpu_modified = false;
@@ -167,8 +173,9 @@ public:
 class ResyncingRenderer final : public VideoCore::RendererBase {
 public:
     ResyncingRenderer(Core::Frontend::EmuWindow& window, Tegra::GPU& gpu,
-                      Tegra::MaxwellDeviceMemoryManager& device_memory, DAddr page)
-        : RendererBase(window, nullptr), rasterizer{gpu, device_memory, page} {}
+                      Tegra::MaxwellDeviceMemoryManager& device_memory, DAddr page,
+                      std::optional<DAddr> dropped_page)
+        : RendererBase(window, nullptr), rasterizer{gpu, device_memory, page, dropped_page} {}
     void Composite(std::span<const Tegra::FramebufferConfig>) override {}
     std::vector<u8> GetAppletCaptureBuffer() override {
         return {};
@@ -199,48 +206,64 @@ TEST_CASE("A CPU store a cache resynced under re-marks its page",
     auto& memory = process.GetMemory();
     memory.SetCurrentPageTable(process);
     memory.SetGPUDirtyManagers(system.GetGPUDirtyMemoryManager());
+    const auto store = GENERATE(as<std::string>{}, "Write32", "WriteBlock", "WriteExclusive32",
+                                "Write32 to a page the cache dropped");
+    INFO(store);
+    const bool to_dropped_page = store == "Write32 to a page the cache dropped";
     const auto vaddr = Common::ProcessAddress{RegionBase};
-    memory.MapMemoryRegion(table, vaddr, Core::Memory::YUZU_PAGESIZE,
+    const u64 second_page = RegionBase + Core::Memory::YUZU_PAGESIZE;
+    memory.MapMemoryRegion(table, vaddr, 2 * Core::Memory::YUZU_PAGESIZE,
                            Common::PhysicalAddress{Core::DramMemoryMap::Base + 0x4000000},
                            Common::MemoryPermission::ReadWrite, false);
     memory.Write32(vaddr, 0x11111111);
+    memory.Write32(second_page, 0x11111111);
 
     auto& device_memory = system.Host1x().MemoryManager();
     const auto asid = device_memory.RegisterProcess(&memory);
-    const DAddr page = device_memory.Allocate(Core::Memory::YUZU_PAGESIZE);
-    device_memory.Map(page, RegionBase, Core::Memory::YUZU_PAGESIZE, asid);
+    const DAddr base = device_memory.Allocate(2 * Core::Memory::YUZU_PAGESIZE);
+    device_memory.Map(base, RegionBase, 2 * Core::Memory::YUZU_PAGESIZE, asid);
+    const DAddr page = base;
+    const auto dropped_page = to_dropped_page
+                                  ? std::optional<DAddr>{base + Core::Memory::YUZU_PAGESIZE}
+                                  : std::nullopt;
     SCOPE_EXIT {
-        device_memory.Unmap(page, Core::Memory::YUZU_PAGESIZE);
-        device_memory.Free(page, Core::Memory::YUZU_PAGESIZE);
+        device_memory.Unmap(base, 2 * Core::Memory::YUZU_PAGESIZE);
+        device_memory.Free(base, 2 * Core::Memory::YUZU_PAGESIZE);
         device_memory.UnregisterProcess(asid);
     };
 
     HeadlessWindow window;
     auto& gpu = system.EmplaceGPUForTest();
-    auto renderer = std::make_unique<ResyncingRenderer>(window, gpu, device_memory, page);
+    auto renderer = std::make_unique<ResyncingRenderer>(window, gpu, device_memory, page,
+                                                        dropped_page);
     auto& rasterizer = renderer->rasterizer;
     gpu.BindRenderer(std::move(renderer));
 
-    device_memory.UpdatePagesCachedCount(page, Core::Memory::YUZU_PAGESIZE, 1);
+    device_memory.UpdatePagesCachedCount(base, 2 * Core::Memory::YUZU_PAGESIZE, 1);
     REQUIRE(table.entries[RegionBase >> Core::Memory::YUZU_PAGEBITS].Type() ==
+            Common::PageType::RasterizerCachedMemory);
+    REQUIRE(table.entries[second_page >> Core::Memory::YUZU_PAGEBITS].Type() ==
             Common::PageType::RasterizerCachedMemory);
 
     constexpr u32 stored = 0x22222222;
-    const auto store = GENERATE(as<std::string>{}, "Write32", "WriteBlock", "WriteExclusive32");
     if (store == "Write32") {
         memory.Write32(vaddr, stored);
     } else if (store == "WriteBlock") {
         REQUIRE(memory.WriteBlock(vaddr, &stored, sizeof(stored)));
+    } else if (to_dropped_page) {
+        memory.Write32(second_page, stored);
+        REQUIRE(table.entries[second_page >> Core::Memory::YUZU_PAGEBITS].Type() ==
+                Common::PageType::Memory);
     } else {
         REQUIRE(memory.WriteExclusive32(vaddr, stored, 0x11111111));
     }
-    INFO(store);
 
     u32 in_memory = 0;
-    std::memcpy(&in_memory, device_memory.GetPointer<u8>(page), sizeof(in_memory));
+    std::memcpy(&in_memory, device_memory.GetPointer<u8>(dropped_page.value_or(page)),
+                sizeof(in_memory));
     REQUIRE(in_memory == stored);
     REQUIRE(rasterizer.reports >= 1);
     CHECK(rasterizer.cached == 0x11111111);
-    CHECK(rasterizer.cpu_modified);
-    CHECK(rasterizer.reports == 2);
+    CHECK(rasterizer.cpu_modified != to_dropped_page);
+    CHECK(rasterizer.reports == (to_dropped_page ? 1 : 2));
 }

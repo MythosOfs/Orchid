@@ -73,6 +73,13 @@ red (or hangs under `timeout`) on main through the same route.
     `DescriptorBufferRing` returns before creating chunks on every current driver. The R2 lavapipe
     pair with push descriptors off logged no ring pipeline on either build. The rebind order
     therefore guards a path that only the diagnostic env reaches today.
+  - With both envs and an 8 KiB frame, Mario Tennis Fever on lavapipe with validation (R2,
+    `item24-a3/sol/result-r2-p2b.md`): 107 ring pipelines and about 3150 exhausted frames per run on
+    both builds. Base 68d4359113 reports `vkCmdDrawIndexed-None-04007` and `-07312` (missing vertex
+    and index binds); this branch reports neither and logs 3119 rebinds. Both builds also report
+    `vkCmdSetDescriptorBufferOffsetsEXT-pBufferIndices-08065`: after the ring's own `Finish` the new
+    command buffer sets offsets without binding the descriptor buffers. That is open in the ring
+    path and must be fixed before the ring is turned on for real.
   - Not ported: the fork's FSR 4 state reset and cooperative-matrix flag. Main has neither.
   - Not ported: the boot log line, which is cosmetic.
   - Open, a known gap on a supported setting: the compute half (bind descriptors right before the

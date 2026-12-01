@@ -8,6 +8,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#define SPV_ENABLE_UTILITY_CODE
 #include <spirv/unified1/spirv.hpp11>
 
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
@@ -28,6 +29,34 @@ std::vector<std::vector<u32>> Instructions(const std::vector<u32>& code, u32 opc
         offset += count;
     }
     return result;
+}
+
+void CheckIntegerOperandTypes(const std::vector<u32>& code) {
+    std::unordered_map<u32, u32> type_of;
+    std::vector<std::vector<u32>> checked;
+    for (size_t offset = 5; offset < code.size();) {
+        const u32 count = code[offset] >> 16;
+        REQUIRE(count != 0);
+        const auto op = static_cast<spv::Op>(code[offset] & 0xffffU);
+        std::vector<u32> inst(code.begin() + offset, code.begin() + offset + count);
+        bool has_result{};
+        bool has_type{};
+        spv::HasResultAndType(op, &has_result, &has_type);
+        if (has_result && has_type) {
+            type_of[inst[2]] = inst[1];
+        }
+        if (op == spv::Op::OpIAdd || op == spv::Op::OpSelect) {
+            checked.push_back(std::move(inst));
+        }
+        offset += count;
+    }
+    for (const auto& inst : checked) {
+        const bool select = static_cast<spv::Op>(inst[0] & 0xffffU) == spv::Op::OpSelect;
+        const size_t first = select ? 4 : 3;
+        CAPTURE(select, inst[2]);
+        CHECK(type_of.at(inst[first]) == inst[1]);
+        CHECK(type_of.at(inst[first + 1]) == inst[1]);
+    }
 }
 } // namespace
 
@@ -407,6 +436,7 @@ TEST_CASE("Compare-exchange loops stop at the attempt ceiling, not before",
     for (const auto& test : cases) {
         CAPTURE(test.name);
         const auto code = EmitCasProgram(test);
+        CheckIntegerOperandTypes(code);
         const auto run = [&](u32 contended, bool never_matches) {
             CasLoopInterpreter loop{code};
             loop.word = 0x11223305;
@@ -473,6 +503,7 @@ TEST_CASE("Global memory helpers branch per buffer and return only from their la
     profile.support_int64 = true;
     profile.min_ssbo_alignment = 16;
     const auto code = Backend::SPIRV::EmitSPIRV(profile, program);
+    CheckIntegerOperandTypes(code);
 
     std::unordered_map<u32, u32> constants;
     std::unordered_map<u32, std::vector<u32>> selects;

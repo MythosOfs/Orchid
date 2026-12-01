@@ -3,7 +3,10 @@
 
 #include <array>
 #include <chrono>
+#include <condition_variable>
 #include <latch>
+#include <mutex>
+#include <stop_token>
 #include <thread>
 
 #include <catch2/catch_test_macros.hpp>
@@ -177,8 +180,20 @@ TEST_CASE("Sink stream drops audio once its device stops calling back",
     FillPastRing(stream);
 
     std::stop_source stop;
+    std::jthread watchdog{[&](std::stop_token done) {
+        std::mutex mutex;
+        std::condition_variable_any never;
+        std::unique_lock lock{mutex};
+        never.wait_for(lock, done, SilentDeviceStream::DeviceStallTimeout * 4, [] { return false; });
+        if (!done.stop_requested()) {
+            stop.request_stop();
+        }
+    }};
     const auto start = std::chrono::steady_clock::now();
     stream.WaitFreeSpace(stop.get_token());
+    watchdog.request_stop();
+    watchdog.join();
+    CHECK_FALSE(stop.stop_requested());
     CHECK(std::chrono::steady_clock::now() - start >= SilentDeviceStream::DeviceStallTimeout);
 
     AudioCore::Sink::SinkBuffer block{240, 0, 0, false};

@@ -178,12 +178,28 @@ TEST_CASE("GPFIFO returns to a parked register write even when word counts match
 
 TEST_CASE("A call entry between a split register write and its rest runs as commands",
           "[video_core][dma_pusher]") {
+    const u32 left = GENERATE(2u, 5u);
+    std::vector<Tegra::CommandHeader> rest;
+    std::vector<std::pair<u32, u32>> expected{{0x600, 31}, {0x601, 32}};
+    for (u32 i = 0; i < left; ++i) {
+        rest.push_back(Data(11 + i));
+        expected.emplace_back(0x4c7 + i, 11 + i);
+    }
+    const auto received =
+        RunSplitEntries({{0x1004, {Write(0x4c7, left)}},
+                         {0x3000, {Write(0x600, 1), Data(31), Write(0x601, 1), Data(32)}},
+                         {0x1008, rest}});
+    CHECK(received == expected);
+}
+
+TEST_CASE("A split register write continues elsewhere when no later entry resumes it",
+          "[video_core][dma_pusher]") {
     const auto received =
         RunSplitEntries({{0x1004, {Write(0x4c7, 2)}},
-                         {0x3000, {Write(0x600, 1), Data(31), Write(0x601, 1), Data(32)}},
-                         {0x1008, {Data(11), Data(12)}}});
+                         {0x2000, {Data(11), Data(12), Write(0x600, 1), Data(31)}},
+                         {0x3000, {Write(0x601, 1), Data(32)}}});
     CHECK(received ==
-          std::vector<std::pair<u32, u32>>{{0x600, 31}, {0x601, 32}, {0x4c7, 11}, {0x4c8, 12}});
+          std::vector<std::pair<u32, u32>>{{0x4c7, 11}, {0x4c8, 12}, {0x600, 31}, {0x601, 32}});
 }
 
 TEST_CASE("A macro's parameters continue in an entry elsewhere instead of parking",

@@ -33,6 +33,7 @@ std::vector<std::vector<u32>> Instructions(const std::vector<u32>& code, u32 opc
 
 void CheckIntegerOperandTypes(const std::vector<u32>& code) {
     std::unordered_map<u32, u32> type_of;
+    std::unordered_map<u32, u32> pointee_of;
     std::vector<std::vector<u32>> checked;
     for (size_t offset = 5; offset < code.size();) {
         const u32 count = code[offset] >> 16;
@@ -44,6 +45,12 @@ void CheckIntegerOperandTypes(const std::vector<u32>& code) {
         spv::HasResultAndType(op, &has_result, &has_type);
         if (has_result && has_type) {
             type_of[inst[2]] = inst[1];
+        }
+        if (op == spv::Op::OpTypePointer) {
+            pointee_of[inst[1]] = inst[3];
+        }
+        if (op == spv::Op::OpLoad) {
+            CHECK(pointee_of.at(type_of.at(inst[3])) == inst[1]);
         }
         if (op == spv::Op::OpIAdd || op == spv::Op::OpSelect) {
             checked.push_back(std::move(inst));

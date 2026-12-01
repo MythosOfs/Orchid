@@ -29,16 +29,31 @@ fixed each of these; the ports below adapt them to Orchid.
   (`native register shadowing mode`), which knows the full spans for every `0xf60` form, and the
   outcome (the program is not lowered) stays the same. It also runs the operand analysis for every
   `0xf60` at translation time; `[pressure]` shows the same instruction count for a span below R216,
-  not identical output. FrsrG/Lichii `d00b8e5a74`, reduced to `0xf60`. The R216 limit above holds
-  for `0xf60` because it is itself a uniform-bank op, so a program containing it always reserves
-  the uniform bank. `0xb60`/`0x361` do not enable that bank: their limit is R246 when no other op
-  in the program does and R216 when one does, both in the base-register scan of
-  `PrepareRegisterPressure` and in their ordinary emission (`lower_to_maxwell.h`, case `0xb60`).
-  They go through the shadow check only when a scanned base register reaches that limit; their
-  other spans are protected by the emission's bounds checks (sources, destinations and split
-  destination against the same limit, even register pairs below R248 on the array depth-compare
-  path), while `0xf60` is now always forced through the shadow analysis. The commit message of `535153a271` overstates this (it says
-  such a span was neither shadowed nor rejected).
+  not identical output. FrsrG/Lichii `d00b8e5a74`, reduced to `0xf60`. The commit message of
+  `535153a271` overstates the old gap (it says such a span was neither shadowed nor rejected).
+  The path a TEX takes through `src/shader_recompiler/frontend/ampere/lower_to_maxwell.h`:
+  1. Lowerer scan. `uses_uniform_bank` is set when any instruction of the program is a uniform-bank
+     op (`touches_uniform_bank`, 60-63, lists `0xf60`, not `0xb60`/`0x361`) or one of the extra
+     forms at 75-76. The per-instruction scan reads the registers in bits 16, 24 and 64, and in
+     bit 32 for register forms (`0x361` among them) and the listed opcodes (`0xb60`, `0xf60` among
+     them) (139-148). A base at R246-R254 without the bank or R216-R254 with it sets
+     `requires_shadow` (146). Without the bank that ends in "native program uses lowering
+     scratch registers" (154), before `PrepareRegisterPressure` is called; with the bank the
+     instruction goes on to stage 2 (155).
+  2. `PrepareRegisterPressure`, called only at 155 with `reserved` R216 and `borrow_limit` R180 (the
+     bound for borrowed quartets); a failure is "native register shadowing mode" (156). Line 149
+     sets `requires_shadow` for every `0xf60`, and `0xf60` always enables the bank (63, 75), so
+     every `0xf60` enters the shadow analysis even when all its bases are below R216. `0xb60` and
+     `0x361` enter only through a stage-1 base with the bank. Emission then reads the shadowed
+     instruction (157).
+  3. TEX emission, case `0x361`/`0xb60` (2598-2599), for every TEX that stage 1 and 2 let through.
+     The array depth-compare path needs even sources and sources and destination below R248,
+     otherwise "native array depth comparison sample mode" (2610-2616). The compact (TEXS) path
+     (2720-2738) needs an even multi-component destination pair below R254, an even split RGBA
+     second destination below R254 and an even first source below R249 for depth compare, arrays
+     and LOD form 3; every other form goes to the general emitter (2731). The general emitter
+     checks the source, destination and split-destination spans against
+     `uses_uniform_bank ? 216 : 246`, so R246 without the bank and R216 with it (2653-2662).
 - Every guest shared store (`STS`) is followed by a subgroup `OpMemoryBarrier` with acquire-release
   workgroup semantics. NVIDIA guest code reads words another lane of its warp stored without a
   barrier; Vulkan orders that only through a barrier, and RADV otherwise returns the word from

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <functional>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -121,5 +124,309 @@ TEST_CASE("Shared stores order for the rest of the warp", "[shader_recompiler][s
                   static_cast<u32>(spv::MemorySemanticsMask::AcquireRelease |
                                    spv::MemorySemanticsMask::WorkgroupMemory));
         }
+    }
+}
+
+namespace {
+class CasLoopInterpreter {
+public:
+    explicit CasLoopInterpreter(const std::vector<u32>& code) {
+        for (size_t offset = 5; offset < code.size();) {
+            const u32 count = code[offset] >> 16;
+            REQUIRE(count != 0);
+            const auto op = static_cast<spv::Op>(code[offset] & 0xffffU);
+            std::vector<u32> operands(code.begin() + offset + 1, code.begin() + offset + count);
+            if (op == spv::Op::OpConstant && operands.size() == 3) {
+                constants[operands[1]] = operands[2];
+            } else if (op == spv::Op::OpConstantTrue || op == spv::Op::OpConstantFalse) {
+                constants[operands[1]] = op == spv::Op::OpConstantTrue ? 1 : 0;
+            } else if (op == spv::Op::OpTypePointer) {
+                pointer_types.insert(operands[0]);
+            } else if (op == spv::Op::OpFunction) {
+                current_function = operands[1];
+                functions[current_function] = instructions.size();
+            } else if (op == spv::Op::OpLabel) {
+                labels[operands[0]] = instructions.size();
+            } else if (op == spv::Op::OpAtomicCompareExchange) {
+                cas_function = current_function;
+            }
+            instructions.push_back({op, std::move(operands)});
+            offset += count;
+        }
+        REQUIRE(cas_function != 0);
+    }
+
+    u32 word{};
+    u32 contended_attempts{};
+    bool never_matches{};
+    u32 attempts{};
+    u32 writes{};
+
+    void Run(const std::vector<u32>& scalars) {
+        Call(cas_function, std::vector<u64>(scalars.begin(), scalars.end()));
+    }
+
+private:
+    static constexpr u64 MEMORY = u64{1} << 40;
+    static constexpr u64 LOCAL = u64{1} << 41;
+    static constexpr u64 STEP_LIMIT = 1'000'000;
+
+    struct Instruction {
+        spv::Op op;
+        std::vector<u32> operands;
+    };
+
+    u64 Value(u32 id) const {
+        if (const auto it = constants.find(id); it != constants.end()) {
+            return it->second;
+        }
+        const auto it = values.find(id);
+        REQUIRE(it != values.end());
+        return it->second;
+    }
+
+    u32 Load(u64 pointer) const {
+        return pointer == MEMORY ? word : locals.at(static_cast<u32>(pointer & ~LOCAL));
+    }
+
+    void Store(u64 pointer, u32 value) {
+        if (pointer == MEMORY) {
+            word = value;
+        } else {
+            locals[static_cast<u32>(pointer & ~LOCAL)] = value;
+        }
+    }
+
+    u32 CompareExchange(u32 desired, u32 expected) {
+        ++attempts;
+        if (never_matches) {
+            return expected + 1;
+        }
+        if (attempts <= contended_attempts) {
+            word += 0x100;
+        }
+        if (word != expected) {
+            return word;
+        }
+        word = desired;
+        ++writes;
+        return expected;
+    }
+
+    u64 Call(u32 function, const std::vector<u64>& arguments) {
+        size_t pc = functions.at(function) + 1;
+        size_t next_argument = 0;
+        while (instructions[pc].op == spv::Op::OpFunctionParameter) {
+            const u32 id = instructions[pc].operands[1];
+            values[id] = pointer_types.contains(instructions[pc].operands[0])
+                             ? MEMORY
+                             : arguments.at(next_argument++);
+            ++pc;
+        }
+        for (;; ++pc) {
+            REQUIRE(++steps < STEP_LIMIT);
+            const auto& [op, o] = instructions[pc];
+            const auto set = [&](u64 value) { values[o[1]] = value; };
+            const auto a = [&] { return static_cast<u32>(Value(o[2])); };
+            const auto b = [&] { return static_cast<u32>(Value(o[3])); };
+            switch (op) {
+            case spv::Op::OpLabel:
+            case spv::Op::OpLoopMerge:
+            case spv::Op::OpSelectionMerge:
+                break;
+            case spv::Op::OpVariable:
+                set(LOCAL | o[1]);
+                locals[o[1]] = o.size() > 3 ? static_cast<u32>(Value(o[3])) : 0xdeadbeefU;
+                break;
+            case spv::Op::OpLoad:
+                set(Load(Value(o[2])));
+                break;
+            case spv::Op::OpStore:
+                Store(Value(o[0]), static_cast<u32>(Value(o[1])));
+                break;
+            case spv::Op::OpAccessChain:
+                set(MEMORY);
+                break;
+            case spv::Op::OpBitcast:
+                set(a());
+                break;
+            case spv::Op::OpIAdd:
+                set(a() + b());
+                break;
+            case spv::Op::OpISub:
+                set(a() - b());
+                break;
+            case spv::Op::OpIEqual:
+                set(a() == b());
+                break;
+            case spv::Op::OpUGreaterThan:
+                set(a() > b());
+                break;
+            case spv::Op::OpUGreaterThanEqual:
+                set(a() >= b());
+                break;
+            case spv::Op::OpLogicalOr:
+                set(a() || b());
+                break;
+            case spv::Op::OpSelect:
+                set(a() ? b() : static_cast<u32>(Value(o[4])));
+                break;
+            case spv::Op::OpBitwiseAnd:
+                set(a() & b());
+                break;
+            case spv::Op::OpShiftLeftLogical:
+                set(a() << b());
+                break;
+            case spv::Op::OpShiftRightArithmetic:
+                set(static_cast<u32>(static_cast<s32>(a()) >> b()));
+                break;
+            case spv::Op::OpBitFieldInsert: {
+                const u32 offset = static_cast<u32>(Value(o[4]));
+                const u32 count = static_cast<u32>(Value(o[5]));
+                const u32 mask = (count == 32 ? ~0U : ((1U << count) - 1)) << offset;
+                set((a() & ~mask) | ((b() << offset) & mask));
+                break;
+            }
+            case spv::Op::OpAtomicCompareExchange:
+                set(CompareExchange(static_cast<u32>(Value(o[6])), static_cast<u32>(Value(o[7]))));
+                break;
+            case spv::Op::OpFunctionCall: {
+                std::vector<u64> call_arguments;
+                for (size_t i = 3; i < o.size(); ++i) {
+                    call_arguments.push_back(Value(o[i]));
+                }
+                set(Call(o[2], call_arguments));
+                break;
+            }
+            case spv::Op::OpBranch:
+                pc = labels.at(o[0]);
+                break;
+            case spv::Op::OpBranchConditional:
+                pc = labels.at(Value(o[0]) ? o[1] : o[2]);
+                break;
+            case spv::Op::OpReturn:
+                return 0;
+            case spv::Op::OpReturnValue:
+                return Value(o[0]);
+            default:
+                FAIL("unsupported SPIR-V opcode " << static_cast<u32>(op));
+            }
+        }
+    }
+
+    std::vector<Instruction> instructions;
+    std::unordered_map<u32, u32> constants;
+    std::unordered_map<u32, size_t> functions;
+    std::unordered_map<u32, size_t> labels;
+    std::unordered_set<u32> pointer_types;
+    std::unordered_map<u32, u64> values;
+    std::unordered_map<u32, u32> locals;
+    u32 current_function{};
+    u32 cas_function{};
+    u64 steps{};
+};
+
+struct CasLoopCase {
+    const char* name;
+    std::function<void(Shader::IR::IREmitter&, Shader::IR::Block&, Shader::IR::Program&,
+                       Shader::Profile&)>
+        build;
+    std::vector<u32> scalars;
+    std::function<u32(u32)> stored;
+};
+
+std::vector<u32> EmitCasProgram(const CasLoopCase& test) {
+    using namespace Shader;
+    ObjectPool<IR::Inst> pool;
+    IR::Block block{pool};
+    IR::IREmitter ir{block};
+    IR::Program program;
+    program.stage = Stage::Compute;
+    program.workgroup_size = {1, 1, 1};
+    Profile profile{};
+    profile.supported_spirv = 0x00010300;
+    profile.support_descriptor_aliasing = true;
+    profile.unified_descriptor_binding = true;
+    test.build(ir, block, program, profile);
+    program.blocks = {&block};
+    program.post_order_blocks = {&block};
+    program.syntax_list = {{{.block = &block}, IR::AbstractSyntaxNode::Type::Block},
+                           {{}, IR::AbstractSyntaxNode::Type::Return}};
+    return Backend::SPIRV::EmitSPIRV(profile, program);
+}
+}
+
+TEST_CASE("Compare-exchange loops stop at the attempt ceiling, not before",
+          "[shader_recompiler][atomic_retry]") {
+    using namespace Shader;
+    const auto storage = [](IR::Program& program) {
+        program.info.used_storage_buffer_types = IR::Type::U32;
+        program.info.storage_buffers_descriptors = {{0, 0, 1, true}};
+    };
+    const auto increment = [](u32 seen) { return seen + 1; };
+    const auto byte_store = [](u32 seen) { return (seen & ~0xffU) | 0xabU; };
+    const std::vector<CasLoopCase> cases{
+        {"storage increment",
+         [&](IR::IREmitter& ir, IR::Block& block, IR::Program& program, Profile&) {
+             block.AppendNewInst(IR::Opcode::StorageAtomicInc32,
+                                 {ir.Imm32(0), ir.Imm32(0), ir.Imm32(~0U)});
+             storage(program);
+             program.info.uses_global_increment = true;
+         },
+         {0, ~0U},
+         increment},
+        {"shared increment",
+         [&](IR::IREmitter& ir, IR::Block& block, IR::Program& program, Profile&) {
+             block.AppendNewInst(IR::Opcode::SharedAtomicInc32, {ir.Imm32(0), ir.Imm32(~0U)});
+             program.shared_memory_size = 4;
+             program.info.uses_shared_increment = true;
+         },
+         {0, ~0U},
+         increment},
+        {"shared byte store",
+         [&](IR::IREmitter& ir, IR::Block&, IR::Program& program, Profile& profile) {
+             ir.WriteShared(8, ir.Imm32(0), ir.Imm32(0xab));
+             program.shared_memory_size = 4;
+             program.info.uses_int8 = true;
+             profile.support_int8 = true;
+             profile.support_storage_buffer_8bit = true;
+         },
+         {0, 0xab},
+         byte_store},
+        {"storage byte store",
+         [&](IR::IREmitter& ir, IR::Block& block, IR::Program& program, Profile&) {
+             block.AppendNewInst(IR::Opcode::WriteStorageU8,
+                                 {ir.Imm32(0), ir.Imm32(0), ir.Imm32(0xab)});
+             storage(program);
+             program.info.uses_int8 = true;
+         },
+         {0xab, 0, 8},
+         byte_store},
+    };
+    for (const auto& test : cases) {
+        CAPTURE(test.name);
+        const auto code = EmitCasProgram(test);
+        const auto run = [&](u32 contended, bool never_matches) {
+            CasLoopInterpreter loop{code};
+            loop.word = 0x11223305;
+            loop.contended_attempts = contended;
+            loop.never_matches = never_matches;
+            loop.Run(test.scalars);
+            return loop;
+        };
+
+        const auto first = run(0, false);
+        CHECK(first.attempts == 1);
+        CHECK(first.writes == 1);
+        CHECK(first.word == test.stored(0x11223305));
+
+        const auto contended = run(1023, false);
+        CHECK(contended.attempts == 1024);
+        CHECK(contended.writes == 1);
+        CHECK(contended.word == test.stored(0x11223305 + 1023 * 0x100));
+
+        const auto broken = run(0, true);
+        CHECK(broken.attempts == 1024);
+        CHECK(broken.writes == 0);
     }
 }

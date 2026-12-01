@@ -403,6 +403,20 @@ Id CasFunction(EmitContext& ctx, Operation operation, Id value_type) {
     return func;
 }
 
+constexpr u32 CAS_LOOP_MAX_TRIES = 1024;
+
+Id CasTriesVariable(EmitContext& ctx) {
+    return ctx.AddLocalVariable(ctx.TypePointer(spv::StorageClass::Function, ctx.U32[1]),
+                                spv::StorageClass::Function, ctx.u32_zero_value);
+}
+
+Id CasLoopDone(EmitContext& ctx, Id tries_var, Id success) {
+    const Id tries{ctx.OpIAdd(ctx.U32[1], ctx.OpLoad(ctx.U32[1], tries_var), ctx.Const(1U))};
+    ctx.OpStore(tries_var, tries);
+    return ctx.OpLogicalOr(ctx.U1, success,
+                           ctx.OpUGreaterThanEqual(ctx.U1, tries, ctx.Const(CAS_LOOP_MAX_TRIES)));
+}
+
 Id CasLoop(EmitContext& ctx, Operation operation, Id array_pointer, Id element_pointer,
            Id value_type, Id memory_type, spv::Scope scope) {
     const bool is_shared{scope == spv::Scope::Workgroup};
@@ -423,6 +437,7 @@ Id CasLoop(EmitContext& ctx, Operation operation, Id array_pointer, Id element_p
     const Id op_b{ctx.OpFunctionParameter(value_type)};
     const Id base{is_shared ? ctx.shared_memory_u32 : ctx.OpFunctionParameter(array_pointer)};
     ctx.AddLabel();
+    const Id tries_var{CasTriesVariable(ctx)};
     const bool packed_half{value_type.value == ctx.F32[2].value};
     if (packed_half || memory_type.value == ctx.U32[1].value) {
         // Each attempt expects the word the previous compare-exchange returned. A plain reload can
@@ -455,7 +470,7 @@ Id CasLoop(EmitContext& ctx, Operation operation, Id array_pointer, Id element_p
                                                         zero, new_word, expected)};
         ctx.OpStore(expected_var, atomic_res);
         const Id success{ctx.OpIEqual(ctx.U1, atomic_res, expected)};
-        ctx.OpBranchConditional(success, merge_block, loop_header);
+        ctx.OpBranchConditional(CasLoopDone(ctx, tries_var, success), merge_block, loop_header);
 
         ctx.AddLabel(merge_block);
         if (packed_half) {
@@ -483,7 +498,7 @@ Id CasLoop(EmitContext& ctx, Operation operation, Id array_pointer, Id element_p
     const Id atomic_res{ctx.OpAtomicCompareExchange(ctx.U32[1], word_pointer, scope_id, zero,
                                                     zero, new_value, value)};
     const Id success{ctx.OpIEqual(ctx.U1, atomic_res, value)};
-    ctx.OpBranchConditional(success, merge_block, loop_header);
+    ctx.OpBranchConditional(CasLoopDone(ctx, tries_var, success), merge_block, loop_header);
 
     ctx.AddLabel(merge_block);
     ctx.OpReturnValue(ctx.OpBitcast(value_type, atomic_res));
@@ -812,6 +827,7 @@ void EmitContext::DefineSharedMemory(const IR::Program& program) {
         const Id offset{OpFunctionParameter(U32[1])};
         const Id insert_value{OpFunctionParameter(U32[1])};
         AddLabel();
+        const Id tries_var{CasTriesVariable(*this)};
         OpBranch(loop_header);
 
         AddLabel(loop_header);
@@ -829,7 +845,7 @@ void EmitContext::DefineSharedMemory(const IR::Program& program) {
         const Id atomic_res{OpAtomicCompareExchange(U32[1], word_pointer, Const(1U), u32_zero_value,
                                                     u32_zero_value, new_value, old_value)};
         const Id success{OpIEqual(U1, atomic_res, old_value)};
-        OpBranchConditional(success, merge_block, loop_header);
+        OpBranchConditional(CasLoopDone(*this, tries_var, success), merge_block, loop_header);
 
         AddLabel(merge_block);
         OpReturn();
@@ -1064,6 +1080,7 @@ void EmitContext::DefineWriteStorageCasLoopFunction(const Info& info) {
     // Each attempt expects the word the previous compare-exchange returned (see CasLoop).
     const Id expected_var{
         AddLocalVariable(TypePointer(spv::StorageClass::Function, U32[1]), spv::StorageClass::Function)};
+    const Id tries_var{CasTriesVariable(*this)};
     OpStore(expected_var, OpLoad(U32[1], pointer));
     const Id scope_device{Const(1u)};
     const Id ordering_relaxed{u32_zero_value};
@@ -1084,7 +1101,8 @@ void EmitContext::DefineWriteStorageCasLoopFunction(const Info& info) {
                                                   ordering_relaxed, desired_value, expected_value)};
     OpStore(expected_var, actual_value);
     const Id store_successful{OpIEqual(U1, expected_value, actual_value)};
-    OpBranchConditional(store_successful, endloop_label, continue_label);
+    OpBranchConditional(CasLoopDone(*this, tries_var, store_successful), endloop_label,
+                        continue_label);
 
     AddLabel(endloop_label);
     OpReturn();

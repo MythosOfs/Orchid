@@ -457,6 +457,17 @@ source and author in its message.
   zortos293's Lichii `aa3173300`) and
   [BuildCraft-Team/lichii-dusk](https://github.com/BuildCraft-Team/lichii-dusk) (Mr-Tb:
   `073ee46ee3`, a port of zortos293/Lichii PR #1829).
+- GPU and emulator hang fixes of the fork-scan item 24 (CAS retry ceiling, one return per global
+  memory helper, RADV mesh user SGPRs, geometry rebind after a submit, split register writes
+  around a call, bounded syncpoint and audio waits, shared font fallback):
+  [elkarbeenus/LakuenPlay](https://github.com/elkarbeenus/LakuenPlay) (Claude: `670a844fa0`),
+  [thatrandomalt/Lichii](https://github.com/thatrandomalt/Lichii) (zortos293: `16e476ac21`),
+  [myshadowww/Lichii](https://github.com/myshadowww/Lichii) (Oscar/Molier: `8303e71d5f`),
+  [BuildCraft-Team/lichii-dusk](https://github.com/BuildCraft-Team/lichii-dusk) (Mr-Tb:
+  `6d3a9600d4`), [Djihads80/Eglantine](https://github.com/Djihads80/Eglantine) (kraibse:
+  `292bbb9fd8`, `9cd4f3df21`), [joebenberry-afk/Eglantine](https://github.com/joebenberry-afk/Eglantine)
+  (joebenberry-afk: `25ad7ab110`) and [zortos293/Eglantine](https://github.com/zortos293/Eglantine)
+  (Zortos: `fced4c09e3`, `afb1c3af45`, `830e1e8fcc`).
 - Bounded argument copies in the profile select applet:
   [atmanli/Lichii](https://github.com/atmanli/Lichii) (Luke Evanson, GoatTech-42: `c3572f09a`).
 

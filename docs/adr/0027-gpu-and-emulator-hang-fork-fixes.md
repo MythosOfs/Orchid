@@ -12,26 +12,33 @@ red (or hangs under `timeout`) on main through the same route.
 
 ## Decision
 
-- **CAS stall bound** (adapted from elkarbeenus/LakuenPlay `670a844fa0`). The source leaves every
-  compare-exchange loop after 1024 attempts. That drops a legal update: an increment that loses
-  to a peer before each of 1024 attempts would have matched on attempt 1025 (review R1). Orchid
-  bounds only loops that make no progress, which is the source's actual failure: an exchange that
-  keeps returning a word it was not given, as for an out-of-bounds word under robust buffer
-  access.
-  - Loops that reload the word before each attempt (the shared narrow store, the `F16x2` storage
-    atomics) count attempts in a function-local counter that resets whenever the exchange returns
-    a different word than on the previous attempt. They leave after 1024 attempts that all saw the
-    same word (`CAS_LOOP_MAX_TRIES`). A peer's write changes the word, so contention never counts.
-  - Loops that expect the word the previous exchange returned (the `U32` and packed atomics, the
-    storage narrow store) carry no counter. A failed attempt there always returns a word other
-    than the one it expected, so the reset policy above would reset on every failure. A stable
-    wrong word becomes the next expectation and ends the loop on the next attempt. Their per-attempt
-    code is identical to main's.
-  - Not bounded: an exchange that returns a different wrong word on every attempt. Inside the
-    shader it looks the same as a peer's progress.
-  - `[atomic_retry]` runs the emitted functions: 2048 peer increments then a match write once in
-    all four loops, and a stuck word stops after 1024 attempts (reload) or 2 (returned word)
-    without a write.
+- **CAS loops expect the returned word** (replaces elkarbeenus/LakuenPlay `670a844fa0`). The
+  source leaves every compare-exchange loop after 1024 attempts to end a livelock: a loop that
+  reloads the word before each attempt spins forever when the exchange keeps returning a word the
+  load did not see, as for an out-of-bounds word under robust buffer access. Any attempt bound
+  drops legal updates. An increment that loses to a peer before each of 1024 attempts would have
+  matched on attempt 1025 (review R1). Counting only attempts whose exchange returned the same word
+  as the previous one fails too: peers that turn the word from `0x1200` into `0x5600` before each
+  exchange and back after it make every return identical while they progress (review R2). Neither
+  the returned word nor the pair of loaded and returned word tells a stuck exchange from that
+  schedule.
+  - Orchid ports no bound. Every loop instead expects the word the previous exchange returned, as
+    main already did for the `U32`, packed `F32x2` and storage narrow-store loops. Review R2 moved
+    the two remaining reload loops: the shared narrow store and the `F16x2` storage atomics. The
+    `F16x2` loop bitcasts the returned `u32` to `f16vec2`. Main's version loaded an `f16vec2`
+    through a `u32` pointer, which `spirv-val` rejects.
+  - An exchange that returns its expected word has written, so a loop that leaves on that test
+    has written its update. A stuck exchange that keeps returning one wrong word makes that word
+    the next expectation and leaves on attempt 2 without a write.
+  - Still unbounded, as on main: an exchange that returns a different wrong word on every attempt.
+    Inside the shader it looks the same as a peer's progress.
+  - `[atomic_retry]` runs the emitted functions of five loops (storage and shared increment,
+    storage and shared byte store, `F16x2` max) under three schedules. With 2048 peer increments
+    the loop writes once, on attempt 2049. A stuck word stops after 2 attempts without a write.
+    With the R2 schedule (`0x1200`/`0x5600`, 1024 peer rounds) the loop writes on attempt 2 over
+    `0x5600`. It also checks that every function variable comes first in its function.
+  - Cost: static only. The loops emit the same instructions per attempt as main's returned-word
+    loops. No game's CAS throughput was measured.
 - **One return per global memory helper** (thatrandomalt/Lichii `16e476ac21`). The helpers pick
   the buffer with an `OpSelect` chain, branch per candidate, merge every branch and return the
   value through `OpPhi`s. Each branch's route compare is emitted before its `OpSelectionMerge`:
@@ -55,7 +62,12 @@ red (or hangs under `timeout`) on main through the same route.
     (`vk_descriptor_buffer.h`) does both in that order and is the only place `ConfigureDraw`
     allocates or rechecks; `[geometry_rebind]` runs it on the real `BufferCache` with a ring that
     submits, and a source check keeps `vk_graphics_pipeline.cpp` from allocating or rechecking
-    elsewhere.
+    elsewhere and from passing a fresh `CurrentTick()` in place of the tick taken before the
+    geometry bind (review R2).
+  - Diagnostics, off by default: `EDEN_NX2_DESCRIPTOR_FRAME_BYTES` sets the ring's frame size and
+    `EDEN_NX2_NO_PUSH_DESCRIPTORS` drops `VK_KHR_push_descriptor`, so every graphics pipeline takes
+    the ring. Together they force rollover on lavapipe, where push descriptors otherwise keep the
+    ring unused. With debug logging the draw path logs the ring per pipeline and each rebind.
   - Not ported: the fork's FSR 4 state reset and cooperative-matrix flag. Main has neither.
   - Not ported: the boot log line, which is cosmetic.
   - Open, a known gap on a supported setting: the compute half (bind descriptors right before the
@@ -100,8 +112,9 @@ red (or hangs under `timeout`) on main through the same route.
 
 ## Consequences
 
-- A shader CAS loop whose exchange keeps returning the same wrong word drops that update after
-  1024 attempts instead of hanging the ring. Legal contention keeps retrying as on main.
+- A shader CAS loop whose exchange keeps returning the same wrong word leaves on its second
+  attempt without writing. An exchange that returns a new wrong word on every attempt still
+  spins, as on main. Legal contention keeps retrying until its update is written.
 - A guest that stalls a syncpoint gets `Timeout` after 500 ms and retries through its event,
   instead of freezing the emulator.
 - Audio drops while the host audio device delivers no callbacks, and resumes with the first

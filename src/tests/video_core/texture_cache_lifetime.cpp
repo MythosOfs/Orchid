@@ -1,7 +1,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <csignal>
 #include <cstdlib>
 #include <functional>
 #include <future>
@@ -26,12 +25,18 @@
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/device_memory.h"
+#include "core/frontend/emu_window.h"
+#include "core/frontend/graphics_context.h"
+#include "core/gpu_dirty_memory_manager.h"
 #include "core/hle/kernel/k_page_table.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/memory.h"
+#include "tests/core/system_test_context.h"
 #include "tests/expect.h"
 #include "video_core/control/channel_state.h"
 #include "video_core/gpu.h"
+#include "video_core/host1x/host1x.h"
+#include "video_core/renderer_base.h"
 #include "video_core/renderer_null/null_rasterizer.h"
 #include "video_core/texture_cache/texture_cache.h"
 #include "video_core/texture_cache/util.h"
@@ -371,6 +376,10 @@ struct TextureCacheTestAccess {
         return cache.MarkPartialRemap(cache.slot_images[image_id], memory, address, size);
     }
 
+    static void Refresh(Cache& cache, ImageId image_id) {
+        cache.RefreshContents(cache.slot_images[image_id], image_id);
+    }
+
     static auto& GetImage(Cache& cache, ImageId image_id) {
         return cache.slot_images[image_id];
     }
@@ -657,6 +666,151 @@ TEST_CASE("WriteBackImage writes through the memory manager of the image's own a
     }
 }
 
+namespace {
+
+class HeadlessWindow final : public Core::Frontend::EmuWindow {
+public:
+    std::unique_ptr<Core::Frontend::GraphicsContext> CreateSharedContext() const override {
+        return nullptr;
+    }
+    bool IsShown() const override {
+        return true;
+    }
+};
+
+struct QueuingRasterizer final : Null::RasterizerNull {
+    using RasterizerNull::RasterizerNull;
+    bool OnCPUWrite(DAddr addr, u64 size) override {
+        writes.emplace_back(addr, size);
+        return false;
+    }
+    std::vector<std::pair<DAddr, u64>> writes;
+};
+
+class QueuingRenderer final : public VideoCore::RendererBase {
+public:
+    QueuingRenderer(Core::Frontend::EmuWindow& window, Tegra::GPU& gpu)
+        : RendererBase(window, nullptr), rasterizer{gpu} {}
+    void Composite(std::span<const Tegra::FramebufferConfig>) override {}
+    std::vector<u8> GetAppletCaptureBuffer() override {
+        return {};
+    }
+    VideoCore::RasterizerInterface* ReadRasterizer() override {
+        return &rasterizer;
+    }
+    std::string GetDeviceVendor() const override {
+        return "Null";
+    }
+    QueuingRasterizer rasterizer;
+};
+
+}
+
+TEST_CASE("TextureCache: a CPU store landing after a partial upload read its page reaches the image",
+          "[video_core][texture_cache][partial_upload]") {
+    using Access = VideoCommon::TextureCacheTestAccess;
+    using VideoCommon::ImageFlagBits;
+    constexpr u64 MiB = 1ULL << 20;
+    constexpr u64 size = 18 * MiB;
+    constexpr u64 guest = 0x40000000;
+    constexpr GPUVAddr gpu_addr = 0x10000000;
+    ScopedSystemTestContext context;
+    Core::System system;
+    system.Initialize();
+    system.InitializeHost1x();
+    Kernel::KProcess process{system.Kernel()};
+    SCOPE_EXIT { system.Kernel().UnregisterKernelObject(&process); };
+    auto& table = process.GetPageTable().GetImpl();
+    table.Resize(39, Core::Memory::YUZU_PAGEBITS);
+    auto& cpu = process.GetMemory();
+    cpu.SetCurrentPageTable(process);
+    cpu.SetGPUDirtyManagers(system.GetGPUDirtyMemoryManager());
+    system.DeviceMemory().buffer.ClearBackingRegion(0x4000000, size, 0);
+    cpu.MapMemoryRegion(table, Common::ProcessAddress{guest}, size,
+                        Common::PhysicalAddress{Core::DramMemoryMap::Base + 0x4000000},
+                        Common::MemoryPermission::ReadWrite, false);
+    auto& device = system.Host1x().MemoryManager();
+    const auto asid = device.RegisterProcess(&cpu);
+    const DAddr base = device.Allocate(size);
+    device.Map(base, guest, size, asid);
+    SCOPE_EXIT {
+        device.Unmap(base, size);
+        device.Free(base, size);
+        device.UnregisterProcess(asid);
+    };
+
+    HeadlessWindow window;
+    auto& gpu = system.EmplaceGPUForTest();
+    auto renderer = std::make_unique<QueuingRenderer>(window, gpu);
+    auto& rasterizer = renderer->rasterizer;
+    gpu.BindRenderer(std::move(renderer));
+    const auto gmmu = std::make_shared<Tegra::MemoryManager>(system, device);
+    gmmu->BindRasterizer(&rasterizer);
+    gmmu->Map(gpu_addr, base, size, Tegra::PTEKind::PITCH, false);
+    Tegra::Control::ChannelState channel{1};
+    channel.memory_manager = gmmu.get();
+    channel.Init(system, 0);
+
+    struct StoreAfterRead : ContentObserver {
+        void Uploaded(TestImage& image) override {
+            uploaded.push_back(image.content);
+            if (store) {
+                std::exchange(store, nullptr)();
+            }
+        }
+        void Copied() override {}
+        std::function<void()> store;
+        std::vector<std::vector<u8>> uploaded;
+    } observer;
+    content_observer = &observer;
+    SCOPE_EXIT {
+        content_observer = nullptr;
+    };
+    const auto holds = [](const std::vector<u8>& bytes, u8 value) {
+        return std::ranges::find(bytes, value) != bytes.end();
+    };
+
+    TestRuntime runtime;
+    Cache cache{runtime, device};
+    cache.CreateChannel(channel);
+    cache.BindToChannel(1);
+    std::function<void(PAddr, size_t)> collected = [&](PAddr addr, size_t bytes) {
+        rasterizer.writes.emplace_back(addr, bytes);
+    };
+    const auto deliver_reports = [&] {
+        system.GatherGPUDirtyMemory(collected);
+        for (const auto& [addr, bytes] : std::exchange(rasterizer.writes, {})) {
+            cache.WriteMemory(addr, bytes);
+        }
+    };
+
+    auto info = MakeImageInfo();
+    info.size = {2048, 2304, 1};
+    const auto image_id = Access::Register(cache, info, gpu_addr, base);
+    REQUIRE(Access::GetImage(cache, image_id).guest_size_bytes == size);
+    Access::Refresh(cache, image_id);
+    REQUIRE(Access::HasFlag(cache, image_id, ImageFlagBits::Tracked));
+    REQUIRE(table.entries[(guest + MiB) >> Core::Memory::YUZU_PAGEBITS].Type() ==
+            Common::PageType::RasterizerCachedMemory);
+
+    cpu.Write32(Common::ProcessAddress{guest + MiB}, 0x11111111);
+    deliver_reports();
+    REQUIRE_FALSE(Access::GetImage(cache, image_id).partial_dirty_pages.empty());
+
+    observer.store = [&] { cpu.Write32(Common::ProcessAddress{guest + MiB + 4}, 0x22222222); };
+    Access::Refresh(cache, image_id);
+    REQUIRE(observer.uploaded.size() == 2);
+    REQUIRE(observer.uploaded.back().size() < size);
+    REQUIRE(holds(observer.uploaded.back(), 0x11));
+    REQUIRE_FALSE(holds(observer.uploaded.back(), 0x22));
+
+    deliver_reports();
+    CHECK(Access::HasFlag(cache, image_id, ImageFlagBits::CpuModified));
+    Access::Refresh(cache, image_id);
+    REQUIRE(observer.uploaded.size() == 3);
+    CHECK(holds(observer.uploaded.back(), 0x22));
+}
+
 TEST_CASE("IsFullClear needs the render area to reach the whole image",
           "[video_core][texture_cache][clear]") {
     Fixture fixture;
@@ -786,6 +940,27 @@ TEST_CASE("TextureCache: a clear drops the guest data only of the targets it wri
         Access::ClearBound(f.cache, {color0_view, color0_view}, {}, 1);
         CHECK(recorder.uploads == Uploads{color0});
     }
+    SECTION("a clear of target 0 keeps it when a smaller bound target limits the render area") {
+        constexpr GPUVAddr small = 0x238000;
+        auto small_info = MakeImageInfo();
+        small_info.size = {32, 16, 1};
+        regs.zeta_enable = 0;
+        SECTION("a smaller colour target") {
+            const auto small_view = register_view(small_info, small, ImageViewType::e2D);
+            regs.rt[1].address_low = static_cast<u32>(small);
+            Access::ClearBound(f.cache, {color0_view, small_view}, {}, 1);
+            CHECK(recorder.uploads == Uploads{color0, small});
+        }
+        SECTION("a smaller depth target") {
+            small_info.format = VideoCore::Surface::PixelFormat::D32_FLOAT;
+            const auto small_view = register_view(small_info, small, ImageViewType::e2D);
+            regs.rt_control.count.Assign(1);
+            regs.zeta_enable = 1;
+            regs.zeta.address_low = static_cast<u32>(small);
+            Access::ClearBound(f.cache, {color0_view}, small_view, 1);
+            CHECK(recorder.uploads == Uploads{color0, small});
+        }
+    }
     SECTION("a 3D target is kept") {
         auto info = MakeImageInfo();
         info.type = VideoCommon::ImageType::e3D;
@@ -798,28 +973,15 @@ TEST_CASE("TextureCache: a clear drops the guest data only of the targets it wri
     }
 }
 
-namespace {
-volatile std::sig_atomic_t assert_traps = 0;
-void CountAssertTrap(int) {
-    ++assert_traps;
-}
-}
-
 TEST_CASE("TextureCache: a join drops a GPU-written unwritten sparse image without an assert",
           "[video_core][texture_cache][sparse]") {
     using Access = VideoCommon::TextureCacheTestAccess;
     using VideoCommon::ImageFlagBits;
     const bool old_debug_asserts = Settings::values.use_debug_asserts.GetValue();
-    struct sigaction trap_action {}, old_trap_action {};
-    trap_action.sa_handler = CountAssertTrap;
-    sigemptyset(&trap_action.sa_mask);
-    REQUIRE(sigaction(SIGTRAP, &trap_action, &old_trap_action) == 0);
     SCOPE_EXIT {
-        sigaction(SIGTRAP, &old_trap_action, nullptr);
         Settings::values.use_debug_asserts.SetValue(old_debug_asserts);
     };
     Settings::values.use_debug_asserts.SetValue(true);
-    assert_traps = 0;
     Fixture f;
     LatchingRasterizer remap_notifier{f.gpu};
     remap_notifier.cache = &f.cache;
@@ -852,7 +1014,6 @@ TEST_CASE("TextureCache: a join drops a GPU-written unwritten sparse image witho
     taller.size.height = 64;
     const auto joined = Access::FindOrInsert(f.cache, taller, gpu_addr);
     REQUIRE(joined);
-    CHECK(assert_traps == 0);
     size_t registered = 0;
     Access::ForEachRegistered(f.cache, [&](auto& image) {
         ++registered;

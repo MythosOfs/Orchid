@@ -17,14 +17,22 @@ adapt them to Orchid. Rows that main already covers, or that would do harm, are 
   a CPU write (`MarkImageWritten`) or a replacement marks it `Remapped`, `PrepareImage` allows a
   write into it once it is `Remapped`, and the next overlapping lookup replaces it. There is no
   GPU content to keep. With debug asserts on, the old assert stopped the emulator there
-  (`[sparse]` test: counts the assert's trap in a SIGTRAP handler; red with one trap without the
-  exemption, green with it; a remapped image the GPU never wrote is still dropped without one). dscx/Eglantine `7b0d9d20a3`
+  (`[sparse]` test: runs with debug asserts on, so the old assert's trap ends the test process like
+  the other assert tests (`aes_xts.cpp`, `network.cpp`), portable to MSVC's `DebugBreak`; red with
+  exit 133 on Linux without the exemption, green with it; a remapped image the GPU never wrote is
+  still dropped). dscx/Eglantine `7b0d9d20a3`
   (diamond3500). Not ported from the same commit: the service half (main's
   `ReportUnimplementedFunction` already returns before `UNIMPLEMENTED_MSG` when auto-stub answers,
   `service.cpp:192-200`) and the nx2:camera 23-word request dump with guest pc/lr, which is
   diagnostics only.
 - A clear invalidates a bound target (skips its upload from guest memory) only when it writes that
   target: `IsFullClear(view, slot)` adds `ClearWritesTarget` to the area check (`texture_cache.h`).
+  Every bound colour and depth view must also be at least as large as the cleared one
+  (`texture_cache.h:4823-4832`): Vulkan's framebuffer render area is the smallest attachment
+  (`vk_texture_cache.cpp:4476-4504`) and the clear is clamped to it (`vk_rasterizer.cpp:1081-1083`),
+  so a 128x128 target 0 next to a 64x64 target 1 keeps its guest bytes outside 64x64. The fork's
+  own `IsFullClear` names this hole; JoinImages already checked it. `[clear]` sections "a smaller
+  colour target" and "a smaller depth target" go red without the check.
   The clear must start at layer 0 and write at least one layer (`UpdateRenderTargets(true,
   layer_count)` from both rasterizers), name the colour slot with R, G, B and A, or be a Z clear for
   a depth target, an S clear with the low 8 bits of the stencil mask set for a stencil target, or
@@ -63,12 +71,23 @@ adapt them to Orchid. Rows that main already covers, or that would do harm, are 
   `Write`, `WriteBlockImpl`, `ZeroBlock`, `WriteExclusive`, `WriteExclusive128`). A cache that
   untracks the pages in that mark (`RasterizerVulkan::OnCPUWrite` -> `texture_cache.WriteMemory`)
   and tracks them again before the store reads the old bytes and treats the pages as clean, so
-  the stored bytes never reach it. Tracking a page again bumps `g_pages_tracked_generation`
+  the stored bytes never reach it. The partial texture upload re-tracks its dirty pages
+  (`RestorePartialPages`) before it reads them (`RefreshPartialContents`, `texture_cache.h:4288`),
+  like the full path (`TrackImage` before the read). Re-tracking after the read let a store between
+  read and re-track see an untracked page, report nothing and get lost while the cache cleared
+  `CpuModified`. A store reported during the upload waits on `texture_cache.mutex` in
+  `OnCPUWrite` (`vk_rasterizer.cpp:1487-1489`) and dirties the page again after it. The
+  `[partial_upload]` test stores through a real `Core::Memory` from inside the upload and goes red
+  with the old order. Outside the guarantee: a single store whose page check runs before the
+  re-track and whose bytes land after the read (main's full path has the same window), and
+  NCE/direct host writes that bypass `Memory`. The fence each intercepted store and each positive
+  tracking call now pays is not measured on its own; gameplay gives scene-level timing only.
+  Tracking a page again bumps `g_pages_tracked_generation`
   (`device_memory_manager.h:37`, bumped at `device_memory_manager.inc:725` after a positive
   `UpdatePagesCachedCountNoLock`); each store reads the generation before its mark and
   `NoteStoredWrite` (`memory.cpp:1102`) marks again after the store when it changed and a page of
   the store is cached again. Both sides use seq_cst fences: either the cache's read sees the store
-  or the store's check sees the bump. Exclusive stores mark again only when the compare-and-swap
+  or the store's check sees the bump, for a store that starts on a tracked page. Exclusive stores mark again only when the compare-and-swap
   stored. The `[tracked_generation]` test drives `Memory::Write32`, `WriteBlock` and
   `WriteExclusive32` through `HandleRasterizerWrite`, `GPU::OnCPUWrite` and a rasterizer that
   resyncs the page inside its first report; it goes red without the second mark. A store to a

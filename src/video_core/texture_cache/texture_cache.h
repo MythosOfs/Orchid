@@ -2284,9 +2284,7 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
 
     if (!image.partial_dirty_pages.empty() || !image.partial_remapped.empty()) {
         // Only some pages changed and the rest of the image is still tracked.
-        const bool uploaded = RefreshPartialContents(image);
-        RestorePartialPages(image);
-        if (uploaded) {
+        if (RefreshPartialContents(image)) {
             image.flags &= ~ImageFlagBits::CpuModified;
             return;
         }
@@ -4287,6 +4285,7 @@ bool TextureCache<P>::RefreshPartialContents(Image& image) {
         }
         ranges = std::move(merged);
     }
+    RestorePartialPages(image);
     std::optional<decltype(runtime.UploadStagingBuffer(size_t{}))> staging;
     const auto copies = UnswizzleImageRows(
         *gpu_memory, image.gpu_addr, image.info, ranges, [&](size_t bytes) {
@@ -4821,7 +4820,16 @@ bool TextureCache<P>::IsFullClear(ImageViewId id, u32 slot) {
         image.info.type == ImageType::e3D) {
         return false;
     }
+    const auto bound_covers = [&](ImageViewId bound) {
+        if (!bound) {
+            return true;
+        }
+        const Extent3D bound_size = slot_image_views[bound].size;
+        return bound_size.width >= size.width && bound_size.height >= size.height;
+    };
     return ClearCovers(size.width, size.height) &&
+           std::ranges::all_of(render_targets.color_buffer_ids, bound_covers) &&
+           bound_covers(render_targets.depth_buffer_id) &&
            ClearWritesTarget(image.info.format, image_view.gpu_addr, slot);
 }
 

@@ -61,6 +61,11 @@ using StorageInstVector = small_vector<StorageInst, 24>;
 using StorageWritesSet =
     flat_set<StorageBufferAddr, std::less<StorageBufferAddr>, small_vector<StorageBufferAddr, 16>>;
 
+struct PointerArray {
+    StorageBufferAddr first;
+    u32 stride;
+};
+
 struct StorageInfo {
     StorageBufferSet set;
     StorageInstVector to_replace;
@@ -82,6 +87,8 @@ struct StorageInfo {
     std::unordered_map<const IR::Inst*, small_vector<StorageBufferAddr, 4>> native_candidates;
     /// Native accesses whose candidates include slots of a dynamically indexed pointer array.
     std::unordered_set<const IR::Inst*> native_dynamic;
+    std::unordered_map<const IR::Inst*, small_vector<PointerArray, 2>> native_arrays;
+    small_vector<PointerArray, 2> written_arrays;
     /// A native access with several candidate pointers was left global.
     bool native_runtime_bounds{};
 };
@@ -1082,7 +1089,8 @@ void CollectPointerSlots(const IR::Value& offset, small_vector<std::pair<u32, u3
 /// can point into a different buffer, so the search does not stop at the first pointer. A pointer
 /// read from an array at a dynamic offset contributes every mapped slot of the array.
 small_vector<StorageBufferAddr, 4> NativePointerCandidates(const IR::U32& low_addr,
-                                                           Environment& env, bool& dynamic) {
+                                                           Environment& env, bool& dynamic,
+                                                           small_vector<PointerArray, 2>& arrays) {
     small_vector<StorageBufferAddr, 4> candidates;
     small_vector<const IR::Inst*, 16> pending{low_addr.InstRecursive()};
     std::unordered_set<const IR::Inst*> visited{pending.front()};
@@ -1104,6 +1112,10 @@ small_vector<StorageBufferAddr, 4> NativePointerCandidates(const IR::U32& low_ad
                 std::unordered_set<const IR::Inst*> slot_visited;
                 CollectPointerSlots(offset, slots, slot_visited);
                 for (const auto& [first, stride] : slots) {
+                    if (stride != 0) {
+                        arrays.push_back(
+                            {.first{.index = index.U32(), .offset = first}, .stride = stride});
+                    }
                     for (u32 slot = 0; slot < (stride ? max_slots : 1U); ++slot) {
                         const StorageBufferAddr pointer{.index = index.U32(),
                                                         .offset = first + slot * stride};
@@ -1190,7 +1202,8 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info, 
         if (it == info.native_candidates.end()) {
             bool dynamic{};
             it = info.native_candidates
-                     .emplace(start, NativePointerCandidates(low_addr, env, dynamic))
+                     .emplace(start, NativePointerCandidates(low_addr, env, dynamic,
+                                                             info.native_arrays[start]))
                      .first;
             if (dynamic) {
                 info.native_dynamic.insert(start);
@@ -1205,6 +1218,10 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info, 
                 if (IsGlobalMemoryWrite(inst)) {
                     info.writes.insert(candidate);
                 }
+            }
+            if (IsGlobalMemoryWrite(inst)) {
+                const auto& arrays{info.native_arrays[start]};
+                info.written_arrays.insert(info.written_arrays.end(), arrays.begin(), arrays.end());
             }
             info.native_runtime_bounds = true;
             return;
@@ -1417,6 +1434,14 @@ void GlobalMemoryToStorageBufferPass(Environment& env, IR::Program& program,
         }
     }
     program.info.native_global_bounds |= info.native_runtime_bounds;
+    for (const PointerArray& array : info.written_arrays) {
+        for (const StorageBufferAddr& buffer : info.set) {
+            if (buffer.index == array.first.index && buffer.offset >= array.first.offset &&
+                (buffer.offset - array.first.offset) % array.stride == 0) {
+                info.writes.insert(buffer);
+            }
+        }
+    }
     for (const StorageBufferAddr& storage_buffer : info.set) {
         program.info.storage_buffers_descriptors.push_back({
             .cbuf_index = storage_buffer.index,

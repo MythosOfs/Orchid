@@ -34,3 +34,14 @@ adapt them to Orchid. Rows that main already covers, or that would do harm, are 
   danieljesus/Lichii `f29e0ce7d7`. Not ported: the fork's `NoteClearedWhole`/`ClearWritesWhole`,
   which main does not have, and its separate `clear_targets.h` (the rule is one member of the
   texture cache here).
+- A native global store or atomic through a pointer array read at a dynamic offset marks every
+  bound descriptor of that array written, also slots past the 16 the candidate search enumerates
+  (`global_memory_to_storage_buffer_pass.cpp`, `written_arrays` and the loop after collection,
+  line 1437). Such an access stays global and the SPIR-V backend routes it at run time to the
+  descriptor whose base is closest below the address, among all bound descriptors
+  (`spirv_emit_context.cpp:1133`). A later slot bound by another, read-only access was a write
+  target without `is_written`, so the buffer cache never saw the GPU write. The rule runs after
+  all accesses are collected, so the order of the two accesses does not matter; descriptors outside
+  the array stay read-only (`[pointer_array]` test: store, atomic and load, both orders).
+  myshadowww/Lichii `fe508021dc` (RomainROCH). Not ported: the fork's holder-pointer path,
+  `indirect` addresses, `unbounded_writes` and write extents, none of which main has.

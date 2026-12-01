@@ -346,3 +346,53 @@ TEST_CASE("NVN fallback descriptors use guest slots rather than compact binding 
     std::ranges::reverse(reversed);
     CHECK(selected(reversed) == std::vector<u32>{0x400, 0x340});
 }
+
+TEST_CASE("Native pointer-array writes mark a later slot bound by another access",
+          "[shader][storage_buffer][pointer_array]") {
+    const auto operation = GENERATE(IR::Opcode::WriteGlobal32, IR::Opcode::GlobalAtomicIAdd32,
+                                    IR::Opcode::LoadGlobal32);
+    const bool later_load_first = GENERATE(false, true);
+    CAPTURE(operation, later_load_first);
+    KernelProgram fixture;
+    fixture.env.native = true;
+    IR::IREmitter ir{fixture.entry};
+    const auto bind_later = [&] {
+        static_cast<void>(ir.LoadGlobal32(Address(ir, Word(ir, 0x180), Word(ir, 0x184))));
+        static_cast<void>(ir.LoadGlobal32(Address(ir, Word(ir, 0x40), Word(ir, 0x44))));
+    };
+    if (later_load_first) {
+        bind_later();
+    }
+    const IR::U32 slot{ir.IAdd(ir.ShiftLeftLogical(Word(ir, 0x300), ir.Imm32(3)), ir.Imm32(0x100))};
+    const IR::U32 high{ir.GetCbuf(ir.Imm32(0), ir.IAdd(slot, ir.Imm32(4)))};
+    const IR::U64 pointer{Address(ir, ir.GetCbuf(ir.Imm32(0), slot), high)};
+    switch (operation) {
+    case IR::Opcode::WriteGlobal32:
+        ir.WriteGlobal32(pointer, ir.Imm32(1));
+        break;
+    case IR::Opcode::GlobalAtomicIAdd32:
+        static_cast<void>(ir.GlobalAtomicIAdd(pointer, ir.Imm32(1)));
+        break;
+    default:
+        static_cast<void>(ir.LoadGlobal32(pointer));
+        break;
+    }
+    if (!later_load_first) {
+        bind_later();
+    }
+    static_cast<void>(fixture.TrackedOffsets());
+
+    const auto& descriptors{fixture.program.info.storage_buffers_descriptors};
+    REQUIRE(descriptors.size() == 18);
+    const auto written = [&](u32 offset) {
+        const auto it{std::ranges::find_if(
+            descriptors, [&](const auto& d) { return d.cbuf_index == 0 && d.cbuf_offset == offset; })};
+        REQUIRE(it != descriptors.end());
+        return it->is_written;
+    };
+    const bool writes{operation != IR::Opcode::LoadGlobal32};
+    CHECK(written(0x100) == writes);
+    CHECK(written(0x178) == writes);
+    CHECK(written(0x180) == writes);
+    CHECK_FALSE(written(0x40));
+}

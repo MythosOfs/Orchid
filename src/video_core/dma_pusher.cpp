@@ -431,7 +431,6 @@ bool DmaPusher::Step() {
                     static_cast<Engines::Maxwell3D*>(subchannels[dma_state.subchannel])
                         ->FrontTakesIndirectParameters(system, header.addr,
                                                        static_cast<u32>(header.size),
-                                                       dma_state.method,
                                                        dma_state.non_incrementing,
                                                        dma_state.method_count);
             }

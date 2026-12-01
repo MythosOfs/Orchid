@@ -51,8 +51,11 @@ fixed each of these; the ports below adapt them to Orchid.
   the macro's call or argument method. A write to the call method of the running macro is one
   more parameter of the same call on both the front and the back (`StartsAnotherMacro` excludes
   it, as the SoyMoikas port does), so a non-incrementing run on the call method feeds the record
-  to the same draw macro, as before the split-front change. An incrementing run that reaches the
-  next method writes another macro's call, and its GPU-written words are read as usual.
+  to the same draw macro, as before the split-front change. The entry continues the packet that
+  started the macro, so a non-incrementing packet stays on that call method and an increase-once
+  packet on its argument method: the packet mode alone decides it, and a method comparison would
+  never fail. An incrementing run that reaches the next method writes another macro's call, and
+  its GPU-written words are read as usual.
   `[macro_calls]` runs the increase-once, non-incrementing and incrementing forms through the real
   `DmaPusher` and split front.
 

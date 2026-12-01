@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <cstdlib>
 
 #include "common/alignment.h"
 #include "common/assert.h"
@@ -26,7 +27,10 @@ DescriptorBufferRing::DescriptorBufferRing(const Device& device_,
                                              props.samplerDescriptorBufferAddressSpaceSize,
                                              props.resourceDescriptorBufferAddressSpaceSize,
                                              props.descriptorBufferAddressSpaceSize})};
-    const VkDeviceSize frame_size{device.IsTiler() ? TILER_FRAME_SIZE : DESKTOP_FRAME_SIZE};
+    const char* const frame_bytes{std::getenv("EDEN_NX2_DESCRIPTOR_FRAME_BYTES")};
+    const VkDeviceSize frame_size{frame_bytes ? std::strtoull(frame_bytes, nullptr, 0)
+                                  : device.IsTiler() ? TILER_FRAME_SIZE
+                                                     : DESKTOP_FRAME_SIZE};
     const VkDeviceSize chunk_size{
         Common::AlignDown((std::min)(frame_size, max_bound), alignment)};
     if (chunk_size <= alignment) {

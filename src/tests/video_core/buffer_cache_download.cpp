@@ -1677,6 +1677,15 @@ TEST_CASE("BufferCache: downloads the CPU reads are made visible to the host",
         REQUIRE(runtime.allocation_ids.size() == 1);
         cache->PopAsyncFlushes();
     }
+    SECTION("an evicted buffer's download") {
+        runtime.report_memory_usage = true;
+        runtime.device_memory_usage = u64{2} << 30;
+        cache->EnableChannelState();
+        for (int frame = 0; frame <= 61; ++frame) {
+            cache->TickFrame();
+        }
+        REQUIRE(runtime.finishes == 1);
+    }
     std::vector<u8> bytes(extent);
     manager.ReadBlockUnsafe(dev, bytes.data(), bytes.size());
     CHECK(std::ranges::all_of(bytes, [](u8 value) { return value == 0x5a; }));

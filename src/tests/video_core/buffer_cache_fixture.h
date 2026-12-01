@@ -186,9 +186,16 @@ struct FixtureRuntime {
                         ref.cpu_view.size());
         }
     }
+    bool report_memory_usage{};
+    u64 device_memory_usage{};
     bool CanReportMemoryUsage() {
-        return false;
+        return report_memory_usage;
     }
+    u64 GetDeviceMemoryUsage() {
+        return device_memory_usage;
+    }
+    template <class Buffers>
+    void TickFrame(Buffers&) {}
     u64 GetDeviceLocalMemory() {
         return 0;
     }

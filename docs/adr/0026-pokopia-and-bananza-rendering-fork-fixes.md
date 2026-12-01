@@ -54,8 +54,9 @@ adapt them to Orchid. Rows that main already covers, or that would do harm, are 
   destination is the host stage, so no later GPU work waits on it. OpenGL needs nothing
   (`gl_buffer_cache.h`, empty). The `[host_read]` test models a driver that keeps transfer writes
   host-invisible until such a barrier (`FixtureRuntime::host_reads_need_barrier`) and goes red for
-  a CPU read's flush and for a fence download without the calls. The list page copies and the
-  eviction download have no unit route; they call the same barrier after the same kind of copy.
+  a CPU read's flush, a fence download and the eviction download (`TickFrame` past 60 frames with
+  a reported 2 GiB device use runs the aggressive collector) without the calls. The list page
+  copies have no unit route; they call the same barrier after the same kind of copy.
   Takoroka/Eglantine `ff6a6ac471`, idea from zortos293's Lichii fork (`aa3173300`).
 - A CPU store to GPU-cached memory marks its pages before it stores (`HandleRasterizerWrite` in
   `Write`, `WriteBlockImpl`, `ZeroBlock`, `WriteExclusive`, `WriteExclusive128`). A cache that

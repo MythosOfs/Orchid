@@ -396,3 +396,27 @@ TEST_CASE("Native pointer-array writes mark a later slot bound by another access
     CHECK(written(0x180) == writes);
     CHECK_FALSE(written(0x40));
 }
+
+TEST_CASE("Native pointer-array writes mark only slots a whole stride from the array start",
+          "[shader][storage_buffer][pointer_array]") {
+    KernelProgram fixture;
+    fixture.env.native = true;
+    IR::IREmitter ir{fixture.entry};
+    const IR::U32 slot{ir.IAdd(ir.ShiftLeftLogical(Word(ir, 0x300), ir.Imm32(5)), ir.Imm32(0x108))};
+    const IR::U32 high{ir.GetCbuf(ir.Imm32(0), ir.IAdd(slot, ir.Imm32(4)))};
+    ir.WriteGlobal32(Address(ir, ir.GetCbuf(ir.Imm32(0), slot), high), ir.Imm32(1));
+    static_cast<void>(ir.LoadGlobal32(Address(ir, Word(ir, 0x188), Word(ir, 0x18C))));
+    static_cast<void>(ir.LoadGlobal32(Address(ir, Word(ir, 0x118), Word(ir, 0x11C))));
+    static_cast<void>(fixture.TrackedOffsets());
+
+    const auto& descriptors{fixture.program.info.storage_buffers_descriptors};
+    const auto written = [&](u32 offset) {
+        const auto it{std::ranges::find_if(
+            descriptors, [&](const auto& d) { return d.cbuf_index == 0 && d.cbuf_offset == offset; })};
+        REQUIRE(it != descriptors.end());
+        return it->is_written;
+    };
+    CHECK(written(0x108));
+    CHECK(written(0x188));
+    CHECK_FALSE(written(0x118));
+}

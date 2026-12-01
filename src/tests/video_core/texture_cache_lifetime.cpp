@@ -757,6 +757,12 @@ TEST_CASE("TextureCache: a clear drops the guest data only of the targets it wri
         regs.clear_surface.Z.Assign(1);
         CHECK(clear() == Uploads{color0, color1});
     }
+    SECTION("a depth clear with the depth target disabled keeps every target") {
+        regs.clear_surface.raw = 0;
+        regs.clear_surface.Z.Assign(1);
+        regs.zeta_enable = 0;
+        CHECK(clear() == Uploads{color0, color1, depth});
+    }
     SECTION("a clear from layer 1 or of no layer keeps every target") {
         regs.clear_surface.layer.Assign(1);
         CHECK(clear() == Uploads{color0, color1, depth});

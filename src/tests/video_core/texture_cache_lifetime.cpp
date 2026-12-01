@@ -18,6 +18,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <fmt/format.h>
 
@@ -798,8 +799,19 @@ TEST_CASE("TextureCache: a CPU store landing after a partial upload read its pag
     deliver_reports();
     REQUIRE_FALSE(Access::GetImage(cache, image_id).partial_dirty_pages.empty());
 
-    observer.store = [&] { cpu.Write32(Common::ProcessAddress{guest + MiB + 4}, 0x22222222); };
-    Access::Refresh(cache, image_id);
+    using Store = Core::Memory::Memory::TestStore;
+    const auto paused_store = GENERATE(as<std::optional<Store>>{}, std::nullopt, Store::Write32,
+                                       Store::WriteBlock, Store::WriteExclusive32);
+    INFO("paused store kind " << (paused_store ? static_cast<int>(*paused_store) : -1));
+    const Common::ProcessAddress straddling{paused_store == Store::WriteBlock ? guest + MiB - 2
+                                                                              : guest + MiB + 4};
+    if (paused_store) {
+        REQUIRE(cpu.StoreForTest(*paused_store, straddling, 0x22223333,
+                                 [&] { Access::Refresh(cache, image_id); }));
+    } else {
+        observer.store = [&] { cpu.Write32(straddling, 0x22222222); };
+        Access::Refresh(cache, image_id);
+    }
     REQUIRE(observer.uploaded.size() == 2);
     REQUIRE(observer.uploaded.back().size() < size);
     REQUIRE(holds(observer.uploaded.back(), 0x11));

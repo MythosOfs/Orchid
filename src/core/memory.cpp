@@ -48,6 +48,10 @@
 
 namespace Core::Memory {
 
+struct NoPause {
+    void operator()() const noexcept {}
+};
+
 u32& UnmappedReadFlag() {
     thread_local u32 flag{};
     return flag;
@@ -349,20 +353,25 @@ struct Memory::Impl {
         return GetPointerSilent(addr);
     }
 
-    bool WriteBlockImpl(const Common::ProcessAddress addr, const void* buffer, const std::size_t size, bool unsafe) {
+    template <typename Paused = NoPause>
+    bool WriteBlockImpl(const Common::ProcessAddress addr, const void* buffer, const std::size_t size, bool unsafe, Paused paused = {}) {
+        const u64 generation = TrackedGeneration();
         return WalkBlock(addr, size,
         [addr, size](const std::size_t offset, const std::size_t copy_amount, const Common::ProcessAddress current_vaddr) {
             LOG_ERROR(HW_Memory, "Unmapped @ {:#016x} (start address = {:#016x}, size = {})", GetInteger(current_vaddr), GetInteger(addr), size);
         },
         [&](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
+            paused();
             std::memcpy(ptr, reinterpret_cast<u8 const*>(buffer) + offset, copy_amount);
+            if (!unsafe) {
+                NoteStoredWrite(GetInteger(addr) + offset, copy_amount, generation);
+            }
         },
         [&](const Common::ProcessAddress current_vaddr, const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             if (unsafe) {
                 std::memcpy(ptr, reinterpret_cast<u8 const*>(buffer) + offset, copy_amount);
                 return;
             }
-            const u64 generation = TrackedGeneration();
             HandleRasterizerWrite(GetInteger(current_vaddr), copy_amount);
             std::memcpy(ptr, reinterpret_cast<u8 const*>(buffer) + offset, copy_amount);
             NoteStoredWrite(GetInteger(current_vaddr), copy_amount, generation);
@@ -370,15 +379,16 @@ struct Memory::Impl {
     }
 
     bool ZeroBlock(const Common::ProcessAddress addr, const std::size_t size) {
+        const u64 generation = TrackedGeneration();
         return WalkBlock(addr, size,
         [addr, size](const std::size_t offset, const std::size_t copy_amount, const Common::ProcessAddress current_vaddr) {
             LOG_ERROR(HW_Memory, "Unmapped @ {:#016x} (start address = {:#016x}, size = {})", GetInteger(current_vaddr), GetInteger(addr), size);
         },
-        [=](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
+        [&](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             std::memset(ptr, 0, copy_amount);
+            NoteStoredWrite(GetInteger(addr) + offset, copy_amount, generation);
         },
         [&](const Common::ProcessAddress current_vaddr, const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
-            const u64 generation = TrackedGeneration();
             HandleRasterizerWrite(GetInteger(current_vaddr), copy_amount);
             std::memset(ptr, 0, copy_amount);
             NoteStoredWrite(GetInteger(current_vaddr), copy_amount, generation);
@@ -808,32 +818,27 @@ struct Memory::Impl {
     /// @brief Writes a particular data type to memory at the given virtual address.
     /// @param vaddr The virtual address to write the data type to.
     /// @tparam T The data type to write to memory.
-    template <typename T>
-    inline void Write(Common::ProcessAddress vaddr, const T data) noexcept requires(std::is_trivially_copyable_v<T>) {
+    template <typename T, typename Paused = NoPause>
+    inline void Write(Common::ProcessAddress vaddr, const T data, Paused paused = {}) noexcept requires(std::is_trivially_copyable_v<T>) {
         const u64 addr = GetInteger(vaddr);
-        bool rasterizer_write = false;
-        u64 generation = 0;
+        const u64 generation = TrackedGeneration();
         if (auto const ptr = GetPointerImpl(addr, [addr, data]() {
             static std::atomic<u64> unmapped_writes{};
             if (const u64 count = unmapped_writes.fetch_add(1); count < 1000 || count % 100000 == 0) {
                 LOG_ERROR(HW_Memory, "Unmapped Write{} @ {:#016x} = {:#016x}", sizeof(T) * 8, addr, u64(data));
             }
         }, [&]() {
-            generation = TrackedGeneration();
             HandleRasterizerWrite(addr, sizeof(T));
-            rasterizer_write = true;
         }); ptr) [[likely]] {
+            paused();
             std::memcpy(ptr, &data, sizeof(T));
-            if (rasterizer_write) [[unlikely]] {
-                NoteStoredWrite(addr, sizeof(T), generation);
-            }
+            NoteStoredWrite(addr, sizeof(T), generation);
         }
     }
 
-    template <typename T>
-    bool WriteExclusive(Common::ProcessAddress vaddr, const T data, const T expected) {
-        bool rasterizer_write = false;
-        u64 generation = 0;
+    template <typename T, typename Paused = NoPause>
+    bool WriteExclusive(Common::ProcessAddress vaddr, const T data, const T expected, Paused paused = {}) {
+        const u64 generation = TrackedGeneration();
         u8* const ptr = GetPointerImpl(
             GetInteger(vaddr),
             [vaddr, data]() {
@@ -841,13 +846,12 @@ struct Memory::Impl {
                           sizeof(T) * 8, GetInteger(vaddr), static_cast<u64>(data));
             },
             [&]() {
-                generation = TrackedGeneration();
                 HandleRasterizerWrite(GetInteger(vaddr), sizeof(T));
-                rasterizer_write = true;
             });
         if (ptr) {
+            paused();
             const bool stored = Common::AtomicCompareAndSwap(reinterpret_cast<T*>(ptr), data, expected);
-            if (stored && rasterizer_write) {
+            if (stored) {
                 NoteStoredWrite(GetInteger(vaddr), sizeof(T), generation);
             }
             return stored;
@@ -856,8 +860,7 @@ struct Memory::Impl {
     }
 
     bool WriteExclusive128(Common::ProcessAddress vaddr, const u128 data, const u128 expected) {
-        bool rasterizer_write = false;
-        u64 generation = 0;
+        const u64 generation = TrackedGeneration();
         u8* const ptr = GetPointerImpl(
             GetInteger(vaddr),
             [vaddr, data]() {
@@ -865,13 +868,11 @@ struct Memory::Impl {
                           GetInteger(vaddr), static_cast<u64>(data[1]), static_cast<u64>(data[0]));
             },
             [&]() {
-                generation = TrackedGeneration();
                 HandleRasterizerWrite(GetInteger(vaddr), sizeof(u128));
-                rasterizer_write = true;
             });
         if (ptr) {
             const bool stored = Common::AtomicCompareAndSwap(reinterpret_cast<u64*>(ptr), data, expected);
-            if (stored && rasterizer_write) {
+            if (stored) {
                 NoteStoredWrite(GetInteger(vaddr), sizeof(u128), generation);
             }
             return stored;
@@ -1096,7 +1097,7 @@ struct Memory::Impl {
     }
 
     [[nodiscard]] static u64 TrackedGeneration() noexcept {
-        return Core::g_pages_tracked_generation.load(std::memory_order_relaxed);
+        return Core::g_pages_tracked_generation.load(std::memory_order_acquire);
     }
 
     void NoteStoredWrite(VAddr v_address, size_t size, u64 generation) {
@@ -1404,6 +1405,22 @@ bool Memory::InvalidateNCE(Common::ProcessAddress vaddr, size_t size) {
 
     return mapped && ptr != nullptr;
 }
+
+#if ORCHID_TEST_SEAMS
+bool Memory::StoreForTest(TestStore kind, Common::ProcessAddress vaddr, u32 value,
+                          const std::function<void()>& paused) {
+    switch (kind) {
+    case TestStore::Write32:
+        impl->Write<u32>(vaddr, value, paused);
+        return true;
+    case TestStore::WriteBlock:
+        return impl->WriteBlockImpl(vaddr, &value, sizeof(value), false, paused);
+    case TestStore::WriteExclusive32:
+        return impl->WriteExclusive<u32>(vaddr, value, Read32(vaddr), paused);
+    }
+    return false;
+}
+#endif
 
 bool Memory::InvalidateSeparateHeap(void* fault_address) {
 #ifdef __ANDROID__

@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -17,6 +18,7 @@
 #include "common/typed_address.h"
 #include "core/guest_memory.h"
 #include "core/hle/result.h"
+#include "core/test_seam_config.h"
 
 namespace Common {
 enum class MemoryPermission : u32;
@@ -505,6 +507,12 @@ public:
     bool InvalidateNCE(Common::ProcessAddress vaddr, size_t size);
 
     bool InvalidateSeparateHeap(void* fault_address);
+
+#if ORCHID_TEST_SEAMS
+    enum class TestStore { Write32, WriteBlock, WriteExclusive32 };
+    bool StoreForTest(TestStore kind, Common::ProcessAddress vaddr, u32 value,
+                      const std::function<void()>& paused);
+#endif
 
 private:
     Core::System& system;

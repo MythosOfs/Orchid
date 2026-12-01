@@ -80,22 +80,37 @@ adapt them to Orchid. Rows that main already covers, or that would do harm, are 
   `CpuModified`. A store reported during the upload waits on `texture_cache.mutex` in
   `OnCPUWrite` (`vk_rasterizer.cpp:1487-1489`) and dirties the page again after it. The
   `[partial_upload]` test stores through a real `Core::Memory` from inside the upload and goes red
-  with the old order. Outside the guarantee: a single store whose page check runs before the
-  re-track and whose bytes land after the read (main's full path has the same window), and
-  NCE/direct host writes that bypass `Memory`. The fence each intercepted store and each positive
-  tracking call now pays is not measured on its own; gameplay gives scene-level timing only.
-  Tracking a page again bumps `g_pages_tracked_generation`
-  (`device_memory_manager.h:37`, bumped at `device_memory_manager.inc:725` after a positive
-  `UpdatePagesCachedCountNoLock`); each store reads the generation before its mark and
-  `NoteStoredWrite` (`memory.cpp:1102`) marks again after the store when it changed and a page of
-  the store is cached again. Both sides use seq_cst fences: either the cache's read sees the store
-  or the store's check sees the bump, for a store that starts on a tracked page. Exclusive stores mark again only when the compare-and-swap
-  stored. The `[tracked_generation]` test drives `Memory::Write32`, `WriteBlock` and
+  with the old order. Tracking a page again bumps `g_pages_tracked_generation`
+  (`device_memory_manager.h:37`, bumped at `device_memory_manager.inc:725` after the page entries
+  of a positive `UpdatePagesCachedCountNoLock` are written, then a seq_cst fence). Every store
+  through `Memory` reads the generation (acquire, `memory.cpp:1100`) before it resolves its page,
+  and `NoteStoredWrite` (`memory.cpp:1103`) runs after every committed store, on ordinary pages as
+  well as cached ones: `Write` (`memory.cpp:835`), `WriteBlockImpl` (`memory.cpp:367`, `377`, so
+  `CopyBlock` too), `ZeroBlock` (`memory.cpp:389`, `394`), `WriteExclusive` (`memory.cpp:855`) and
+  `WriteExclusive128` (`memory.cpp:876`), the exclusive ones only when the compare-and-swap stored.
+  It fences (seq_cst) and, when the generation changed and a page of the store is cached now,
+  marks the store. Either the cache's read sees the store, or the store's check sees the bump and,
+  through the acquire load, the cached page entry. Review R2 found the earlier form ran the check
+  only for stores that resolved a cached page: a store that resolved its page while
+  `MarkPartialWrite` had it untracked and committed after the re-track, the read and the
+  `CpuModified` clear reported nothing. The `[partial_upload]` test pauses `Write32`, `WriteBlock`
+  and `WriteExclusive32` between page resolve and commit (`Memory::StoreForTest`, built only with
+  `ORCHID_TEST_SEAMS`; production instantiates the no-op pause) and runs the real upload in the
+  pause (the `WriteBlock` store starts 2 bytes before the paused page, so its unpaused first part is
+  reported through the cached page and its second part needs the check at offset 2); each goes red
+  without its own path's check. Eden (`1cd2ecd`) marks only before the store
+  on cached pages (`src/core/memory.cpp:648-649` there) and has the same window. Cost, measured
+  in a test build (20M stores to one ordinary page, mean of 5 runs, `-O2`): `Write32` 4.45 ->
+  5.25 ns, 64-byte `WriteBlock` 10.18 -> 12.71 ns, `WriteExclusive32` 5.03 -> 5.77 ns; the
+  `Read32` control stays at 2.28/2.30 ns. Outside the guarantee: stores that bypass these entry
+  points (JIT inline page-table stores, NCE/direct host writes). Capturing the generation before
+  the resolve rather than after it, and the acquire order, are not separable by a test on x86.
+  The `[tracked_generation]` test drives `Memory::Write32`, `WriteBlock` and
   `WriteExclusive32` through `HandleRasterizerWrite`, `GPU::OnCPUWrite` and a rasterizer that
   resyncs the page inside its first report; it goes red without the second mark. A store to a
   page the cache drops in that report, while it re-tracks the page below, is not marked again:
   only the store's own pages count. `Write16`/`Write32`/`Write64` split unaligned stores
-  (`memory.cpp:211-236`) and `WriteBlock` stores page by page, so `NoteStoredWrite` sees one page
+  (`memory.cpp:215-240`) and `WriteBlock` stores page by page, so `NoteStoredWrite` sees one page
   per call; its page loop is the fork's general form. The fork's
   `marked_again` counter and its `LOG_INFO` are dropped (diagnostics only); the
   `GpuTrace::NoteCpuWrite` lines around the stores are fork context main does not have. The test reaches

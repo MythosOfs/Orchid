@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdlib>
 #include <functional>
 #include <future>
@@ -945,11 +946,24 @@ TEST_CASE("TextureCache: a clear drops the guest data only of the targets it wri
         auto small_info = MakeImageInfo();
         small_info.size = {32, 16, 1};
         regs.zeta_enable = 0;
-        SECTION("a smaller colour target") {
+        const auto clear_beside = [&](u32 width, u32 height) {
+            small_info.size = {width, height, 1};
             const auto small_view = register_view(small_info, small, ImageViewType::e2D);
             regs.rt[1].address_low = static_cast<u32>(small);
             Access::ClearBound(f.cache, {color0_view, small_view}, {}, 1);
-            CHECK(recorder.uploads == Uploads{color0, small});
+            return recorder.uploads;
+        };
+        SECTION("a smaller colour target") {
+            CHECK(clear_beside(32, 16) == Uploads{color0, small});
+        }
+        SECTION("a narrower colour target") {
+            CHECK(clear_beside(32, 32) == Uploads{color0, small});
+        }
+        SECTION("a shorter colour target") {
+            CHECK(clear_beside(64, 16) == Uploads{color0, small});
+        }
+        SECTION("a larger colour target does not limit it") {
+            CHECK(clear_beside(128, 64) == Uploads{small});
         }
         SECTION("a smaller depth target") {
             small_info.format = VideoCore::Surface::PixelFormat::D32_FLOAT;
@@ -973,6 +987,15 @@ TEST_CASE("TextureCache: a clear drops the guest data only of the targets it wri
     }
 }
 
+#ifndef _WIN32
+namespace {
+volatile std::sig_atomic_t assert_traps = 0;
+void CountAssertTrap(int) {
+    ++assert_traps;
+}
+}
+#endif
+
 TEST_CASE("TextureCache: a join drops a GPU-written unwritten sparse image without an assert",
           "[video_core][texture_cache][sparse]") {
     using Access = VideoCommon::TextureCacheTestAccess;
@@ -981,6 +1004,16 @@ TEST_CASE("TextureCache: a join drops a GPU-written unwritten sparse image witho
     SCOPE_EXIT {
         Settings::values.use_debug_asserts.SetValue(old_debug_asserts);
     };
+#ifndef _WIN32
+    struct sigaction trap_action {}, old_trap_action {};
+    trap_action.sa_handler = CountAssertTrap;
+    sigemptyset(&trap_action.sa_mask);
+    REQUIRE(sigaction(SIGTRAP, &trap_action, &old_trap_action) == 0);
+    SCOPE_EXIT {
+        sigaction(SIGTRAP, &old_trap_action, nullptr);
+    };
+    assert_traps = 0;
+#endif
     Settings::values.use_debug_asserts.SetValue(true);
     Fixture f;
     LatchingRasterizer remap_notifier{f.gpu};
@@ -1020,6 +1053,9 @@ TEST_CASE("TextureCache: a join drops a GPU-written unwritten sparse image witho
         CHECK(image.info.size.height == 64);
     });
     CHECK(registered == 1);
+#ifndef _WIN32
+    CHECK(assert_traps == 0);
+#endif
 }
 
 TEST_CASE("TextureCache: WriteDmaCopy marks destination images the copy actually covers",

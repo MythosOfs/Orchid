@@ -3326,9 +3326,10 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
 
     for (const ImageId overlap_id : join_ignore_textures) {
         Image& overlap = slot_images[overlap_id];
-        if (True(overlap.flags & ImageFlagBits::GpuModified) &&
-            False(overlap.flags & ImageFlagBits::UnwrittenSparse)) {
-            UNIMPLEMENTED();
+        if (True(overlap.flags & ImageFlagBits::GpuModified)) {
+            if (False(overlap.flags & ImageFlagBits::UnwrittenSparse)) {
+                UNIMPLEMENTED();
+            }
         }
         if (True(overlap.flags & ImageFlagBits::Tracked)) {
             UntrackImage(overlap, overlap_id);
@@ -4827,9 +4828,13 @@ bool TextureCache<P>::IsFullClear(ImageViewId id, u32 slot) {
         const Extent3D bound_size = slot_image_views[bound].size;
         return bound_size.width >= size.width && bound_size.height >= size.height;
     };
+    if (!std::ranges::all_of(render_targets.color_buffer_ids, bound_covers)) {
+        return false;
+    }
+    if (!bound_covers(render_targets.depth_buffer_id)) {
+        return false;
+    }
     return ClearCovers(size.width, size.height) &&
-           std::ranges::all_of(render_targets.color_buffer_ids, bound_covers) &&
-           bound_covers(render_targets.depth_buffer_id) &&
            ClearWritesTarget(image.info.format, image_view.gpu_addr, slot);
 }
 

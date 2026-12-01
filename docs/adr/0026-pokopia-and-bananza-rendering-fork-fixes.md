@@ -17,10 +17,11 @@ adapt them to Orchid. Rows that main already covers, or that would do harm, are 
   a CPU write (`MarkImageWritten`) or a replacement marks it `Remapped`, `PrepareImage` allows a
   write into it once it is `Remapped`, and the next overlapping lookup replaces it. There is no
   GPU content to keep. With debug asserts on, the old assert stopped the emulator there
-  (`[sparse]` test: runs with debug asserts on, so the old assert's trap ends the test process like
-  the other assert tests (`aes_xts.cpp`, `network.cpp`), portable to MSVC's `DebugBreak`; red with
-  exit 133 on Linux without the exemption, green with it; a remapped image the GPU never wrote is
-  still dropped). dscx/Eglantine `7b0d9d20a3`
+  (`[sparse]` test, debug asserts on: outside Windows it counts the assert's trap in a SIGTRAP handler
+  (red with one trap without the exemption, green with none); the handler is behind `#ifndef _WIN32`
+  like the repo's other POSIX-only test code, so on MSVC the route runs and a regression ends in
+  `DebugBreak`. A remapped image the GPU never wrote is still dropped without a trap). The check is
+  two nested `if`s rather than one `&&`, so the mutation gate has no `&&`->`&` equivalent to report. dscx/Eglantine `7b0d9d20a3`
   (diamond3500). Not ported from the same commit: the service half (main's
   `ReportUnimplementedFunction` already returns before `UNIMPLEMENTED_MSG` when auto-stub answers,
   `service.cpp:192-200`) and the nx2:camera 23-word request dump with guest pc/lr, which is
@@ -28,11 +29,12 @@ adapt them to Orchid. Rows that main already covers, or that would do harm, are 
 - A clear invalidates a bound target (skips its upload from guest memory) only when it writes that
   target: `IsFullClear(view, slot)` adds `ClearWritesTarget` to the area check (`texture_cache.h`).
   Every bound colour and depth view must also be at least as large as the cleared one
-  (`texture_cache.h:4823-4832`): Vulkan's framebuffer render area is the smallest attachment
+  (`texture_cache.h:4824-4836`, early returns): Vulkan's framebuffer render area is the smallest attachment
   (`vk_texture_cache.cpp:4476-4504`) and the clear is clamped to it (`vk_rasterizer.cpp:1081-1083`),
   so a 128x128 target 0 next to a 64x64 target 1 keeps its guest bytes outside 64x64. The fork's
-  own `IsFullClear` names this hole; JoinImages already checked it. `[clear]` sections "a smaller
-  colour target" and "a smaller depth target" go red without the check.
+  own `IsFullClear` names this hole; JoinImages already checked it. `[clear]` sections "a smaller",
+  "a narrower", "a shorter colour target" and "a smaller depth target" go red without the check; "a
+  larger colour target does not limit it" pins the other direction.
   The clear must start at layer 0 and write at least one layer (`UpdateRenderTargets(true,
   layer_count)` from both rasterizers), name the colour slot with R, G, B and A, or be a Z clear for
   a depth target, an S clear with the low 8 bits of the stencil mask set for a stencil target, or
@@ -72,7 +74,7 @@ adapt them to Orchid. Rows that main already covers, or that would do harm, are 
   untracks the pages in that mark (`RasterizerVulkan::OnCPUWrite` -> `texture_cache.WriteMemory`)
   and tracks them again before the store reads the old bytes and treats the pages as clean, so
   the stored bytes never reach it. The partial texture upload re-tracks its dirty pages
-  (`RestorePartialPages`) before it reads them (`RefreshPartialContents`, `texture_cache.h:4288`),
+  (`RestorePartialPages`) before it reads them (`RefreshPartialContents`, `texture_cache.h:4289`),
   like the full path (`TrackImage` before the read). Re-tracking after the read let a store between
   read and re-track see an untracked page, report nothing and get lost while the cache cleared
   `CpuModified`. A store reported during the upload waits on `texture_cache.mutex` in

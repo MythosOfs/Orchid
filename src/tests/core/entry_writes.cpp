@@ -2,18 +2,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <atomic>
+#include <cstring>
 #include <thread>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "common/page_table.h"
 #include "common/scope_exit.h"
 #include "core/core.h"
 #include "core/device_memory.h"
+#include "core/frontend/emu_window.h"
+#include "core/frontend/graphics_context.h"
+#include "core/gpu_dirty_memory_manager.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/kernel.h"
 #include "core/memory.h"
 #include "tests/core/system_test_context.h"
+#include "video_core/gpu.h"
+#include "video_core/host1x/host1x.h"
+#include "video_core/renderer_base.h"
+#include "video_core/renderer_null/null_rasterizer.h"
 
 namespace {
 
@@ -117,4 +126,121 @@ TEST_CASE("Entry-write sequences keep their documented type transitions",
 
     memory.RasterizerMarkRegionCached(vaddr, RegionSize, true);
     CHECK(RegionIsUnmapped(table, RegionBase, RegionSize));
+}
+
+namespace {
+
+class HeadlessWindow final : public Core::Frontend::EmuWindow {
+public:
+    std::unique_ptr<Core::Frontend::GraphicsContext> CreateSharedContext() const override {
+        return nullptr;
+    }
+    bool IsShown() const override {
+        return true;
+    }
+};
+
+class ResyncingRasterizer final : public Null::RasterizerNull {
+public:
+    ResyncingRasterizer(Tegra::GPU& gpu, Tegra::MaxwellDeviceMemoryManager& device_memory_,
+                        DAddr page_)
+        : RasterizerNull(gpu), device_memory{device_memory_}, page{page_} {}
+
+    bool OnCPUWrite(DAddr, u64) override {
+        if (++reports == 1) {
+            device_memory.UpdatePagesCachedCount(page, Core::Memory::YUZU_PAGESIZE, -1);
+            std::memcpy(&cached, device_memory.GetPointer<u8>(page), sizeof(cached));
+            device_memory.UpdatePagesCachedCount(page, Core::Memory::YUZU_PAGESIZE, 1);
+            return false;
+        }
+        cpu_modified = true;
+        return false;
+    }
+
+    Tegra::MaxwellDeviceMemoryManager& device_memory;
+    DAddr page;
+    int reports = 0;
+    u32 cached = 0;
+    bool cpu_modified = false;
+};
+
+class ResyncingRenderer final : public VideoCore::RendererBase {
+public:
+    ResyncingRenderer(Core::Frontend::EmuWindow& window, Tegra::GPU& gpu,
+                      Tegra::MaxwellDeviceMemoryManager& device_memory, DAddr page)
+        : RendererBase(window, nullptr), rasterizer{gpu, device_memory, page} {}
+    void Composite(std::span<const Tegra::FramebufferConfig>) override {}
+    std::vector<u8> GetAppletCaptureBuffer() override {
+        return {};
+    }
+    VideoCore::RasterizerInterface* ReadRasterizer() override {
+        return &rasterizer;
+    }
+    std::string GetDeviceVendor() const override {
+        return "Null";
+    }
+
+    ResyncingRasterizer rasterizer;
+};
+
+}
+
+TEST_CASE("A CPU store a cache resynced under re-marks its page",
+          "[core][entry_writes][tracked_generation]") {
+    ScopedSystemTestContext context;
+    Core::System system;
+    system.Initialize();
+    system.InitializeHost1x();
+    Kernel::KProcess process{system.Kernel()};
+    SCOPE_EXIT { system.Kernel().UnregisterKernelObject(&process); };
+
+    auto& table = process.GetPageTable().GetImpl();
+    table.Resize(39, Core::Memory::YUZU_PAGEBITS);
+    auto& memory = process.GetMemory();
+    memory.SetCurrentPageTable(process);
+    memory.SetGPUDirtyManagers(system.GetGPUDirtyMemoryManager());
+    const auto vaddr = Common::ProcessAddress{RegionBase};
+    memory.MapMemoryRegion(table, vaddr, Core::Memory::YUZU_PAGESIZE,
+                           Common::PhysicalAddress{Core::DramMemoryMap::Base + 0x4000000},
+                           Common::MemoryPermission::ReadWrite, false);
+    memory.Write32(vaddr, 0x11111111);
+
+    auto& device_memory = system.Host1x().MemoryManager();
+    const auto asid = device_memory.RegisterProcess(&memory);
+    const DAddr page = device_memory.Allocate(Core::Memory::YUZU_PAGESIZE);
+    device_memory.Map(page, RegionBase, Core::Memory::YUZU_PAGESIZE, asid);
+    SCOPE_EXIT {
+        device_memory.Unmap(page, Core::Memory::YUZU_PAGESIZE);
+        device_memory.Free(page, Core::Memory::YUZU_PAGESIZE);
+        device_memory.UnregisterProcess(asid);
+    };
+
+    HeadlessWindow window;
+    auto& gpu = system.EmplaceGPUForTest();
+    auto renderer = std::make_unique<ResyncingRenderer>(window, gpu, device_memory, page);
+    auto& rasterizer = renderer->rasterizer;
+    gpu.BindRenderer(std::move(renderer));
+
+    device_memory.UpdatePagesCachedCount(page, Core::Memory::YUZU_PAGESIZE, 1);
+    REQUIRE(table.entries[RegionBase >> Core::Memory::YUZU_PAGEBITS].Type() ==
+            Common::PageType::RasterizerCachedMemory);
+
+    constexpr u32 stored = 0x22222222;
+    const auto store = GENERATE(as<std::string>{}, "Write32", "WriteBlock", "WriteExclusive32");
+    if (store == "Write32") {
+        memory.Write32(vaddr, stored);
+    } else if (store == "WriteBlock") {
+        REQUIRE(memory.WriteBlock(vaddr, &stored, sizeof(stored)));
+    } else {
+        REQUIRE(memory.WriteExclusive32(vaddr, stored, 0x11111111));
+    }
+    INFO(store);
+
+    u32 in_memory = 0;
+    std::memcpy(&in_memory, device_memory.GetPointer<u8>(page), sizeof(in_memory));
+    REQUIRE(in_memory == stored);
+    REQUIRE(rasterizer.reports >= 1);
+    CHECK(rasterizer.cached == 0x11111111);
+    CHECK(rasterizer.cpu_modified);
+    CHECK(rasterizer.reports == 2);
 }

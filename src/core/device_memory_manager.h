@@ -34,6 +34,8 @@ namespace Memory {
 class Memory;
 }
 
+inline std::atomic<u64> g_pages_tracked_generation{};
+
 template <typename DTraits>
 struct DeviceMemoryManagerAllocator;
 

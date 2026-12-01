@@ -812,6 +812,12 @@ const Tegra::GPU& System::GPU() const {
     return *impl->gpu_core;
 }
 
+#if ORCHID_TEST_SEAMS
+Tegra::GPU& System::EmplaceGPUForTest() {
+    return impl->gpu_core.emplace(*this, false, false);
+}
+#endif
+
 void System::InitializeHost1x() {
     impl->host1x_core.emplace(*this);
 }

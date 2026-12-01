@@ -358,10 +358,14 @@ struct Memory::Impl {
             std::memcpy(ptr, reinterpret_cast<u8 const*>(buffer) + offset, copy_amount);
         },
         [&](const Common::ProcessAddress current_vaddr, const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
-            if (!unsafe) {
-                HandleRasterizerWrite(GetInteger(current_vaddr), copy_amount);
+            if (unsafe) {
+                std::memcpy(ptr, reinterpret_cast<u8 const*>(buffer) + offset, copy_amount);
+                return;
             }
+            const u64 generation = TrackedGeneration();
+            HandleRasterizerWrite(GetInteger(current_vaddr), copy_amount);
             std::memcpy(ptr, reinterpret_cast<u8 const*>(buffer) + offset, copy_amount);
+            NoteStoredWrite(GetInteger(current_vaddr), copy_amount, generation);
         });
     }
 
@@ -374,8 +378,10 @@ struct Memory::Impl {
             std::memset(ptr, 0, copy_amount);
         },
         [&](const Common::ProcessAddress current_vaddr, const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
+            const u64 generation = TrackedGeneration();
             HandleRasterizerWrite(GetInteger(current_vaddr), copy_amount);
             std::memset(ptr, 0, copy_amount);
+            NoteStoredWrite(GetInteger(current_vaddr), copy_amount, generation);
         });
     }
 
@@ -805,40 +811,70 @@ struct Memory::Impl {
     template <typename T>
     inline void Write(Common::ProcessAddress vaddr, const T data) noexcept requires(std::is_trivially_copyable_v<T>) {
         const u64 addr = GetInteger(vaddr);
+        bool rasterizer_write = false;
+        u64 generation = 0;
         if (auto const ptr = GetPointerImpl(addr, [addr, data]() {
             static std::atomic<u64> unmapped_writes{};
             if (const u64 count = unmapped_writes.fetch_add(1); count < 1000 || count % 100000 == 0) {
                 LOG_ERROR(HW_Memory, "Unmapped Write{} @ {:#016x} = {:#016x}", sizeof(T) * 8, addr, u64(data));
             }
-        }, [&]() { HandleRasterizerWrite(addr, sizeof(T)); }); ptr) [[likely]]
+        }, [&]() {
+            generation = TrackedGeneration();
+            HandleRasterizerWrite(addr, sizeof(T));
+            rasterizer_write = true;
+        }); ptr) [[likely]] {
             std::memcpy(ptr, &data, sizeof(T));
+            if (rasterizer_write) [[unlikely]] {
+                NoteStoredWrite(addr, sizeof(T), generation);
+            }
+        }
     }
 
     template <typename T>
     bool WriteExclusive(Common::ProcessAddress vaddr, const T data, const T expected) {
+        bool rasterizer_write = false;
+        u64 generation = 0;
         u8* const ptr = GetPointerImpl(
             GetInteger(vaddr),
             [vaddr, data]() {
                 LOG_ERROR(HW_Memory, "Unmapped WriteExclusive{} @ {:#016x} = {:#016x}",
                           sizeof(T) * 8, GetInteger(vaddr), static_cast<u64>(data));
             },
-            [&]() { HandleRasterizerWrite(GetInteger(vaddr), sizeof(T)); });
+            [&]() {
+                generation = TrackedGeneration();
+                HandleRasterizerWrite(GetInteger(vaddr), sizeof(T));
+                rasterizer_write = true;
+            });
         if (ptr) {
-            return Common::AtomicCompareAndSwap(reinterpret_cast<T*>(ptr), data, expected);
+            const bool stored = Common::AtomicCompareAndSwap(reinterpret_cast<T*>(ptr), data, expected);
+            if (stored && rasterizer_write) {
+                NoteStoredWrite(GetInteger(vaddr), sizeof(T), generation);
+            }
+            return stored;
         }
         return true;
     }
 
     bool WriteExclusive128(Common::ProcessAddress vaddr, const u128 data, const u128 expected) {
+        bool rasterizer_write = false;
+        u64 generation = 0;
         u8* const ptr = GetPointerImpl(
             GetInteger(vaddr),
             [vaddr, data]() {
                 LOG_ERROR(HW_Memory, "Unmapped WriteExclusive128 @ {:#016x} = {:#016x}{:016X}",
                           GetInteger(vaddr), static_cast<u64>(data[1]), static_cast<u64>(data[0]));
             },
-            [&]() { HandleRasterizerWrite(GetInteger(vaddr), sizeof(u128)); });
+            [&]() {
+                generation = TrackedGeneration();
+                HandleRasterizerWrite(GetInteger(vaddr), sizeof(u128));
+                rasterizer_write = true;
+            });
         if (ptr) {
-            return Common::AtomicCompareAndSwap(reinterpret_cast<u64*>(ptr), data, expected);
+            const bool stored = Common::AtomicCompareAndSwap(reinterpret_cast<u64*>(ptr), data, expected);
+            if (stored && rasterizer_write) {
+                NoteStoredWrite(GetInteger(vaddr), sizeof(u128), generation);
+            }
+            return stored;
         }
         return true;
     }
@@ -1057,6 +1093,30 @@ struct Memory::Impl {
         // Only once every device alias is flushed (or inside an area flushed after this
         // generation's traps were armed): a disarmed page is read through fastmem without trapping.
         DisarmReadTraps(v_address, size, generation);
+    }
+
+    [[nodiscard]] static u64 TrackedGeneration() noexcept {
+        return Core::g_pages_tracked_generation.load(std::memory_order_relaxed);
+    }
+
+    void NoteStoredWrite(VAddr v_address, size_t size, u64 generation) {
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (TrackedGeneration() == generation) {
+            return;
+        }
+        v_address &= 0xffffffffffffULL;
+        if (!AddressSpaceContains(*current_page_table, v_address, size)) {
+            return;
+        }
+        const u64 first_page = v_address >> YUZU_PAGEBITS;
+        const u64 last_page = (v_address + (std::max<size_t>)(size, 1) - 1) >> YUZU_PAGEBITS;
+        for (u64 page = first_page; page <= last_page; ++page) {
+            if (current_page_table->entries[page].Type() ==
+                Common::PageType::RasterizerCachedMemory) {
+                HandleRasterizerWrite(v_address, size);
+                return;
+            }
+        }
     }
 
     void HandleRasterizerWrite(VAddr v_address, size_t size) {

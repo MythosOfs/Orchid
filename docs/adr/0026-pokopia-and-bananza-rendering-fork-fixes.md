@@ -57,3 +57,20 @@ adapt them to Orchid. Rows that main already covers, or that would do harm, are 
   a CPU read's flush and for a fence download without the calls. The list page copies and the
   eviction download have no unit route; they call the same barrier after the same kind of copy.
   Takoroka/Eglantine `ff6a6ac471`, idea from zortos293's Lichii fork (`aa3173300`).
+- A CPU store to GPU-cached memory marks its pages before it stores (`HandleRasterizerWrite` in
+  `Write`, `WriteBlockImpl`, `ZeroBlock`, `WriteExclusive`, `WriteExclusive128`). A cache that
+  untracks the pages in that mark (`RasterizerVulkan::OnCPUWrite` -> `texture_cache.WriteMemory`)
+  and tracks them again before the store reads the old bytes and treats the pages as clean, so
+  the stored bytes never reach it. Tracking a page again bumps `g_pages_tracked_generation`
+  (`device_memory_manager.h:37`, bumped at `device_memory_manager.inc:725` after a positive
+  `UpdatePagesCachedCountNoLock`); each store reads the generation before its mark and
+  `NoteStoredWrite` (`memory.cpp:1102`) marks again after the store when it changed and a page of
+  the store is cached again. Both sides use seq_cst fences: either the cache's read sees the store
+  or the store's check sees the bump. Exclusive stores mark again only when the compare-and-swap
+  stored. The `[tracked_generation]` test drives `Memory::Write32`, `WriteBlock` and
+  `WriteExclusive32` through `HandleRasterizerWrite`, `GPU::OnCPUWrite` and a rasterizer that
+  resyncs the page inside its first report; it goes red without the second mark. The fork's
+  `marked_again` counter and its `LOG_INFO` are dropped (diagnostics only); the
+  `GpuTrace::NoteCpuWrite` lines around the stores are fork context main does not have. The test reaches
+  `system.GPU()` through `System::EmplaceGPUForTest`, built only with `ORCHID_TEST_SEAMS`.
+  BuildCraft-Team/lichii-dusk `073ee46ee3` (Mr-Tb), a port of zortos293/Lichii PR #1829.

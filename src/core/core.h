@@ -20,6 +20,7 @@
 #include "core/file_sys/vfs/vfs_types.h"
 #include "core/hle/service/os/event.h"
 #include "core/hle/service/kernel_helpers.h"
+#include "core/test_seam_config.h"
 
 namespace Core::Frontend {
 class EmuWindow;
@@ -260,6 +261,10 @@ public:
 
     /// Gets a mutable reference to the GPU interface
     [[nodiscard]] Tegra::GPU& GPU();
+
+#if ORCHID_TEST_SEAMS
+    Tegra::GPU& EmplaceGPUForTest();
+#endif
 
     /// Gets an immutable reference to the GPU interface.
     [[nodiscard]] const Tegra::GPU& GPU() const;

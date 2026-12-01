@@ -271,7 +271,7 @@ public:
 
     /// Update bound render targets and upload memory if necessary
     /// @param is_clear True when the render targets are being used for clears
-    void UpdateRenderTargets(bool is_clear);
+    void UpdateRenderTargets(bool is_clear, u32 clear_layers = 1);
 
     /// Find a framebuffer with the currently bound render targets
     /// UpdateRenderTargets should be called before this
@@ -549,7 +549,11 @@ private:
         ImageId, const ImageViewInfo& view_info);
 
     /// Returns true if the current clear parameters clear the whole image of a given image view
-    [[nodiscard]] bool IsFullClear(ImageViewId id);
+    [[nodiscard]] bool IsFullClear(ImageViewId id, u32 slot);
+
+    static constexpr u32 ClearDepthSlot = NUM_RT;
+    static constexpr u32 ClearAnySlot = ~0U;
+    [[nodiscard]] bool ClearWritesTarget(PixelFormat format, GPUVAddr gpu_addr, u32 slot) const;
 
     [[nodiscard]] bool ClearCovers(u32 width, u32 height) const;
 
@@ -610,6 +614,7 @@ private:
     /// True while a clear binds its render targets (UpdateRenderTargets(true)), so JoinImages can
     /// skip the upload of a new target the clear overwrites whole.
     bool clearing_render_targets = false;
+    u32 clear_layer_count = 1;
     bool is_rescaling = false;
     u64 total_used_memory = 0;
     u64 minimum_memory;

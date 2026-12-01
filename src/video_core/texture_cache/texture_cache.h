@@ -992,7 +992,7 @@ bool TextureCache<P>::WritesDepthStencil() const {
 }
 
 template <class P>
-void TextureCache<P>::UpdateRenderTargets(bool is_clear) {
+void TextureCache<P>::UpdateRenderTargets(bool is_clear, u32 clear_layers) {
     using namespace VideoCommon::Dirty;
     struct ClearingScope {
         bool& flag;
@@ -1001,15 +1001,17 @@ void TextureCache<P>::UpdateRenderTargets(bool is_clear) {
         }
     } clearing_scope{clearing_render_targets};
     clearing_render_targets = is_clear;
+    clear_layer_count = clear_layers;
     auto& flags = maxwell3d->dirty.flags;
     if (!flags[Dirty::RenderTargets]) {
         for (size_t index = 0; index < NUM_RT; ++index) {
             ImageViewId& color_buffer_id = render_targets.color_buffer_ids[index];
-            PrepareImageView(color_buffer_id, true, is_clear && IsFullClear(color_buffer_id));
+            PrepareImageView(color_buffer_id, true,
+                             is_clear && IsFullClear(color_buffer_id, static_cast<u32>(index)));
         }
         const ImageViewId depth_buffer_id = render_targets.depth_buffer_id;
         PrepareImageView(depth_buffer_id, is_clear || WritesDepthStencil(),
-                         is_clear && IsFullClear(depth_buffer_id));
+                         is_clear && IsFullClear(depth_buffer_id, ClearDepthSlot));
         return;
     }
 
@@ -1023,12 +1025,13 @@ void TextureCache<P>::UpdateRenderTargets(bool is_clear) {
 
     for (size_t index = 0; index < NUM_RT; ++index) {
         ImageViewId& color_buffer_id = render_targets.color_buffer_ids[index];
-        PrepareImageView(color_buffer_id, true, is_clear && IsFullClear(color_buffer_id));
+        PrepareImageView(color_buffer_id, true,
+                         is_clear && IsFullClear(color_buffer_id, static_cast<u32>(index)));
     }
     const ImageViewId depth_buffer_id = render_targets.depth_buffer_id;
 
     PrepareImageView(depth_buffer_id, is_clear || WritesDepthStencil(),
-                     is_clear && IsFullClear(depth_buffer_id));
+                     is_clear && IsFullClear(depth_buffer_id, ClearDepthSlot));
 
     rt_active_mask = 0;
     rt_image_id = {};
@@ -3346,7 +3349,7 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
         }
         const auto& regs = maxwell3d->regs;
         const auto& surface = regs.clear_surface;
-        if (surface.layer != 0 || surface.RT >= NUM_RT) {
+        if (surface.RT >= NUM_RT) {
             return false;
         }
         // Multi-layer clear macros derive their layer count from this target, even for
@@ -3373,24 +3376,7 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
             (regs.zeta_size.width < width || regs.zeta_size.height < height)) {
             return false;
         }
-        const bool is_depth_target = regs.zeta_enable && regs.zeta.Address() == gpu_addr;
-        const bool full_stencil = surface.S && regs.stencil_front_mask == 0xFF;
-        switch (VideoCore::Surface::GetFormatType(new_info.format)) {
-        case VideoCore::Surface::SurfaceType::ColorTexture: {
-            const u32 index = surface.RT;
-            return surface.R && surface.G && surface.B && surface.A && index < NUM_RT &&
-                   index < regs.rt_control.count && regs.rt_control.Map(index) == index &&
-                   regs.rt[index].Address() == gpu_addr;
-        }
-        case VideoCore::Surface::SurfaceType::Depth:
-            return is_depth_target && surface.Z;
-        case VideoCore::Surface::SurfaceType::Stencil:
-            return is_depth_target && full_stencil;
-        case VideoCore::Surface::SurfaceType::DepthStencil:
-            return is_depth_target && surface.Z && full_stencil;
-        default:
-            return false;
-        }
+        return ClearWritesTarget(new_info.format, gpu_addr, ClearAnySlot);
     };
     if (overwritten_by_clear()) {
         // Stays CpuModified: UpdateRenderTargets' PrepareImage drops the upload only when
@@ -4824,18 +4810,48 @@ bool TextureCache<P>::ClearCovers(u32 width, u32 height) const {
 }
 
 template <class P>
-bool TextureCache<P>::IsFullClear(ImageViewId id) {
+bool TextureCache<P>::IsFullClear(ImageViewId id, u32 slot) {
     if (!id) {
         return true;
     }
     const ImageViewBase& image_view = slot_image_views[id];
     const ImageBase& image = slot_images[image_view.image_id];
     const Extent3D size = image_view.size;
-    if (image.info.resources.levels > 1 || image.info.resources.layers > 1) {
-        // Images with multiple resources can't be cleared in a single call
+    if (image.info.resources.levels > 1 || image.info.resources.layers > 1 ||
+        image.info.type == ImageType::e3D) {
         return false;
     }
-    return ClearCovers(size.width, size.height);
+    return ClearCovers(size.width, size.height) &&
+           ClearWritesTarget(image.info.format, image_view.gpu_addr, slot);
+}
+
+template <class P>
+bool TextureCache<P>::ClearWritesTarget(PixelFormat format, GPUVAddr gpu_addr, u32 slot) const {
+    const auto& regs = maxwell3d->regs;
+    const auto& surface = regs.clear_surface;
+    if (surface.layer != 0 || clear_layer_count == 0) {
+        return false;
+    }
+    const bool depth_slot = slot == ClearDepthSlot || slot == ClearAnySlot;
+    const bool is_depth_target = depth_slot && regs.zeta_enable && regs.zeta.Address() == gpu_addr;
+    const bool full_stencil = surface.S && (regs.stencil_front_mask & 0xFF) == 0xFF;
+    switch (VideoCore::Surface::GetFormatType(format)) {
+    case VideoCore::Surface::SurfaceType::ColorTexture: {
+        const u32 index = surface.RT;
+        return surface.R && surface.G && surface.B && surface.A &&
+               (slot == ClearAnySlot || slot == index) && index < NUM_RT &&
+               index < regs.rt_control.count && regs.rt_control.Map(index) == index &&
+               regs.rt[index].Address() == gpu_addr;
+    }
+    case VideoCore::Surface::SurfaceType::Depth:
+        return is_depth_target && surface.Z;
+    case VideoCore::Surface::SurfaceType::Stencil:
+        return is_depth_target && full_stencil;
+    case VideoCore::Surface::SurfaceType::DepthStencil:
+        return is_depth_target && surface.Z && full_stencil;
+    default:
+        return false;
+    }
 }
 
 template <class P>

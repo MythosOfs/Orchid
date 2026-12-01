@@ -302,11 +302,25 @@ struct TextureCacheTestAccess {
         return image_id;
     }
 
-    static bool IsFullClear(Cache& cache, ImageId image_id) {
+    static bool IsFullClear(Cache& cache, ImageId image_id, u32 slot) {
         ImageBase& image = cache.slot_images[image_id];
         const ImageViewInfo info{ImageViewType::e2D, image.info.format};
         return cache.IsFullClear(cache.slot_image_views.insert(cache.runtime, info, image_id, image,
-                                                               cache.slot_images));
+                                                               cache.slot_images),
+                                 slot);
+    }
+
+    static ImageViewId View(Cache& cache, ImageId image_id, ImageViewType type) {
+        return cache.FindOrEmplaceImageView(
+            image_id, ImageViewInfo{type, cache.slot_images[image_id].info.format});
+    }
+
+    static void ClearBound(Cache& cache, const std::array<ImageViewId, NUM_RT>& colors,
+                           ImageViewId depth, u32 layers) {
+        cache.render_targets.color_buffer_ids = colors;
+        cache.render_targets.depth_buffer_id = depth;
+        cache.maxwell3d->dirty.flags[Dirty::RenderTargets] = false;
+        cache.UpdateRenderTargets(true, layers);
     }
 
     static void MarkUnwrittenSparse(Cache& cache, ImageId image_id) {
@@ -653,17 +667,122 @@ TEST_CASE("IsFullClear needs the render area to reach the whole image",
     regs.clear_control.use_scissor.Assign(0);
     regs.surface_clip.width.Assign(64);
     regs.surface_clip.height.Assign(32);
-    CHECK(VideoCommon::TextureCacheTestAccess::IsFullClear(fixture.cache, image_id));
+    regs.rt_control.count.Assign(1);
+    regs.rt[0].address_low = 0x200000;
+    regs.clear_surface.raw = 0;
+    regs.clear_surface.R.Assign(1);
+    regs.clear_surface.G.Assign(1);
+    regs.clear_surface.B.Assign(1);
+    regs.clear_surface.A.Assign(1);
+    CHECK(VideoCommon::TextureCacheTestAccess::IsFullClear(fixture.cache, image_id, 0));
 
     regs.surface_clip.width.Assign(32);
     regs.surface_clip.height.Assign(16);
-    CHECK_FALSE(VideoCommon::TextureCacheTestAccess::IsFullClear(fixture.cache, image_id));
+    CHECK_FALSE(VideoCommon::TextureCacheTestAccess::IsFullClear(fixture.cache, image_id, 0));
     regs.surface_clip.width.Assign(32);
     regs.surface_clip.height.Assign(32);
-    CHECK_FALSE(VideoCommon::TextureCacheTestAccess::IsFullClear(fixture.cache, image_id));
+    CHECK_FALSE(VideoCommon::TextureCacheTestAccess::IsFullClear(fixture.cache, image_id, 0));
     regs.surface_clip.width.Assign(64);
     regs.surface_clip.height.Assign(16);
-    CHECK_FALSE(VideoCommon::TextureCacheTestAccess::IsFullClear(fixture.cache, image_id));
+    CHECK_FALSE(VideoCommon::TextureCacheTestAccess::IsFullClear(fixture.cache, image_id, 0));
+}
+
+TEST_CASE("TextureCache: a clear drops the guest data only of the targets it writes",
+          "[video_core][texture_cache][clear]") {
+    using Access = VideoCommon::TextureCacheTestAccess;
+    using VideoCommon::ImageViewType;
+    struct UploadRecorder : ContentObserver {
+        void Uploaded(TestImage& image) override {
+            uploads.insert(image.gpu_addr);
+        }
+        void Copied() override {}
+        std::multiset<GPUVAddr> uploads;
+    } recorder;
+    content_observer = &recorder;
+    SCOPE_EXIT {
+        content_observer = nullptr;
+    };
+    Fixture f;
+    f.CreateChannels();
+    f.cache.BindToChannel(1);
+    constexpr GPUVAddr color0 = 0x200000, color1 = 0x210000, depth = 0x220000, volume = 0x230000;
+    f.memory.Map(color0, 0x100000, 0x40000, Tegra::PTEKind::PITCH, false);
+    auto& regs = f.channel.payload->maxwell_3d.regs;
+    regs.clear_control.use_scissor.Assign(0);
+    regs.surface_clip.width.Assign(64);
+    regs.surface_clip.height.Assign(32);
+    regs.rt_control.count.Assign(2);
+    regs.rt_control.target0.Assign(0);
+    regs.rt_control.target1.Assign(1);
+    regs.rt[0].address_low = static_cast<u32>(color0);
+    regs.rt[1].address_low = static_cast<u32>(color1);
+    regs.zeta_enable = 1;
+    regs.zeta.address_low = static_cast<u32>(depth);
+    regs.stencil_front_mask = 0xFF;
+    regs.clear_surface.raw = 0;
+    regs.clear_surface.R.Assign(1);
+    regs.clear_surface.G.Assign(1);
+    regs.clear_surface.B.Assign(1);
+    regs.clear_surface.A.Assign(1);
+
+    auto depth_info = MakeImageInfo();
+    depth_info.format = VideoCore::Surface::PixelFormat::D32_FLOAT;
+    const auto register_view = [&](const VideoCommon::ImageInfo& info, GPUVAddr gpu_addr,
+                                   ImageViewType type) {
+        const auto id = Access::Register(f.cache, info, gpu_addr, 0x100000 + (gpu_addr - color0));
+        return Access::View(f.cache, id, type);
+    };
+    const auto color0_view = register_view(MakeImageInfo(), color0, ImageViewType::e2D);
+    const auto color1_view = register_view(MakeImageInfo(), color1, ImageViewType::e2D);
+    const auto depth_view = register_view(depth_info, depth, ImageViewType::e2D);
+    const auto clear = [&](u32 layers = 1) {
+        Access::ClearBound(f.cache, {color0_view, color1_view}, depth_view, layers);
+        return recorder.uploads;
+    };
+    using Uploads = std::multiset<GPUVAddr>;
+
+    SECTION("a clear of target 0 keeps target 1 and the depth target") {
+        CHECK(clear() == Uploads{color1, depth});
+    }
+    SECTION("a clear of target 1 keeps target 0 and the depth target") {
+        regs.clear_surface.RT.Assign(1);
+        CHECK(clear() == Uploads{color0, depth});
+    }
+    SECTION("a clear with a masked channel keeps every target") {
+        regs.clear_surface.A.Assign(0);
+        CHECK(clear() == Uploads{color0, color1, depth});
+    }
+    SECTION("a depth clear keeps the colour targets") {
+        regs.clear_surface.raw = 0;
+        regs.clear_surface.Z.Assign(1);
+        CHECK(clear() == Uploads{color0, color1});
+    }
+    SECTION("a clear from layer 1 or of no layer keeps every target") {
+        regs.clear_surface.layer.Assign(1);
+        CHECK(clear() == Uploads{color0, color1, depth});
+        recorder.uploads.clear();
+        regs.clear_surface.layer.Assign(0);
+        Access::SetFlag(f.cache, f.cache.GetImageView(color0_view).image_id,
+                        VideoCommon::ImageFlagBits::CpuModified);
+        CHECK(clear(0) == Uploads{color0});
+    }
+    SECTION("a target bound at two slots is kept when the clear names the second") {
+        regs.rt[1].address_low = static_cast<u32>(color0);
+        regs.clear_surface.RT.Assign(1);
+        regs.zeta_enable = 0;
+        Access::ClearBound(f.cache, {color0_view, color0_view}, {}, 1);
+        CHECK(recorder.uploads == Uploads{color0});
+    }
+    SECTION("a 3D target is kept") {
+        auto info = MakeImageInfo();
+        info.type = VideoCommon::ImageType::e3D;
+        info.size.depth = 4;
+        const auto volume_view = register_view(info, volume, ImageViewType::e3D);
+        regs.rt[0].address_low = static_cast<u32>(volume);
+        regs.zeta_enable = 0;
+        Access::ClearBound(f.cache, {volume_view}, {}, 1);
+        CHECK(recorder.uploads == Uploads{volume});
+    }
 }
 
 TEST_CASE("TextureCache: a join drops a GPU-written unwritten sparse image without an assert",

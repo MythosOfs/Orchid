@@ -22,3 +22,15 @@ adapt them to Orchid. Rows that main already covers, or that would do harm, are 
   `ReportUnimplementedFunction` already returns before `UNIMPLEMENTED_MSG` when auto-stub answers,
   `service.cpp:192-200`) and the nx2:camera 23-word request dump with guest pc/lr, which is
   diagnostics only.
+- A clear invalidates a bound target (skips its upload from guest memory) only when it writes that
+  target: `IsFullClear(view, slot)` adds `ClearWritesTarget` to the area check (`texture_cache.h`).
+  The clear must start at layer 0 and write at least one layer (`UpdateRenderTargets(true,
+  layer_count)` from both rasterizers), name the colour slot with R, G, B and A, or be a Z clear for
+  a depth target, an S clear with the low 8 bits of the stencil mask set for a stencil target, or
+  both for a combined one. 3D targets are never invalidated: a clear writes only the bound slices.
+  Before, a clear of colour target 0 dropped target 1's and the depth target's guest data. The
+  JoinImages check for a new target overwritten by a clear uses the same rule by address
+  (`ClearAnySlot`), so its stencil mask check now ignores the bits above 8 like the hardware.
+  danieljesus/Lichii `f29e0ce7d7`. Not ported: the fork's `NoteClearedWhole`/`ClearWritesWhole`,
+  which main does not have, and its separate `clear_targets.h` (the rule is one member of the
+  texture cache here).

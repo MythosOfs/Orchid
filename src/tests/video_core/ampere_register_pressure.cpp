@@ -319,6 +319,37 @@ TEST_CASE("Ampere register shadowing covers TEX with a uniform handle",
     CheckSpan(With(volume, 87, 2, 3), 32, 2);
 }
 
+TEST_CASE("Ampere register shadowing covers the whole span of a uniform handle TEX",
+          "[video_core][ampere][pressure]") {
+    constexpr Instruction lod{{0x08047f60, 0x30000410, 0x0d9e0f0a, 0}};
+    const auto lowered = [](const Instruction& texture) {
+        return LowerToMaxwell(std::vector<Instruction>{HandleShift, texture, Exit});
+    };
+    const auto unshadowed = lowered(With(lod, 24, 20));
+    const auto below = lowered(With(lod, 24, 214));
+    CHECK(static_cast<bool>(below));
+    CHECK(below.instructions.size() == unshadowed.instructions.size());
+    const auto zero = lowered(With(lod, 32, 255));
+    INFO(zero.error);
+    CHECK(static_cast<bool>(zero));
+    CHECK(zero.instructions.size() == unshadowed.instructions.size());
+    const auto straddling = lowered(With(lod, 24, 215));
+    CHECK(straddling.error == "native register shadowing mode");
+    const auto second = lowered(With(With(lod, 72, 15, 4), 64, 215));
+    CHECK(second.error == "native register shadowing mode");
+    CHECK(static_cast<bool>(lowered(With(With(lod, 72, 7, 4), 64, 215))));
+
+    for (const Instruction captured : {
+             Instruction{{0x1c1c7f60, 0x500004eb, 0x089e07eb, 0x000f4200}},
+             Instruction{{0x26267f60, 0x500004f3, 0x089e07f3, 0x000f4200}},
+             Instruction{{0x16167f60, 0x500004ea, 0x089e07ea, 0x000f4200}},
+         }) {
+        const auto kirby = lowered(captured);
+        INFO(kirby.error);
+        CHECK(static_cast<bool>(kirby));
+    }
+}
+
 TEST_CASE("Ampere IMAD negates a constant buffer addend", "[video_core][ampere]") {
     // IMAD R1, R2, R3, -c[0x3][0x10].
     constexpr Instruction multiply{{0x02017624, 0x80c00400, 0x078e0003, 0}};

@@ -146,6 +146,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code, bool geo
             if (reg >= (uses_uniform_bank ? 216U : 246U) && reg < 255) requires_shadow = true;
             else if (reg < 255) highest_source = std::max(highest_source, reg);
         }
+        requires_shadow |= opcode == 0xf60;
         RegisterPressure pressure{insn, {}, {}};
         if (requires_shadow) {
             // Only with the uniform bank: R216 is quartet aligned, R246 is not. Borrowed quartets

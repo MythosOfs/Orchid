@@ -447,6 +447,16 @@ source and author in its message.
   (kurebeyashi-noah: `c03600de70`), [atmanli/Lichii](https://github.com/atmanli/Lichii)
   (atmanli: `5fcc5329d0`) and [SoyMoikas/Eglantine](https://github.com/SoyMoikas/Eglantine)
   (SoyMoikas: `b291757872`).
+- Pokopia and Donkey Kong Bananza rendering fixes of the fork-scan item 24 (unwritten sparse
+  overlaps, clears that keep other bound targets, written pointer-array slots, host-visible
+  buffer downloads, CPU stores racing page tracking):
+  [dscx/Eglantine](https://github.com/dscx/Eglantine) (diamond3500: `7b0d9d20a3`),
+  [danieljesus/Lichii](https://github.com/danieljesus/Lichii) (danieljesus: `f29e0ce7d7`),
+  [myshadowww/Lichii](https://github.com/myshadowww/Lichii) (RomainROCH: `fe508021dc`),
+  [Takoroka/Eglantine](https://github.com/Takoroka/Eglantine) (Takoroka: `ff6a6ac471`, idea from
+  zortos293's Lichii `aa3173300`) and
+  [BuildCraft-Team/lichii-dusk](https://github.com/BuildCraft-Team/lichii-dusk) (Mr-Tb:
+  `073ee46ee3`, a port of zortos293/Lichii PR #1829).
 - Bounded argument copies in the profile select applet:
   [atmanli/Lichii](https://github.com/atmanli/Lichii) (Luke Evanson, GoatTech-42: `c3572f09a`).
 

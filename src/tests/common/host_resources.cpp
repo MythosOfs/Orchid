@@ -3,6 +3,10 @@
 
 #include <vector>
 
+#ifdef __linux__
+#include <malloc.h>
+#endif
+
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/common_types.h"
@@ -29,6 +33,9 @@ TEST_CASE("DescribeHostResources names what a host can run out of", "[common][me
 
 #if defined(__linux__) || defined(_WIN32)
 TEST_CASE("QueryHostResources follows the memory the process takes", "[common][memory]") {
+#ifdef __linux__
+    malloc_trim(0);
+#endif
     const Common::HostResources before = Common::QueryHostResources();
     REQUIRE(before.process_resident > 1_MiB);
 

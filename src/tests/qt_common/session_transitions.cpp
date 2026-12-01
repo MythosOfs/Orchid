@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <clocale>
 #include <functional>
 #include <future>
 #include <memory>
@@ -33,6 +34,10 @@ struct App {
     char name[6] = "tests";
     char* argv[2] = {name, nullptr};
     QCoreApplication app{argc, argv};
+
+    App() {
+        std::setlocale(LC_ALL, "C");
+    }
 };
 
 void Post(QObject* receiver, std::function<void()> action) {

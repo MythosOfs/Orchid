@@ -1,17 +1,19 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include <vector>
-
-#ifdef __linux__
-#include <malloc.h>
-#endif
+#include <cstring>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/common_types.h"
 #include "common/literals.h"
 #include "common/memory_detect.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#elif defined(__linux__)
+#include <sys/mman.h>
+#endif
 
 using namespace Common::Literals;
 
@@ -32,16 +34,42 @@ TEST_CASE("DescribeHostResources names what a host can run out of", "[common][me
 }
 
 #if defined(__linux__) || defined(_WIN32)
-TEST_CASE("QueryHostResources follows the memory the process takes", "[common][memory]") {
-#ifdef __linux__
-    malloc_trim(0);
+namespace {
+struct FreshPages {
+    static constexpr size_t size = 64_MiB;
+#ifdef _WIN32
+    u8* data =
+        static_cast<u8*>(VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    ~FreshPages() {
+        VirtualFree(data, 0, MEM_RELEASE);
+    }
+    bool Mapped() const {
+        return data != nullptr;
+    }
+#else
+    u8* data = static_cast<u8*>(
+        mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    ~FreshPages() {
+        if (Mapped()) {
+            munmap(data, size);
+        }
+    }
+    bool Mapped() const {
+        return data != MAP_FAILED;
+    }
 #endif
+};
+} // namespace
+
+TEST_CASE("QueryHostResources follows the memory the process takes", "[common][memory]") {
     const Common::HostResources before = Common::QueryHostResources();
     REQUIRE(before.process_resident > 1_MiB);
 
-    const std::vector<u8> block(64_MiB, u8{1}); // written, so it is resident too
+    const FreshPages block;
+    REQUIRE(block.Mapped());
+    std::memset(block.data, 1, FreshPages::size);
     const Common::HostResources after = Common::QueryHostResources();
-    REQUIRE(block.back() == 1);
+    REQUIRE(block.data[FreshPages::size - 1] == 1);
     REQUIRE(after.process_resident >= before.process_resident + 48_MiB);
     REQUIRE(after.process_resident <= before.process_resident + 256_MiB);
 #ifdef _WIN32

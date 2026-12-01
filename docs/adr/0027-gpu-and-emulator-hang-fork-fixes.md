@@ -65,9 +65,14 @@ red (or hangs under `timeout`) on main through the same route.
     elsewhere and from passing a fresh `CurrentTick()` in place of the tick taken before the
     geometry bind (review R2).
   - Diagnostics, off by default: `EDEN_NX2_DESCRIPTOR_FRAME_BYTES` sets the ring's frame size and
-    `EDEN_NX2_NO_PUSH_DESCRIPTORS` drops `VK_KHR_push_descriptor`, so every graphics pipeline takes
-    the ring. Together they force rollover on lavapipe, where push descriptors otherwise keep the
-    ring unused. With debug logging the draw path logs the ring per pipeline and each rebind.
+    `EDEN_NX2_NO_PUSH_DESCRIPTORS` drops `VK_KHR_push_descriptor` and sets the buffer-device-address
+    flag, so every graphics pipeline takes the ring. Together they force rollover on lavapipe. With
+    debug logging the draw path logs the ring per pipeline and each rebind.
+  - Without that env the ring is never built: `extensions.buffer_device_address` is set only for
+    instances below Vulkan 1.2 (`FEATURE_EXTENSION` in `GetSuitability`), so
+    `DescriptorBufferRing` returns before creating chunks on every current driver. The R2 lavapipe
+    pair with push descriptors off logged no ring pipeline on either build. The rebind order
+    therefore guards a path that only the diagnostic env reaches today.
   - Not ported: the fork's FSR 4 state reset and cooperative-matrix flag. Main has neither.
   - Not ported: the boot log line, which is cosmetic.
   - Open, a known gap on a supported setting: the compute half (bind descriptors right before the

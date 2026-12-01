@@ -666,6 +666,43 @@ TEST_CASE("IsFullClear needs the render area to reach the whole image",
     CHECK_FALSE(VideoCommon::TextureCacheTestAccess::IsFullClear(fixture.cache, image_id));
 }
 
+TEST_CASE("TextureCache: a join drops a GPU-written unwritten sparse image without an assert",
+          "[video_core][texture_cache][sparse]") {
+    using Access = VideoCommon::TextureCacheTestAccess;
+    using VideoCommon::ImageFlagBits;
+    const bool old_debug_asserts = Settings::values.use_debug_asserts.GetValue();
+    SCOPE_EXIT {
+        Settings::values.use_debug_asserts.SetValue(old_debug_asserts);
+    };
+    Settings::values.use_debug_asserts.SetValue(true);
+    Fixture f;
+    f.CreateChannels();
+    f.cache.BindToChannel(1);
+    constexpr GPUVAddr gpu_addr = 0x400000;
+    constexpr DAddr device_addr = 0x100000;
+    f.memory.Map(gpu_addr, device_addr, 0x10000, Tegra::PTEKind::PITCH, false);
+
+    f.runtime.created_image_flags = ImageFlagBits::UnwrittenSparse;
+    const auto unwritten = Access::FindOrInsert(f.cache, MakeImageInfo(), gpu_addr);
+    f.runtime.created_image_flags = {};
+    REQUIRE(Access::HasFlag(f.cache, unwritten, ImageFlagBits::UnwrittenSparse));
+    f.cache.WriteMemory(device_addr, 0x100);
+    REQUIRE(Access::HasFlag(f.cache, unwritten, ImageFlagBits::Remapped));
+    f.cache.MarkModification(unwritten);
+    REQUIRE(Access::HasFlag(f.cache, unwritten, ImageFlagBits::GpuModified));
+
+    auto taller = MakeImageInfo();
+    taller.size.height = 64;
+    const auto joined = Access::FindOrInsert(f.cache, taller, gpu_addr);
+    REQUIRE(joined);
+    size_t registered = 0;
+    Access::ForEachRegistered(f.cache, [&](auto& image) {
+        ++registered;
+        CHECK(image.info.size.height == 64);
+    });
+    CHECK(registered == 1);
+}
+
 TEST_CASE("TextureCache: WriteDmaCopy marks destination images the copy actually covers",
           "[video_core][texture_cache][dma_copy]") {
     using Access = VideoCommon::TextureCacheTestAccess;

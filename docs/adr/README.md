@@ -27,3 +27,4 @@ Decisions and facts the code cannot show. Code in `src/` carries no comments ([0
 | [0023](0023-cubeb-recovery-clock-and-watchdog-test-seam.md) | Cubeb recovery clock and the watchdog test seam |
 | [0024](0024-reactive-flushing-per-title.md) | Titles that keep reactive flushing on instead of read traps (Yoshi, Kirby, Pokopia) |
 | [0025](0025-kirby-air-riders-shader-and-macro-fork-fixes.md) | Iterative storage-buffer walks, uniform TEX register spans, warp ordering of shared stores, back-to-back macro calls |
+| [0026](0026-pokopia-and-bananza-rendering-fork-fixes.md) | Pokopia and Bananza rendering fixes from the fork scan (sparse joins, clears, downloads, storage pointers, passthrough outputs) |

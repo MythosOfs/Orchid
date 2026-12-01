@@ -517,7 +517,13 @@ TEST_CASE("Vulkan graphics draws allocate descriptors and recheck geometry only 
     CHECK(count("AllocateDrawDescriptorsThenRebindGeometry(") == 1);
     CHECK(count("descriptor_buffer_ring.Allocate(") == 0);
     CHECK(count("RebindHostGeometryBuffersIfSubmitted(") == 0);
+    CHECK(count("CurrentTick()") == 1);
+    const auto configure =
+        FunctionBody(graphics, "bool GraphicsPipeline::ConfigureImpl(bool is_indexed)");
+    RequireBefore(configure, "const u64 geometry_tick = scheduler.CurrentTick();",
+                  {"BindHostGeometryBuffers("});
     const auto draw = FunctionBody(graphics, "bool GraphicsPipeline::ConfigureDraw(");
+    CHECK(draw.find("is_indexed, geometry_tick,") != std::string_view::npos);
     RequireBefore(draw, "AllocateDrawDescriptorsThenRebindGeometry(",
                   {"RequestRenderpass(", "scheduler.Record("});
 }

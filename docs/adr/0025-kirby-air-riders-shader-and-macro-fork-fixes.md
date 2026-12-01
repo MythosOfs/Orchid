@@ -29,8 +29,11 @@ fixed each of these; the ports below adapt them to Orchid.
   (`native register shadowing mode`), which knows the full spans for every `0xf60` form, and the
   outcome (the program is not lowered) stays the same. It also runs the operand analysis for every
   `0xf60` at translation time; `[pressure]` shows the same instruction count for a span below R216,
-  not identical output. FrsrG/Lichii `d00b8e5a74`, reduced to `0xf60`: main already sends
-  `0xb60`/`0x361` through the check. The commit message of `535153a271` overstates this (it says
+  not identical output. FrsrG/Lichii `d00b8e5a74`, reduced to `0xf60`. `0xb60`/`0x361` still go
+  through the shadow check only when a scanned base register is at R216 or above; their other
+  spans are protected by the bounds checks in their ordinary emission (`lower_to_maxwell.h`, case
+  `0xb60`: sources, destinations and split destination against the same R216 limit, even register
+  pairs below R248 on the array depth-compare path). The commit message of `535153a271` overstates this (it says
   such a span was neither shadowed nor rejected).
 - Every guest shared store (`STS`) is followed by a subgroup `OpMemoryBarrier` with acquire-release
   workgroup semantics. NVIDIA guest code reads words another lane of its warp stored without a
@@ -44,10 +47,14 @@ fixed each of these; the ports below adapt them to Orchid.
   `b291757872`.
 - On the split front, a command-list entry that holds exactly one draw record is taken as the
   indirect argument of a pending draw macro without reading its GPU-written words
-  (`FrontTakesIndirectParameters`). That holds only when the entry continues the macro's argument
-  method (call method + 1) without incrementing; an incrementing run that reaches the next method
-  writes another macro's call, and its GPU-written words are read as usual. `[macro_calls]` runs
-  both cases through the real `DmaPusher` and split front.
+  (`FrontTakesIndirectParameters`). That holds only when the entry stays without incrementing on
+  the macro's call or argument method. A write to the call method of the running macro is one
+  more parameter of the same call on both the front and the back (`StartsAnotherMacro` excludes
+  it, as the SoyMoikas port does), so a non-incrementing run on the call method feeds the record
+  to the same draw macro, as before the split-front change. An incrementing run that reaches the
+  next method writes another macro's call, and its GPU-written words are read as usual.
+  `[macro_calls]` runs the increase-once, non-incrementing and incrementing forms through the real
+  `DmaPusher` and split front.
 
 ## Deferred
 

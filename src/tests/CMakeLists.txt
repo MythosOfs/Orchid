@@ -92,6 +92,7 @@ add_executable(tests
     core/program_metadata.cpp
     core/vfs_vector.cpp
     core/ips_switch.cpp
+    core/profile_select_settings.cpp
     core/vfs_real.cpp
     core/nvnflinger_fence.cpp
     core/partition_filesystem.cpp

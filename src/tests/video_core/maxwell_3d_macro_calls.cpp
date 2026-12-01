@@ -195,19 +195,19 @@ FrontMacroResult RunDrawMacroSplitAcrossEntries(Tegra::SubmissionMode mode) {
 }
 }
 
-TEST_CASE("A draw macro's record entry after an increase-once call is drawn indirectly",
+TEST_CASE("A draw macro's record entry that stays on its call or argument method is drawn indirectly",
           "[video_core][macro_calls]") {
-    const auto result = RunDrawMacroSplitAcrossEntries(Tegra::SubmissionMode::IncreaseOnce);
+    const auto mode =
+        GENERATE(Tegra::SubmissionMode::IncreaseOnce, Tegra::SubmissionMode::NonIncreasing);
+    CAPTURE(mode);
+    const auto result = RunDrawMacroSplitAcrossEntries(mode);
     CHECK(result.indirect_draws == 1);
     CHECK(result.gpu_written_reads == 0);
 }
 
-TEST_CASE("A run split after a draw macro's call reads the GPU-written words unless they go to its argument",
+TEST_CASE("An incrementing run split after a draw macro's call reads the GPU-written words",
           "[video_core][macro_calls]") {
-    const auto mode =
-        GENERATE(Tegra::SubmissionMode::Increasing, Tegra::SubmissionMode::NonIncreasing);
-    CAPTURE(mode);
-    const auto result = RunDrawMacroSplitAcrossEntries(mode);
+    const auto result = RunDrawMacroSplitAcrossEntries(Tegra::SubmissionMode::Increasing);
     CHECK(result.indirect_draws == 0);
     CHECK(result.gpu_written_reads == 1);
 }

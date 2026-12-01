@@ -1302,8 +1302,8 @@ bool Maxwell3D::FrontTakesIndirectParameters(Core::System& system, GPUVAddr addr
     // The record alone in its entry, after the topology.
     const u32 record_words = indexed ? 5 : 4;
     const bool record_entry = fs.parameters.size() == 1 && non_incrementing &&
-                              method == fs.executing_macro + 1 && entry_words == record_words &&
-                              method_count == record_words;
+                              (method == fs.executing_macro || method == fs.executing_macro + 1) &&
+                              entry_words == record_words && method_count == record_words;
     if (!record_entry || static_cast<Topology>(fs.parameters[0]) == Topology::QuadStrip) {
         static std::atomic<u32> logs{};
         if (logs.fetch_add(1) < 16) {

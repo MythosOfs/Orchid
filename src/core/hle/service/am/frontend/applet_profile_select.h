@@ -6,6 +6,9 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cstring>
+#include <span>
 #include <vector>
 
 #include "common/common_funcs.h"
@@ -114,6 +117,13 @@ struct UiReturnArg {
 };
 static_assert(sizeof(UiReturnArg) == 0x18, "UiReturnArg has incorrect size.");
 
+template <typename Settings>
+Settings ReadUiSettings(std::span<const u8> storage) {
+    Settings settings{};
+    std::memcpy(&settings, storage.data(), (std::min)(storage.size(), sizeof(Settings)));
+    return settings;
+}
+
 class ProfileSelect final : public FrontendApplet {
 public:
     explicit ProfileSelect(Core::System& system_, std::shared_ptr<Applet> applet_,
@@ -133,8 +143,8 @@ public:
 private:
     const Core::Frontend::ProfileSelectApplet& frontend;
 
-    UiSettings config;
-    UiSettingsV1 config_old;
+    UiSettings config{};
+    UiSettingsV1 config_old{};
     ProfileSelectAppletVersion profile_select_version;
 
     bool complete = false;

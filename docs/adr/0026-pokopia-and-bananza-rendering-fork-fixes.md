@@ -45,3 +45,15 @@ adapt them to Orchid. Rows that main already covers, or that would do harm, are 
   the array stay read-only (`[pointer_array]` test: store, atomic and load, both orders).
   myshadowww/Lichii `fe508021dc` (RomainROCH). Not ported: the fork's holder-pointer path,
   `indirect` addresses, `unbounded_writes` and write extents, none of which main has.
+- Every buffer download the CPU reads records a `TRANSFER_WRITE -> HOST_READ` memory barrier
+  after its copies (`BufferCacheRuntime::HostReadBarrier`, `vk_buffer_cache.cpp:654`): the fence
+  downloads in `CommitAsyncFlushesHigh`, the guest list page copies in `Nx2CopyListPages`, and
+  `DownloadBuffersMemory`/`DownloadBufferMemory` before their `Finish`. A fence wait makes device
+  writes available, not visible to the host; Vulkan needs a dependency on the host stage, and
+  `PostCopyBarrier` reaches only graphics, compute and transfer (`vk_buffer_cache.cpp:640`). The
+  destination is the host stage, so no later GPU work waits on it. OpenGL needs nothing
+  (`gl_buffer_cache.h`, empty). The `[host_read]` test models a driver that keeps transfer writes
+  host-invisible until such a barrier (`FixtureRuntime::host_reads_need_barrier`) and goes red for
+  a CPU read's flush and for a fence download without the calls. The list page copies and the
+  eviction download have no unit route; they call the same barrier after the same kind of copy.
+  Takoroka/Eglantine `ff6a6ac471`, idea from zortos293's Lichii fork (`aa3173300`).

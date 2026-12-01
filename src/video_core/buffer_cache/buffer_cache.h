@@ -1114,6 +1114,7 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
         normalized_copies.push_back(second_copy);
     }
     runtime.PostCopyBarrier();
+    runtime.HostReadBarrier();
     cpu_held_ranges.ForEach([&](DAddr start, DAddr end) {
         download_ranges.Subtract(start, end - start);
     });
@@ -2496,6 +2497,7 @@ bool BufferCache<P>::Nx2CopyListPages(u64 tick) {
         }
         if (recorded) {
             runtime.PostCopyBarrier();
+            runtime.HostReadBarrier();
         }
         nx2_list_copy_requests.clear();
         std::erase_if(nx2_retired_list_copies, [this](auto& retired) {
@@ -3119,6 +3121,7 @@ void BufferCache<P>::DownloadBuffersMemory(std::span<const BufferId> buffer_ids)
         buffer.MarkUsage(download.copy.src_offset, download.copy.size);
         runtime.CopyBuffer(download_staging.buffer, buffer, std::span{&download.copy, 1}, true);
     }
+    runtime.HostReadBarrier();
     runtime.Finish();
     const u8* const mapped_memory = download_staging.mapped_span.data();
     for (const Download& download : downloads) {
@@ -3170,6 +3173,7 @@ void BufferCache<P>::DownloadBufferMemory(Buffer& buffer, DAddr device_addr, u64
             buffer.MarkUsage(copy.src_offset, copy.size);
         }
         runtime.CopyBuffer(download_staging.buffer, buffer, copies_span, true);
+        runtime.HostReadBarrier();
         runtime.Finish();
         for (const BufferCopy& copy : copies) {
             const DAddr copy_device_addr = buffer.CpuAddr() + copy.src_offset;

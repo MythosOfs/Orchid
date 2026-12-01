@@ -216,8 +216,24 @@ struct FixtureRuntime {
             std::memcpy(b.bytes.data() + off + i, &value, sizeof(value));
         }
     }
+    struct PendingCopy {
+        std::shared_ptr<FixtureBuffer> dst_hold;
+        std::shared_ptr<FixtureBuffer> src_hold;
+        FixtureBuffer* dst;
+        const FixtureBuffer* src;
+        VideoCommon::BufferCopy copy;
+    };
     void PreCopyBarrier() {}
     void PostCopyBarrier() {}
+    bool host_reads_need_barrier{};
+    std::vector<PendingCopy> host_invisible;
+    void HostReadBarrier() {
+        for (const auto& p : host_invisible) {
+            std::memcpy(p.dst->bytes.data() + p.copy.dst_offset,
+                        p.src->bytes.data() + p.copy.src_offset, p.copy.size);
+        }
+        host_invisible.clear();
+    }
     template <class C>
     void CopyBuffer(std::shared_ptr<FixtureBuffer>& dst, FixtureBuffer& src, const C& copies,
                     bool, bool reorder_upload = false) {
@@ -238,13 +254,6 @@ struct FixtureRuntime {
         }
     }
     bool defer_copy_exec{};
-    struct PendingCopy {
-        std::shared_ptr<FixtureBuffer> dst_hold;
-        std::shared_ptr<FixtureBuffer> src_hold;
-        FixtureBuffer* dst;
-        const FixtureBuffer* src;
-        VideoCommon::BufferCopy copy;
-    };
     std::vector<PendingCopy> pending_copies;
     std::vector<PendingCopy> pending_uploads;
     void RunPendingCopies() {
@@ -270,7 +279,9 @@ struct FixtureRuntime {
             out_of_bounds = true;
             return;
         }
-        if (defer_copy_exec) {
+        if (host_reads_need_barrier && dst_hold) {
+            host_invisible.push_back({std::move(dst_hold), std::move(src_hold), &dst, &src, c});
+        } else if (defer_copy_exec) {
             (reorder_upload ? pending_uploads : pending_copies)
                 .push_back({std::move(dst_hold), std::move(src_hold), &dst, &src, c});
         } else {

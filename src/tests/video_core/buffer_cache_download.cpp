@@ -1638,6 +1638,52 @@ TEST_CASE("BufferCache: fence downloads follow tiling and CPU visibility",
     CHECK_FALSE(runtime.out_of_bounds);
 }
 
+TEST_CASE("BufferCache: downloads the CPU reads are made visible to the host",
+          "[video_core][buffer_cache][host_read]") {
+    const bool old_multi_core = Settings::values.use_multi_core.GetValue();
+    SCOPE_EXIT { Settings::values.use_multi_core.SetValue(old_multi_core); };
+    Settings::values.use_multi_core.SetValue(false);
+    Core::System system;
+    system.Initialize();
+    Kernel::KProcess process(system.Kernel());
+    SCOPE_EXIT { system.Kernel().UnregisterKernelObject(&process); };
+    auto& cpu = process.GetMemory();
+    auto& table = process.GetPageTable().GetImpl();
+    table.Resize(32, 12);
+    cpu.SetCurrentPageTable(process);
+    constexpr u64 phys = 0x80000, guest = 0x200000, dev = 0x70000;
+    constexpr u32 extent = 0x4000;
+    system.DeviceMemory().buffer.ClearBackingRegion(phys, extent, 0);
+    cpu.MapMemoryRegion(table, Common::ProcessAddress{guest}, extent,
+                        Common::PhysicalAddress{Core::DramMemoryMap::Base + phys},
+                        Common::MemoryPermission::ReadWrite, false);
+    Tegra::MaxwellDeviceMemoryManager manager(system.DeviceMemory());
+    manager.Map(dev, guest, extent, manager.RegisterProcess(&cpu));
+    Tegra::MemoryManager address_space(system, manager);
+    FixtureRuntime runtime;
+    runtime.host_reads_need_barrier = true;
+    auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+    cache->SetAddressSpace(address_space);
+    const auto [buffer, offset] = cache->ObtainCPUBuffer(
+        dev, extent, VideoCommon::ObtainBufferSynchronize::FullSynchronize,
+        VideoCommon::ObtainBufferOperation::MarkAsWritten);
+    std::fill_n(buffer->bytes.begin() + offset, extent, u8{0x5a});
+
+    SECTION("a CPU read's flush") {
+        cache->DownloadMemory(dev, extent);
+    }
+    SECTION("a fence download") {
+        cache->CommitAsyncFlushes();
+        REQUIRE(runtime.allocation_ids.size() == 1);
+        cache->PopAsyncFlushes();
+    }
+    std::vector<u8> bytes(extent);
+    manager.ReadBlockUnsafe(dev, bytes.data(), bytes.size());
+    CHECK(std::ranges::all_of(bytes, [](u8 value) { return value == 0x5a; }));
+    CHECK(runtime.host_invisible.empty());
+    CHECK_FALSE(runtime.out_of_bounds);
+}
+
 TEST_CASE("BufferCache: DMAClear writes every mapped device run and skips the hole",
           "[video_core][buffer_cache][dma_clear]") {
     Core::System system;

@@ -188,7 +188,7 @@ public:
 
     u32 word{};
     u32 contended_attempts{};
-    bool never_matches{};
+    bool stuck{};
     u32 attempts{};
     u32 writes{};
 
@@ -229,8 +229,8 @@ private:
 
     u32 CompareExchange(u32 desired, u32 expected) {
         ++attempts;
-        if (never_matches) {
-            return expected + 1;
+        if (stuck) {
+            return word ^ 0x80000000U;
         }
         if (attempts <= contended_attempts) {
             word += 0x100;
@@ -288,6 +288,9 @@ private:
                 break;
             case spv::Op::OpIEqual:
                 set(a() == b());
+                break;
+            case spv::Op::OpINotEqual:
+                set(a() != b());
                 break;
             case spv::Op::OpUGreaterThan:
                 set(a() > b());
@@ -363,6 +366,7 @@ struct CasLoopCase {
         build;
     std::vector<u32> scalars;
     std::function<u32(u32)> stored;
+    u32 stuck_attempts;
 };
 
 std::vector<u32> EmitCasProgram(const CasLoopCase& test) {
@@ -386,7 +390,7 @@ std::vector<u32> EmitCasProgram(const CasLoopCase& test) {
 }
 }
 
-TEST_CASE("Compare-exchange loops stop at the attempt ceiling, not before",
+TEST_CASE("Compare-exchange loops keep retrying while the word changes and stop when it stalls",
           "[shader_recompiler][atomic_retry]") {
     using namespace Shader;
     const auto storage = [](IR::Program& program) {
@@ -404,7 +408,8 @@ TEST_CASE("Compare-exchange loops stop at the attempt ceiling, not before",
              program.info.uses_global_increment = true;
          },
          {0, ~0U},
-         increment},
+         increment,
+         2},
         {"shared increment",
          [&](IR::IREmitter& ir, IR::Block& block, IR::Program& program, Profile&) {
              block.AppendNewInst(IR::Opcode::SharedAtomicInc32, {ir.Imm32(0), ir.Imm32(~0U)});
@@ -412,7 +417,8 @@ TEST_CASE("Compare-exchange loops stop at the attempt ceiling, not before",
              program.info.uses_shared_increment = true;
          },
          {0, ~0U},
-         increment},
+         increment,
+         2},
         {"shared byte store",
          [&](IR::IREmitter& ir, IR::Block&, IR::Program& program, Profile& profile) {
              ir.WriteShared(8, ir.Imm32(0), ir.Imm32(0xab));
@@ -422,7 +428,8 @@ TEST_CASE("Compare-exchange loops stop at the attempt ceiling, not before",
              profile.support_storage_buffer_8bit = true;
          },
          {0, 0xab},
-         byte_store},
+         byte_store,
+         1024},
         {"storage byte store",
          [&](IR::IREmitter& ir, IR::Block& block, IR::Program& program, Profile&) {
              block.AppendNewInst(IR::Opcode::WriteStorageU8,
@@ -431,17 +438,18 @@ TEST_CASE("Compare-exchange loops stop at the attempt ceiling, not before",
              program.info.uses_int8 = true;
          },
          {0xab, 0, 8},
-         byte_store},
+         byte_store,
+         2},
     };
     for (const auto& test : cases) {
         CAPTURE(test.name);
         const auto code = EmitCasProgram(test);
         CheckIntegerOperandTypes(code);
-        const auto run = [&](u32 contended, bool never_matches) {
+        const auto run = [&](u32 contended, bool stuck) {
             CasLoopInterpreter loop{code};
             loop.word = 0x11223305;
             loop.contended_attempts = contended;
-            loop.never_matches = never_matches;
+            loop.stuck = stuck;
             loop.Run(test.scalars);
             return loop;
         };
@@ -451,14 +459,15 @@ TEST_CASE("Compare-exchange loops stop at the attempt ceiling, not before",
         CHECK(first.writes == 1);
         CHECK(first.word == test.stored(0x11223305));
 
-        const auto contended = run(1023, false);
-        CHECK(contended.attempts == 1024);
+        const auto contended = run(2048, false);
+        CHECK(contended.attempts == 2049);
         CHECK(contended.writes == 1);
-        CHECK(contended.word == test.stored(0x11223305 + 1023 * 0x100));
+        CHECK(contended.word == test.stored(0x11223305 + 2048 * 0x100));
 
-        const auto broken = run(0, true);
-        CHECK(broken.attempts == 1024);
-        CHECK(broken.writes == 0);
+        const auto stuck = run(0, true);
+        CHECK(stuck.attempts == test.stuck_attempts);
+        CHECK(stuck.writes == 0);
+        CHECK(stuck.word == 0x11223305);
     }
 }
 

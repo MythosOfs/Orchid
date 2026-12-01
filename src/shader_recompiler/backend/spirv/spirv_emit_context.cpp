@@ -1123,35 +1123,19 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
     using DefPtr = Id StorageDefinitions::*;
     const Id zero{u32_zero_value};
     const auto define_body{[&](DefPtr ssbo_member, Id addr, Id element_pointer, u32 shift,
-                               auto&& callback) {
-        AddLabel();
+                               Id result_type, Id fallback, auto&& callback) {
+        const Id header_label{AddLabel()};
         const size_t num_buffers{info.storage_buffers_descriptors.size()};
         const u64 ssbo_align_mask{~(profile.min_ssbo_alignment - 1U)};
         const auto base_address{[&](size_t index) {
             const auto& ssbo{info.storage_buffers_descriptors[index]};
-            // The cbuf readers pick the declared uniform view, so this also works without
-            // descriptor aliasing (only the U32x4 view exists there).
             const Id words{EmitGetCbufU32x2(*this, IR::Value{ssbo.cbuf_index},
                                            IR::Value{ssbo.cbuf_offset})};
             return OpBitwiseAnd(U64, OpBitcast(U64, words), Constant(U64, ssbo_align_mask));
         }};
-        const auto access{[&](size_t index, Id ssbo_addr, Id cond) {
-            const Id then_label{OpLabel()};
-            const Id else_label{OpLabel()};
-            OpSelectionMerge(else_label, spv::SelectionControlMask::MaskNone);
-            OpBranchConditional(cond, then_label, else_label);
-            AddLabel(then_label);
-            const Id ssbo_id{ssbos[index].*ssbo_member};
-            const Id ssbo_offset{OpUConvert(U32[1], OpISub(U64, addr, ssbo_addr))};
-            const Id ssbo_index{OpShiftRightLogical(U32[1], ssbo_offset, Const(shift))};
-            const Id ssbo_pointer{OpAccessChain(element_pointer, ssbo_id, zero, ssbo_index)};
-            callback(ssbo_pointer);
-            AddLabel(else_label);
-        }};
+        std::vector<Id> bases(num_buffers);
+        std::vector<Id> routable(num_buffers);
         if (info.native_global_bounds) {
-            // Native pointers carry no NVN size word. The address belongs to the candidate buffer
-            // whose base is the closest one at or below it (bounds come from the binding).
-            std::vector<Id> bases(num_buffers);
             Id best_index{Const(~0U)};
             Id best_distance{Constant(U64, ~u64{0})};
             for (size_t index = 0; index < num_buffers; ++index) {
@@ -1163,8 +1147,6 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
                 best_index = OpSelect(U32[1], better, Const(static_cast<u32>(index)), best_index);
             }
             for (size_t index = 0; index < num_buffers; ++index) {
-                // Descriptor bounds are authoritative, including physical-prefix fallbacks.
-                // Check the whole access in 64 bits before access() narrows the byte offset.
                 const Id distance{OpISub(U64, addr, bases[index])};
                 const Id elements{OpArrayLength(U32[1], ssbos[index].*ssbo_member, 0U)};
                 const Id bytes{OpShiftLeftLogical(U64, OpUConvert(U64, elements), Const(shift))};
@@ -1175,25 +1157,53 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
                 const Id representable{OpULessThanEqual(
                     U1, distance, Constant(U64, (u64{1} << 32) - (u64{1} << shift)))};
                 const Id selected{OpIEqual(U1, best_index, Const(static_cast<u32>(index)))};
-                access(index, bases[index],
-                       OpLogicalAnd(U1, selected, OpLogicalAnd(U1, fits, representable)));
+                routable[index] = OpLogicalAnd(U1, selected, OpLogicalAnd(U1, fits, representable));
             }
-            return;
+        } else {
+            for (size_t index = 0; index < num_buffers; ++index) {
+                if (!UsesNvnStorageDescriptor(info, info.storage_buffers_descriptors[index])) {
+                    continue;
+                }
+                const auto& ssbo{info.storage_buffers_descriptors[index]};
+                bases[index] = base_address(index);
+                const Id size{EmitGetCbufU32(*this, IR::Value{ssbo.cbuf_index},
+                                           IR::Value{ssbo.cbuf_offset + 8})};
+                const Id ssbo_end{OpIAdd(U64, bases[index], OpUConvert(U64, size))};
+                routable[index] = OpLogicalAnd(U1, OpUGreaterThanEqual(U1, addr, bases[index]),
+                                               OpULessThan(U1, addr, ssbo_end));
+            }
         }
+        Id route{Const(~0U)};
+        for (size_t index = num_buffers; index-- > 0;) {
+            if (Sirit::ValidId(routable[index])) {
+                route = OpSelect(U32[1], routable[index], Const(static_cast<u32>(index)), route);
+            }
+        }
+        const bool has_value{result_type.value != void_id.value};
+        Id value{fallback};
+        Id predecessor{header_label};
         for (size_t index = 0; index < num_buffers; ++index) {
-            if (!UsesNvnStorageDescriptor(info, info.storage_buffers_descriptors[index])) {
+            if (!Sirit::ValidId(routable[index])) {
                 continue;
             }
-            const auto& ssbo{info.storage_buffers_descriptors[index]};
-            const Id ssbo_addr{base_address(index)};
-            const Id size{EmitGetCbufU32(*this, IR::Value{ssbo.cbuf_index},
-                                       IR::Value{ssbo.cbuf_offset + 8})};
-            const Id ssbo_size{OpUConvert(U64, size)};
-            const Id ssbo_end{OpIAdd(U64, ssbo_addr, ssbo_size)};
-            const Id cond{OpLogicalAnd(U1, OpUGreaterThanEqual(U1, addr, ssbo_addr),
-                                       OpULessThan(U1, addr, ssbo_end))};
-            access(index, ssbo_addr, cond);
+            const Id then_label{OpLabel()};
+            const Id merge_label{OpLabel()};
+            OpSelectionMerge(merge_label, spv::SelectionControlMask::MaskNone);
+            OpBranchConditional(OpIEqual(U1, route, Const(static_cast<u32>(index))), then_label,
+                                merge_label);
+            AddLabel(then_label);
+            const Id ssbo_id{ssbos[index].*ssbo_member};
+            const Id ssbo_offset{OpUConvert(U32[1], OpISub(U64, addr, bases[index]))};
+            const Id ssbo_index{OpShiftRightLogical(U32[1], ssbo_offset, Const(shift))};
+            const Id result{callback(OpAccessChain(element_pointer, ssbo_id, zero, ssbo_index))};
+            OpBranch(merge_label);
+            AddLabel(merge_label);
+            if (has_value) {
+                value = OpPhi(result_type, result, then_label, value, predecessor);
+            }
+            predecessor = merge_label;
         }
+        return value;
     }};
     const auto define_load{[&](DefPtr ssbo_member, Id element_pointer, Id type, u32 shift) {
         const Id function_type{TypeFunction(type, U64)};
@@ -1212,9 +1222,9 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
             OpFunctionEnd();
             return func_id;
         }
-        define_body(ssbo_member, addr, element_pointer, shift,
-                    [&](Id ssbo_pointer) { OpReturnValue(OpLoad(type, ssbo_pointer)); });
-        OpReturnValue(ConstantNull(type));
+        OpReturnValue(define_body(ssbo_member, addr, element_pointer, shift, type,
+                                  ConstantNull(type),
+                                  [&](Id ssbo_pointer) { return OpLoad(type, ssbo_pointer); }));
         OpFunctionEnd();
         return func_id;
     }};
@@ -1235,10 +1245,11 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
             OpFunctionEnd();
             return func_id;
         }
-        define_body(ssbo_member, addr, element_pointer, shift, [&](Id ssbo_pointer) {
-            OpStore(ssbo_pointer, data);
-            OpReturn();
-        });
+        define_body(ssbo_member, addr, element_pointer, shift, void_id, Id{},
+                    [&](Id ssbo_pointer) {
+                        OpStore(ssbo_pointer, data);
+                        return Id{};
+                    });
         OpReturn();
         OpFunctionEnd();
         return func_id;
@@ -1285,12 +1296,12 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
             OpFunction(U32[1], spv::FunctionControlMask::MaskNone, function_type);
         const Id address{OpFunctionParameter(U64)};
         const Id value{OpFunctionParameter(U32[1])};
-        define_body(&StorageDefinitions::U32, address, storage_types.U32.element, 2,
-                    [&](Id pointer) {
-                        const Id scope{Const(static_cast<u32>(spv::Scope::Device))};
-                        OpReturnValue((this->*operation)(U32[1], pointer, scope, zero, value));
-                    });
-        OpReturnValue(zero);
+        OpReturnValue(define_body(&StorageDefinitions::U32, address, storage_types.U32.element, 2,
+                                  U32[1], zero, [&](Id pointer) {
+                                      const Id scope{Const(static_cast<u32>(spv::Scope::Device))};
+                                      return (this->*operation)(U32[1], pointer, scope, zero,
+                                                                value);
+                                  }));
         OpFunctionEnd();
     }
     if (std::ranges::any_of(program.blocks, [](const IR::Block* block) {
@@ -1305,13 +1316,11 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
         const Id comparator{OpFunctionParameter(U32[1])};
         const Id value{OpFunctionParameter(U32[1])};
         const Id scope{Const(static_cast<u32>(spv::Scope::Device))};
-        define_body(&StorageDefinitions::U32, address, storage_types.U32.element, 2,
-                    [&](Id pointer) {
-                        OpReturnValue(OpAtomicCompareExchange(U32[1], pointer, scope, zero, zero,
-                                                              value, comparator));
-                    });
-        // Match the existing global atomic fallback when no buffer holds the address.
-        OpReturnValue(zero);
+        OpReturnValue(define_body(&StorageDefinitions::U32, address, storage_types.U32.element, 2,
+                                  U32[1], zero, [&](Id pointer) {
+                                      return OpAtomicCompareExchange(U32[1], pointer, scope, zero,
+                                                                     zero, value, comparator);
+                                  }));
         OpFunctionEnd();
     }
 }

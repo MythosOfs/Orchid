@@ -7,6 +7,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <spirv/unified1/spirv.hpp11>
 
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
@@ -429,4 +430,116 @@ TEST_CASE("Compare-exchange loops stop at the attempt ceiling, not before",
         CHECK(broken.attempts == 1024);
         CHECK(broken.writes == 0);
     }
+}
+
+TEST_CASE("Global memory helpers branch per buffer and return only from their last block",
+          "[shader_recompiler][global_memory]") {
+    using namespace Shader;
+    const bool native = GENERATE(false, true);
+    CAPTURE(native);
+    ObjectPool<IR::Inst> pool;
+    IR::Block block{pool};
+    IR::IREmitter ir{block};
+    const IR::U64 address{ir.Imm64(u64{0x1000})};
+    const IR::U32 loaded{ir.LoadGlobal32(address)};
+    const IR::U32 added{ir.GlobalAtomicIAdd(address, loaded)};
+    ir.WriteGlobal32(address, ir.GlobalAtomicCompareExchange(address, added, ir.Imm32(2)));
+
+    IR::Program program;
+    program.stage = Stage::Compute;
+    program.workgroup_size = {1, 1, 1};
+    program.blocks = {&block};
+    program.post_order_blocks = {&block};
+    program.syntax_list = {{{.block = &block}, IR::AbstractSyntaxNode::Type::Block},
+                           {{}, IR::AbstractSyntaxNode::Type::Return}};
+    auto& info = program.info;
+    info.uses_global_memory = true;
+    info.uses_int64 = true;
+    info.native_global_bounds = native;
+    info.nvn_buffer_base = 0x110;
+    info.nvn_buffer_used.set(0);
+    info.nvn_buffer_used.set(1);
+    info.used_storage_buffer_types = IR::Type::U32 | IR::Type::U32x2 | IR::Type::U32x4;
+    info.storage_buffers_descriptors = {{0, 0x110, 1, true}, {0, 0x120, 1, true}};
+    info.constant_buffer_mask = 1;
+    info.constant_buffer_descriptors = {{0, 1}};
+    info.constant_buffer_used_sizes[0] = 0x200;
+    info.used_constant_buffer_types = IR::Type::U32 | IR::Type::U32x2;
+
+    Profile profile{};
+    profile.supported_spirv = 0x00010300;
+    profile.support_descriptor_aliasing = true;
+    profile.unified_descriptor_binding = true;
+    profile.support_int64 = true;
+    profile.min_ssbo_alignment = 16;
+    const auto code = Backend::SPIRV::EmitSPIRV(profile, program);
+
+    std::unordered_map<u32, u32> constants;
+    std::unordered_map<u32, std::vector<u32>> selects;
+    std::vector<std::vector<std::vector<u32>>> functions;
+    for (size_t offset = 5; offset < code.size();) {
+        const u32 count = code[offset] >> 16;
+        REQUIRE(count != 0);
+        const auto op = static_cast<spv::Op>(code[offset] & 0xffffU);
+        std::vector<u32> inst(code.begin() + offset, code.begin() + offset + count);
+        if (op == spv::Op::OpConstant && count == 4) {
+            constants[inst[2]] = inst[3];
+        } else if (op == spv::Op::OpSelect) {
+            selects[inst[2]] = inst;
+        } else if (op == spv::Op::OpFunction) {
+            functions.emplace_back();
+        }
+        if (!functions.empty()) {
+            functions.back().push_back(std::move(inst));
+        }
+        offset += count;
+    }
+    const auto op_of = [](const std::vector<u32>& inst) {
+        return static_cast<spv::Op>(inst[0] & 0xffffU);
+    };
+    const auto is_constant = [&](u32 id, u32 value) {
+        return constants.contains(id) && constants.at(id) == value;
+    };
+
+    size_t helpers{};
+    for (const auto& function : functions) {
+        const auto merges = std::ranges::count_if(
+            function, [&](const auto& inst) { return op_of(inst) == spv::Op::OpSelectionMerge; });
+        if (merges == 0) {
+            continue;
+        }
+        ++helpers;
+        CHECK(merges == 2);
+        const auto returns = std::ranges::count_if(function, [&](const auto& inst) {
+            return op_of(inst) == spv::Op::OpReturn || op_of(inst) == spv::Op::OpReturnValue;
+        });
+        CHECK(returns == 1);
+        REQUIRE(function.size() >= 2);
+        const auto& last = function[function.size() - 2];
+        CHECK((op_of(last) == spv::Op::OpReturn || op_of(last) == spv::Op::OpReturnValue));
+        CHECK(op_of(function.back()) == spv::Op::OpFunctionEnd);
+
+        std::vector<u32> routes;
+        for (size_t i = 0; i + 1 < function.size(); ++i) {
+            if (op_of(function[i]) != spv::Op::OpBranchConditional) {
+                continue;
+            }
+            const auto equal = std::ranges::find_if(function, [&](const auto& inst) {
+                return op_of(inst) == spv::Op::OpIEqual && inst[2] == function[i][1];
+            });
+            REQUIRE(equal != function.end());
+            routes.push_back((*equal)[3]);
+            CHECK(is_constant((*equal)[4], static_cast<u32>(routes.size() - 1)));
+        }
+        REQUIRE(routes.size() == 2);
+        CHECK(routes[0] == routes[1]);
+        REQUIRE(selects.contains(routes[0]));
+        const auto& first = selects.at(routes[0]);
+        CHECK(is_constant(first[4], 0));
+        REQUIRE(selects.contains(first[5]));
+        const auto& second = selects.at(first[5]);
+        CHECK(is_constant(second[4], 1));
+        CHECK(is_constant(second[5], ~0U));
+    }
+    CHECK(helpers == 8);
 }

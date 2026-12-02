@@ -144,3 +144,7 @@ red (or hangs under `timeout`) on main through the same route.
   callback.
 - The compute descriptor half of `6d3a9600d4` stays open for `gpu_fence_behavior=Accurate` with
   indirect dispatches (see Decision).
+- The MKW async-off hang fix (Djihads80/Eglantine `1b4e0ca8ba`) is deferred, neither ported nor
+  skipped. With async GPU off, base and candidate both hit the 2 GiB VRAM reserve on the map
+  loading screen before any race, so its effect cannot be checked. The async-off race check
+  belongs to the follow-up item "MKW lädt ~6 GiB VRAM am Ladebildschirm".

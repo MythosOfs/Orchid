@@ -171,7 +171,8 @@ void TextureCache<P>::RunGarbageCollector() {
         }
         const bool must_download = IsDownloadable(image) && False(image.flags & ImageFlagBits::BadOverlap);
         if ((!aggressive_mode && !evict_old_costly && True(image.flags & ImageFlagBits::CostlyLoad)) ||
-            (!high_priority_mode && must_download)) {
+            (must_download && !CollectorDownloadsDeletedImages(
+                                  aggressive_mode, out_of_memory_collect_frames != 0))) {
             return false;
         }
         if (must_download) {
@@ -240,7 +241,11 @@ void TextureCache<P>::RunGarbageCollector() {
                                ? static_cast<double>(it->second) / static_cast<double>(block.block_size)
                                : 0.0;
                 }
-                ordered.emplace_back(fill, image_id);
+                const Image& image = slot_images[image_id];
+                ordered.emplace_back(
+                    CollectorDeleteOrder(fill, IsDownloadable(image) &&
+                                                   False(image.flags & ImageFlagBits::BadOverlap)),
+                    image_id);
             }
             std::stable_sort(ordered.begin(), ordered.end(),
                              [](const auto& a, const auto& b) { return a.first < b.first; });

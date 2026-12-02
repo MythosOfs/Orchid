@@ -85,6 +85,14 @@ constexpr std::size_t CollectorIterations(bool high_priority, bool aggressive, b
     return aggressive && out_of_memory ? iterations * 4 : iterations;
 }
 
+constexpr bool CollectorDownloadsDeletedImages(bool aggressive, bool out_of_memory) {
+    return aggressive || out_of_memory;
+}
+
+constexpr double CollectorDeleteOrder(double block_fill, bool must_download) {
+    return must_download ? block_fill + 2.0 : block_fill;
+}
+
 /// The pressure margin shrinks by 128 MiB once the pressure has been gone for a while, down to
 /// `floor` (what a budget-driven title keeps for the session after running out of memory).
 constexpr u64 DecayPressureMargin(u64 pressure_margin, u64 floor) {

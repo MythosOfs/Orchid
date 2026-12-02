@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <fstream>
 #include <limits>
 #include <span>
+#include <sstream>
+#include <string>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -187,4 +190,32 @@ TEST_CASE("The collector deletes more per frame after an image did not fit", "[m
     CHECK(CollectorIterations(true, false, true) == 20);
     CHECK(CollectorIterations(false, false, true) == 10);
     CHECK(VideoCommon::OutOfMemoryCollectFrames == 60);
+}
+
+TEST_CASE("The collector downloads GPU-written images only past the critical threshold",
+          "[memory_budget]") {
+    using VideoCommon::CollectorDownloadsDeletedImages;
+    CHECK_FALSE(CollectorDownloadsDeletedImages(false, false));
+    CHECK(CollectorDownloadsDeletedImages(true, false));
+    CHECK(CollectorDownloadsDeletedImages(false, true));
+    CHECK(CollectorDownloadsDeletedImages(true, true));
+}
+
+TEST_CASE("The collector deletes GPU-written images after the ones it can drop", "[memory_budget]") {
+    using VideoCommon::CollectorDeleteOrder;
+    CHECK(CollectorDeleteOrder(0.25, false) == 0.25);
+    CHECK(CollectorDeleteOrder(0.25, true) == 2.25);
+    CHECK(CollectorDeleteOrder(1.0, false) < CollectorDeleteOrder(0.0, true));
+}
+
+TEST_CASE("The texture collector applies the download gate and order", "[memory_budget]") {
+    std::ifstream file{std::string{ORCHID_VIDEO_CORE_DIR} + "/texture_cache/texture_cache.h"};
+    REQUIRE(file);
+    std::stringstream stream;
+    stream << file.rdbuf();
+    const std::string text = stream.str();
+    CHECK(text.find("(must_download && !CollectorDownloadsDeletedImages(\n"
+                    "                                  aggressive_mode, out_of_memory_collect_frames != 0))") !=
+          std::string::npos);
+    CHECK(text.find("CollectorDeleteOrder(fill, IsDownloadable(image) &&") != std::string::npos);
 }

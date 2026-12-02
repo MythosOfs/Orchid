@@ -1533,6 +1533,14 @@ boost::container::small_vector<SwizzleParameters, 16> FullUploadSwizzles(const I
     return params;
 }
 
+ImageInfo TrimmedLevelsInfo(const ImageInfo& info, s32 first_level) {
+    ImageInfo trimmed = info;
+    trimmed.size = AdjustMipSize(info.size, first_level);
+    trimmed.resources.levels -= first_level;
+    trimmed.layer_stride -= static_cast<u32>(FullUploadSwizzles(info)[first_level].buffer_offset);
+    return trimmed;
+}
+
 void SwizzleImage(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr, const ImageInfo& info,
                   std::span<const BufferImageCopy> copies, std::span<const u8> memory,
                   Common::ScratchBuffer<u8>& tmp_buffer) {
@@ -1806,12 +1814,12 @@ bool ScaledImageFits(const ImageInfo& info, const Settings::ResolutionScalingInf
 }
 
 u32 MapSizeBytes(const ImageBase& image) {
-    if (True(image.flags & ImageFlagBits::AcceleratedUpload) && image.host_level_offset != 0) {
-        // Each layer's mip chain from host_level_offset on (see UploadImageContents).
-        const auto uploads = FullUploadSwizzles(image.info);
-        const u32 tail = image.info.layer_stride -
-                         static_cast<u32>(uploads[image.host_level_offset].buffer_offset);
-        return tail * image.info.resources.layers;
+    if (image.host_level_offset != 0) {
+        const ImageInfo trimmed =
+            TrimmedLevelsInfo(image.info, static_cast<s32>(image.host_level_offset));
+        return True(image.flags & ImageFlagBits::AcceleratedUpload)
+                   ? trimmed.layer_stride * image.info.resources.layers
+                   : CalculateUnswizzledSizeBytes(trimmed);
     }
     if (True(image.flags & ImageFlagBits::AcceleratedUpload)) {
         return image.guest_size_bytes;

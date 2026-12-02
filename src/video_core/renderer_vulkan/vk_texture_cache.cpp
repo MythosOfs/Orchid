@@ -156,6 +156,20 @@ constexpr VkBorderColor ConvertBorderColor(const std::array<float, 4>& color) {
     return usage;
 }
 
+[[nodiscard]] u64 HostArrayBytes(const ImageInfo& info, u32 first_level) {
+    const bool astc = IsPixelFormatASTC(info.format);
+    const u32 tile_width = astc ? 1 : VideoCore::Surface::DefaultBlockWidth(info.format);
+    const u32 tile_height = astc ? 1 : VideoCore::Surface::DefaultBlockHeight(info.format);
+    const u32 tile_bytes = astc ? 4 : BytesPerBlock(info.format);
+    u64 bytes = 0;
+    for (s32 level = static_cast<s32>(first_level); level < info.resources.levels; ++level) {
+        bytes += u64{Common::DivCeil((std::max)(info.size.width >> level, 1U), tile_width)} *
+                 Common::DivCeil((std::max)(info.size.height >> level, 1U), tile_height) *
+                 tile_bytes;
+    }
+    return bytes * info.resources.layers;
+}
+
 // An ASTC 2D array whose RGBA8 decode exceeds 1 GiB (title 1's 8192x8192x68 terrain textures).
 // These stay on the GPU decoder as RGBA8 with trimmed levels (TrimmedHostInfo) even when other
 // ASTC images are re-compressed to BC1/BC3 on the CPU: re-compressing them would not fit either.
@@ -164,12 +178,13 @@ constexpr VkBorderColor ConvertBorderColor(const std::array<float, 4>& color) {
         info.type != ImageType::e2D || info.size.depth != 1) {
         return false;
     }
-    u64 bytes = 0;
-    for (s32 level = 0; level < info.resources.levels; ++level) {
-        bytes += u64{(std::max)(info.size.width >> level, 1U)} *
-                 (std::max)(info.size.height >> level, 1U) * 4;
-    }
-    return bytes * info.resources.layers > (u64{1} << 30);
+    return HostArrayBytes(info, 0) > (u64{1} << 30);
+}
+
+[[nodiscard]] bool IsHugeBcnArray(const Device& device, const ImageInfo& info) {
+    return IsPixelFormatBCn(info.format) && device.IsOptimalBcnSupported() &&
+           !device.CanUseUnbackedSparseImages() && info.type == ImageType::e2D &&
+           info.size.depth == 1 && HostArrayBytes(info, 0) > (u64{1} << 30);
 }
 
 // A large image over Switch 2 sparse blocks nobody has written (title 1's terrain layer pools, 2.9
@@ -357,8 +372,8 @@ constexpr std::array<VkFormat, 2> OpaqueAstcViewFormats{VK_FORMAT_BC1_RGBA_UNORM
 // coordinates and derivative LOD still address it correctly; explicit LODs sample one level lower.
 [[nodiscard]] ImageInfo TrimmedHostInfo(const Device& device, const ImageInfo& info, u32& level_offset) {
     level_offset = 0;
-    const bool decoded = WillUseAcceleratedAstcDecode(device, info);
-    if (info.type != ImageType::e2D || !(decoded || WillUseGpuBcnTranscode(device, info))) {
+    const bool bounded = WillUseAcceleratedAstcDecode(device, info) || IsHugeBcnArray(device, info);
+    if (info.type != ImageType::e2D || !(bounded || WillUseGpuBcnTranscode(device, info))) {
         return info;
     }
     const u32 levels = static_cast<u32>(info.resources.levels);
@@ -381,28 +396,20 @@ constexpr std::array<VkFormat, 2> OpaqueAstcViewFormats{VK_FORMAT_BC1_RGBA_UNORM
             ++level_offset;
         }
     }
-    if (!decoded) {
+    if (!bounded) {
         return level_offset != 0 ? host_info() : info;
     }
-    const auto decoded_bytes = [&](u32 skip) {
-        u64 bytes = 0;
-        for (s32 level = static_cast<s32>(skip); level < info.resources.levels; ++level) {
-            bytes += u64{(std::max)(info.size.width >> level, 1U)} *
-                     (std::max)(info.size.height >> level, 1U) * 4;
-        }
-        return bytes * info.resources.layers;
-    };
-    if (decoded_bytes(level_offset) <= (u64{1} << 30)) {
+    if (HostArrayBytes(info, level_offset) <= (u64{1} << 30)) {
         return level_offset != 0 ? host_info() : info;
     }
     const u64 limit = TrimmedAstcArrayLimit(device);
-    while (level_offset + 1 < levels && decoded_bytes(level_offset) > limit) {
+    while (level_offset + 1 < levels && HostArrayBytes(info, level_offset) > limit) {
         ++level_offset;
     }
     const ImageInfo host = host_info();
-    LOG_WARNING(Render_Vulkan, "{}x{}x{} ASTC image would be {} MiB decoded; keeping mip levels {}+ ({}x{})",
-                info.size.width, info.size.height, info.resources.layers, decoded_bytes(0) >> 20,
-                level_offset, host.size.width, host.size.height);
+    LOG_WARNING(Render_Vulkan, "{}x{}x{} image would take {} MiB; keeping mip levels {}+ ({}x{})",
+                info.size.width, info.size.height, info.resources.layers,
+                HostArrayBytes(info, 0) >> 20, level_offset, host.size.width, host.size.height);
     return host;
 }
 
@@ -2200,6 +2207,9 @@ void TextureCacheRuntime::CopyImage(Image& dst, Image& src,
     // As per the size-compatible formats section of vulkan, copy manually via ReinterpretImage
     // these images that aren't size-compatible
     if (BytesPerBlock(src.info.format) != BytesPerBlock(dst.info.format)) {
+        if (src.host_level_offset != 0 || dst.host_level_offset != 0) {
+            return;
+        }
 #ifdef _WIN32
         // On Windows, linear images cause device loss when used in image copies.
         // Tested with TitleID: 0x010067300059A00 (Mario + Rabbids Kingdom Battle)
@@ -2214,13 +2224,20 @@ void TextureCacheRuntime::CopyImage(Image& dst, Image& src,
         };
         return ReinterpretImage(dst, src, std::span{&oneCopy, 1});
     }
-    boost::container::small_vector<VkImageCopy, 16> vk_copies(copies.size());
+    boost::container::small_vector<VkImageCopy, 16> vk_copies;
     const VkImageAspectFlags aspect_mask = dst.AspectMask();
     ASSERT(aspect_mask == src.AspectMask());
 
-    std::ranges::transform(copies, vk_copies.begin(), [aspect_mask](const auto& copy) {
-        return MakeImageCopy(copy, aspect_mask);
-    });
+    for (VideoCommon::ImageCopy copy : copies) {
+        copy.src_subresource.base_level -= static_cast<s32>(src.host_level_offset);
+        copy.dst_subresource.base_level -= static_cast<s32>(dst.host_level_offset);
+        if (copy.src_subresource.base_level >= 0 && copy.dst_subresource.base_level >= 0) {
+            vk_copies.push_back(MakeImageCopy(copy, aspect_mask));
+        }
+    }
+    if (vk_copies.empty()) {
+        return;
+    }
     const VkImage dst_image = dst.Handle();
     const VkImage src_image = src.Handle();
     scheduler.RequestOutsideRenderPassOperationContext();

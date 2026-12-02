@@ -2627,7 +2627,7 @@ void TextureCache<P>::UploadImageContents(Image& image, StagingBuffer& staging) 
         const size_t level_offset = uploads[image.host_level_offset].buffer_offset;
         const size_t tail = image.info.layer_stride - level_offset;
         for (s32 layer = 0; layer < image.info.resources.layers; ++layer) {
-            gpu_memory->ReadBlock(gpu_addr + layer * image.info.layer_stride + level_offset,
+            gpu_memory->ReadBlock(gpu_addr + u64(layer) * image.info.layer_stride + level_offset,
                                   mapped_span.data() + layer * tail, tail,
                                   VideoCommon::CacheType::NoTextureCache);
         }
@@ -2643,6 +2643,24 @@ void TextureCache<P>::UploadImageContents(Image& image, StagingBuffer& staging) 
                               VideoCommon::CacheType::NoTextureCache);
         const auto uploads = FullUploadSwizzles(image.info);
         runtime.AccelerateImageUpload(image, staging, uploads, 0, 0);
+        return;
+    }
+    if (image.host_level_offset != 0) {
+        const ImageInfo trimmed =
+            TrimmedLevelsInfo(image.info, static_cast<s32>(image.host_level_offset));
+        const size_t level_offset = image.info.layer_stride - trimmed.layer_stride;
+        swizzle_data_buffer.resize_destructive(size_t{trimmed.layer_stride} *
+                                               trimmed.resources.layers);
+        for (s32 layer = 0; layer < trimmed.resources.layers; ++layer) {
+            gpu_memory->ReadBlockUnsafe(gpu_addr + u64(layer) * image.info.layer_stride +
+                                            level_offset,
+                                        swizzle_data_buffer.data() +
+                                            size_t(layer) * trimmed.layer_stride,
+                                        trimmed.layer_stride);
+        }
+        const auto copies =
+            UnswizzleImage(*gpu_memory, gpu_addr, trimmed, swizzle_data_buffer, mapped_span);
+        image.UploadMemory(staging, copies);
         return;
     }
 

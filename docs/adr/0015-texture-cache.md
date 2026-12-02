@@ -130,3 +130,30 @@ refuses the larger image of the other space, the new image covers its
 GPU-modified page, and a later CPU write reloads the new image over it (274 and
 726 flush stale bytes, 669, 695 and 846 sample the old CPU bytes). They stay in
 the expect file with the other 79. Follow-up: Orchid item 140.
+
+## Trimmed mip levels
+
+A 2D array whose host copy would take more than 1 GiB keeps only its smaller
+mip levels on the host (TrimmedHostInfo, host_level_offset = guest level of host
+level 0). This held for accelerated ASTC decode and, since issue 170, also for
+native BCn on devices that cannot leave sparse images unbacked (AMD/RADV, see
+the sparse image policy). Mario Kart World creates a BC6H_UFLOAT array of
+8192x8192, 68 layers and 12 levels in a lazily backed region at its map loading
+screen: 5805 MiB guest size, backed whole as one dedicated allocation, which
+pushed the peak to about 14.1 GiB on a 16 GiB card. Kept from level 2 on
+(2048x2048) it takes about 363 MiB.
+
+Trimmed images upload through RefreshContents only. TrimmedLevelsInfo describes
+the kept levels as an image of their own (size shifted, fewer levels, layer
+stride minus the dropped levels' bytes); the block-linear block size of a level
+depends only on its tile count and the base block, so unswizzling that image per
+layer equals unswizzling guest levels >= host_level_offset. MapSizeBytes sizes
+the staging buffer the same way. Copies between images subtract each side's
+host_level_offset from the level and skip levels the host does not hold;
+reinterpreting copies on trimmed images are skipped. GPU writes into dropped
+levels are lost, which can show as lower detail only where a game samples them.
+
+The guest, unswizzled and converted size helpers and ImageInfo::layer_stride are
+u32. The BC6H array's 0x16ad80000 bytes truncate to 0x6ad80000 (logged as
+1709 MiB), so CPU write tracking and registration cover only that part of the
+image. This predates issue 170 and stays open.

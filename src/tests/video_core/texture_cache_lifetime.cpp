@@ -86,8 +86,9 @@ struct TestImage : VideoCommon::ImageBase {
                     destination.begin());
     }
     template <class Copies>
-    void UploadMemory(TestStagingMap& map, const Copies&) {
+    void UploadMemory(TestStagingMap& map, const Copies& copies) {
         content.assign(map.mapped_span.begin(), map.mapped_span.end());
+        uploaded_copies.assign(std::begin(copies), std::end(copies));
         if (content_observer) {
             content_observer->Uploaded(*this);
         }
@@ -115,6 +116,7 @@ struct TestImage : VideoCommon::ImageBase {
         return 1;
     }
     std::vector<u8> content;
+    std::vector<VideoCommon::BufferImageCopy> uploaded_copies;
     u64 allocation_tick{};
     u32 tile_binds{};
     bool scale_down_pending{};
@@ -124,9 +126,10 @@ struct TestImage : VideoCommon::ImageBase {
 struct TestRuntime {
     VideoCommon::ImageFlagBits created_image_flags{};
     TestStagingMap DownloadStagingBuffer(size_t size, bool deferred = false) {
+        constexpr size_t overrun_reserve = size_t{1} << 20;
         TestStagingMap map;
-        map.bytes.assign(size, u8{0});
-        map.mapped_span = std::span<u8>{map.bytes};
+        map.bytes.assign(size + overrun_reserve, u8{0});
+        map.mapped_span = std::span<u8>{map.bytes}.first(size);
         return map;
     }
     TestStagingMap UploadStagingBuffer(size_t size) {
@@ -778,6 +781,79 @@ TEST_CASE("WriteBackImage writes through the memory manager of the image's own a
         CHECK(VideoCommon::TextureCacheTestAccess::WriteBack(cache, image_id, data_of(0xCD)));
         CHECK(contains(second_device, 0xCD));
         CHECK_FALSE(contains(first_device, 0xCD));
+    }
+}
+
+TEST_CASE("TextureCache: an image with trimmed levels uploads each layer's remaining mip chain",
+          "[video_core][texture_cache][trimmed_levels]") {
+    using Access = VideoCommon::TextureCacheTestAccess;
+    const bool old_multi_core = Settings::values.use_multi_core.GetValue();
+    SCOPE_EXIT { Settings::values.use_multi_core.SetValue(old_multi_core); };
+    Settings::values.use_multi_core.SetValue(false);
+    Core::System system;
+    system.Initialize();
+    Kernel::KProcess process(system.Kernel());
+    SCOPE_EXIT { system.Kernel().UnregisterKernelObject(&process); };
+    auto& cpu = process.GetMemory();
+    auto& table = process.GetPageTable().GetImpl();
+    table.Resize(32, 12);
+    cpu.SetCurrentPageTable(process);
+    constexpr u64 phys = 0x80000, guest = 0x200000, extent = 0x80000;
+    constexpr DAddr device_addr = 0x100000;
+    constexpr GPUVAddr gpu_addr = 0x400000;
+    system.DeviceMemory().buffer.ClearBackingRegion(phys, extent, 0);
+    cpu.MapMemoryRegion(table, Common::ProcessAddress{guest}, extent,
+                        Common::PhysicalAddress{Core::DramMemoryMap::Base + phys},
+                        Common::MemoryPermission::ReadWrite, false);
+    Tegra::MaxwellDeviceMemoryManager device(system.DeviceMemory());
+    device.Map(device_addr, guest, extent, device.RegisterProcess(&cpu));
+    Tegra::GPU gpu{system, false, false};
+    Null::RasterizerNull rasterizer{gpu};
+    TestRuntime runtime;
+    Cache cache{runtime, device};
+    const auto gmmu = std::make_shared<Tegra::MemoryManager>(system, device);
+    gmmu->BindRasterizer(&rasterizer);
+    gmmu->Map(gpu_addr, device_addr, extent, Tegra::PTEKind::PITCH, false);
+    Tegra::Control::ChannelState channel{1};
+    channel.memory_manager = gmmu.get();
+    channel.Init(system, 0);
+    cache.CreateChannel(channel);
+    cache.BindToChannel(1);
+
+    auto info = MakeImageInfo();
+    info.format = VideoCore::Surface::PixelFormat::BC1_RGBA_UNORM;
+    info.size = {256, 256, 1};
+    info.block = {0, 2, 0};
+    info.resources = {7, 3};
+    info.layer_stride = VideoCommon::CalculateLayerStride(info);
+    std::vector<u8> guest_bytes(size_t{info.layer_stride} * info.resources.layers);
+    REQUIRE(guest_bytes.size() <= extent);
+    std::mt19937 rng{170};
+    std::ranges::generate(guest_bytes, [&] { return static_cast<u8>(rng()); });
+    device.WriteBlockUnsafe(device_addr, guest_bytes.data(), guest_bytes.size());
+    std::vector<u8> whole(VideoCommon::CalculateUnswizzledSizeBytes(info));
+    const auto whole_copies =
+        VideoCommon::UnswizzleImage(*gmmu, gpu_addr, info, guest_bytes, whole);
+
+    const auto image_id = Access::Register(cache, info, gpu_addr, device_addr);
+    auto& image = Access::GetImage(cache, image_id);
+    const s32 first_level = GENERATE(2, 5);
+    const size_t host_levels = static_cast<size_t>(info.resources.levels - first_level);
+    image.host_level_offset = static_cast<u32>(first_level);
+    image.flags |= VideoCommon::ImageFlagBits::TrimmedLevels | VideoCommon::ImageFlagBits::CpuModified;
+    Access::Refresh(cache, image_id);
+
+    const size_t tail_offset = whole_copies[first_level].buffer_offset;
+    CHECK(image.content == std::vector<u8>(whole.begin() + tail_offset, whole.end()));
+    REQUIRE(image.uploaded_copies.size() == host_levels);
+    for (size_t level = 0; level < host_levels; ++level) {
+        const auto& copy = image.uploaded_copies[level];
+        const auto& guest_copy = whole_copies[level + first_level];
+        CHECK(copy.image_subresource.base_level == static_cast<s32>(level));
+        CHECK(copy.image_subresource.num_layers == 3);
+        CHECK(copy.buffer_offset == guest_copy.buffer_offset - tail_offset);
+        CHECK(copy.image_extent.width == guest_copy.image_extent.width);
+        CHECK(copy.image_extent.height == guest_copy.image_extent.height);
     }
 }
 

@@ -540,6 +540,43 @@ TEST_CASE("Ampere FSWZADD.NDV keeps its swizzle", "[video_core][ampere]") {
     REQUIRE(swizzled != 0);
     CHECK(((swizzled >> 20) & 0xff) == 0x49);
     CHECK(((swizzled >> 28) & 0xff) == 0xcc);
+
+    auto zero_b = code;
+    zero_b[0].words[2] = 0x000020ff;
+    const auto lowered_zero_b = LowerToMaxwell(zero_b);
+    INFO(lowered_zero_b.error);
+    REQUIRE(static_cast<bool>(lowered_zero_b));
+    CHECK(((FindMaxwell(lowered_zero_b, 0x50f8, 48) >> 20) & 0xff) == 0xff);
+    auto other_modifier = code;
+    other_modifier[0].words[2] |= 0x4000;
+    CHECK(LowerToMaxwell(other_modifier).error == "native swizzled add mode");
+}
+
+TEST_CASE("Ampere convergence-state markers write no register", "[video_core][ampere]") {
+    for (const u32 marker : {0xf55U, 0xf56U}) {
+        INFO(marker);
+        const std::array<Instruction, 5> callee{{
+            {{0x00007802, 0x20, 0x00000f00, 0}},
+            {{0x00007944, 0x10, 0x03c00000, 0}},
+            {{0x0000794d, 0, 0x03800000, 0}},
+            {{0x00007000U | marker, 0, 0, 0}},
+            {{0x00007950, 0xffffffb0, 0x03c3ffff, 0}},
+        }};
+        const auto lowered_callee = LowerToMaxwell(callee);
+        INFO(lowered_callee.error);
+        CHECK(static_cast<bool>(lowered_callee));
+
+        const std::array<Instruction, 5> gather{{
+            {{0x00087802, 0x01ff0002, 0x00000f00, 0x000fe400}},
+            {{0x00097802, 0x01000001, 0x00000f00, 0x000fe400}},
+            {{0x00087000U | marker, 0, 0, 0}},
+            {{0x040a7b63, 0x33800408, 0x041e2f08, 0x100fc200}},
+            EXIT,
+        }};
+        const auto lowered_gather = LowerToMaxwell(gather);
+        INFO(lowered_gather.error);
+        CHECK(static_cast<bool>(lowered_gather));
+    }
 }
 
 TEST_CASE("Ampere TEX.NDV becomes Maxwell TEX.NDV", "[video_core][ampere]") {

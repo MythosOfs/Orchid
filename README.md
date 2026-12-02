@@ -471,6 +471,16 @@ source and author in its message.
   `292bbb9fd8`, `9cd4f3df21`), [joebenberry-afk/Eglantine](https://github.com/joebenberry-afk/Eglantine)
   (joebenberry-afk: `25ad7ab110`) and [zortos293/Eglantine](https://github.com/zortos293/Eglantine)
   (Zortos: `fced4c09e3`, `afb1c3af45`, `830e1e8fcc`).
+- Hyrule Warriors and Xenoblade performance fixes of the fork-scan item 24 (presents that wait for
+  the previous frame per title, texture evictions without GPU waits below the critical threshold,
+  the gloom decal shader's lowering, samples queries that keep their count past a bank):
+  [Takoroka/Eglantine](https://github.com/Takoroka/Eglantine) (Takoroka: `0ad89df7dd`),
+  [MasonAlexandre/Lichii](https://github.com/MasonAlexandre/Lichii) (Mason: `01060f7163`),
+  [Alleexxi/Eglantine](https://github.com/Alleexxi/Eglantine) (Mcm190: `7fbe911614`),
+  [conongnang/Lichii](https://github.com/conongnang/Lichii) (CheezerWheezer: `d7b86404f2`, from
+  CheezerWheezer/Lichii `132cc46c9e`), [kelvenlaw/Eglantine](https://github.com/kelvenlaw/Eglantine)
+  (Rhys Denno: `fca82eb4d6`, ported by Zortos in zortos293/Eglantine `168924ad52`) and
+  [EISA-IO/Lichii](https://github.com/EISA-IO/Lichii) (EISA-IO: `1f10218dbb`).
 - Bounded argument copies in the profile select applet:
   [atmanli/Lichii](https://github.com/atmanli/Lichii) (Luke Evanson, GoatTech-42: `c3572f09a`).
 

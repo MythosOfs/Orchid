@@ -29,3 +29,4 @@ Decisions and facts the code cannot show. Code in `src/` carries no comments ([0
 | [0025](0025-kirby-air-riders-shader-and-macro-fork-fixes.md) | Iterative storage-buffer walks, uniform TEX register spans, warp ordering of shared stores, back-to-back macro calls |
 | [0026](0026-pokopia-and-bananza-rendering-fork-fixes.md) | Pokopia and Bananza rendering fixes from the fork scan (sparse joins, clears, downloads, storage pointers, passthrough outputs) |
 | [0027](0027-gpu-and-emulator-hang-fork-fixes.md) | GPU and emulator hang fixes from the fork scan (CAS ceiling, single-return helpers, RADV mesh SGPRs, geometry rebind, split writes around calls, bounded host waits, font fallback) |
+| [0028](0028-hyrule-warriors-and-xenoblade-perf-fork-fixes.md) | Hyrule Warriors and Xenoblade performance fixes from the fork scan (present wait per title, evictions without GPU waits, gloom decal lowering, samples query carry) |

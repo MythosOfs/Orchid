@@ -597,11 +597,25 @@ TEST_CASE("Ampere register bindless textures reject unsupported modifiers and sc
         {{0x16167361, 0x78000018, 0x041e0718, 0x108f4400}},
         {{0x0000794d, 0, 0x03800000, 0}},
     }};
-    for (const u32 bit : {40U, 58U, 59U, 77U, 80U, 81U, 91U}) {
+    for (const u32 bit : {40U, 58U, 59U, 80U, 81U, 91U}) {
         auto invalid = code;
         invalid[0].words[bit / 32] ^= 1U << (bit % 32);
         REQUIRE_FALSE(static_cast<bool>(LowerToMaxwell(invalid)));
     }
+    const auto plain = LowerToMaxwell(code);
+    auto ndv = code;
+    ndv[0].words[2] ^= 1U << 13;
+    const auto lowered_ndv = LowerToMaxwell(ndv);
+    REQUIRE(static_cast<bool>(plain));
+    REQUIRE(static_cast<bool>(lowered_ndv));
+    REQUIRE(lowered_ndv.instructions.size() == plain.instructions.size());
+    size_t textures = 0;
+    for (size_t i = 0; i < plain.instructions.size(); ++i) {
+        const bool texture = (plain.instructions[i] >> 56) == 0xde;
+        textures += texture ? 1 : 0;
+        REQUIRE(lowered_ndv.instructions[i] == (plain.instructions[i] | (texture ? 1ULL << 35 : 0)));
+    }
+    REQUIRE(textures == 1);
     for (const u32 word : {0xf5167361U, 0x16f57361U}) {
         auto invalid = code;
         invalid[0].words[0] = word;

@@ -126,6 +126,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code, bool geo
             // RET, BRA, NOP and ISETP/FSETP (predicate outputs) have no destination GPR; bits 16..23
             // are not a write to R0. IMAD.WIDE writes a register pair (upstream a169391e6).
             const bool no_destination = opcode == 0x950 || opcode == 0x947 || opcode == 0x918 ||
+                                        opcode == 0xf55 || opcode == 0xf56 ||
                                         (opcode & 0x1ff) == 0x00c || (opcode & 0x1ff) == 0x00b;
             const bool pair = opcode == 0x225 || opcode == 0x625 || opcode == 0x825;
             if (active_link && !no_destination &&
@@ -1065,7 +1066,7 @@ case 0x311: { // F2I.FTZ.U64.TRUNC, per nvdisasm: Maxwell's F2I gives 32 bits, s
         }
         case 0x822: { // FSWZADD: per lane 0 = a+b, 1 = a-b, 2 = b-a, 3 = b (nvdisasm PP/PN/NP/ZP).
             const u32 swizzle = insn.words[1];
-            if (swizzle > 0xff || insn.words[2] > 255)
+            if (swizzle > 0xff || (insn.words[2] & ~0x2000U) > 255)
                 return fail(index, "native swizzled add mode");
             // Maxwell's lane codes 1 and 2 are the other way round (1 = b-a, 2 = a-b).
             const u32 maxwell = ((swizzle & 0x55) << 1) | ((swizzle & 0xaa) >> 1);
@@ -2231,7 +2232,8 @@ case 0x311: { // F2I.FTZ.U64.TRUNC, per nvdisasm: Maxwell's F2I gives 32 bits, s
                     }
                     if (op != 0x326 && op != 0x802 && op != 0x307 && op != 0x421 &&
                         op != 0xa20 && op != 0xb63 && op != 0x221 && op != 0x823 &&
-                        op != 0x423 && op != 0x223 && op != 0x308 && op != 0x220 && op != 0x820)
+                        op != 0x423 && op != 0x223 && op != 0x308 && op != 0x220 && op != 0x820 &&
+                        op != 0xf55 && op != 0xf56)
                         return fail(index, "native per-tap gather control-flow proof");
                 }
                 if (!terminal) return fail(index, "native per-tap gather terminal proof");
@@ -2239,6 +2241,7 @@ case 0x311: { // F2I.FTZ.U64.TRUNC, per nvdisasm: Maxwell's F2I gives 32 bits, s
                 for (u32 cursor = index; cursor > 0 && (!offsets[0] || !offsets[1]);) {
                     const auto& definition = code[--cursor];
                     const u32 op = definition.Bits(0, 12), target = definition.Bits(16, 8);
+                    if (op == 0xf55 || op == 0xf56) continue;
                     if (op == 0xb63) {
                         const u32 count = std::popcount(definition.Bits(72, 4));
                         const u32 high = definition.Bits(64, 8);
@@ -2608,7 +2611,7 @@ case 0x311: { // F2I.FTZ.U64.TRUNC, per nvdisasm: Maxwell's F2I gives 32 bits, s
             const u32 dimension = insn.Bits(61, 3), lod = insn.Bits(87, 3);
             const u32 source_a = insn.Bits(24, 8), source_b = insn.Bits(32, 8);
             if (!native_bindless && dimension == 5 && depth_compare && lod == 0 && !split && mask == 1 &&
-                insn.Bits(54, 5) == 2 &&
+                insn.Bits(54, 5) == 2 && !insn.Bits(77, 1) &&
                 (result.required_texture_buffer == ~0U || result.required_texture_buffer == 2)) {
                 if (!insn.Bits(60, 1) || insn.Bits(76, 2) || insn.Bits(81, 3) != 7 ||
                     insn.Bits(59, 1) || insn.Bits(40, 14) > 0x1fff || insn.Bits(54, 5) != 2 ||
@@ -2634,7 +2637,7 @@ case 0x311: { // F2I.FTZ.U64.TRUNC, per nvdisasm: Maxwell's F2I gives 32 bits, s
                 constexpr std::array<u32, 8> coordinate_count{1, 2, 3, 3, 2, 3, 0, 4};
                 constexpr std::array<u32, 8> maxwell_type{0, 2, 4, 6, 1, 3, 0, 7};
                 const bool offsets = insn.Bits(76, 1) != 0;
-                if (dimension == 6 || insn.Bits(77, 1) || insn.Bits(80, 1) || insn.Bits(91, 1) ||
+                if (dimension == 6 || insn.Bits(80, 1) || insn.Bits(91, 1) ||
                     insn.Bits(81, 3) != 7 || insn.Bits(59, 1) != u32{native_bindless} ||
                     (native_bindless ? insn.Bits(40, 19) != 0 :
                      (insn.Bits(40, 14) > 0x1fff || insn.Bits(54, 5) >= 18)) ||
@@ -2681,7 +2684,8 @@ case 0x311: { // F2I.FTZ.U64.TRUNC, per nvdisasm: Maxwell's F2I gives 32 bits, s
                 if (depth_compare) copy(meta++, value(next++));
                 emit((bindless ? 0xde80000000000000ULL : 0xc000000000000000ULL) | predicate | 250 | (u64{250} << 8) |
                      (u64{meta == 246 ? 255U : 246U} << 20) | (u64{maxwell_type[dimension]} << 28) |
-                     (u64{mask} << 31) | (bindless ? 0ULL : u64{insn.Bits(40, 14)} << 36) |
+                     (u64{mask} << 31) | (u64{insn.Bits(77, 1)} << 35) |
+                     (bindless ? 0ULL : u64{insn.Bits(40, 14)} << 36) |
                      (u64{insn.Bits(90, 1)} << 49) | (u64{depth_compare} << 50) | (u64{7} << 51) |
                      (u64{offsets} << (bindless ? 36 : 54)) | (u64{lod} << (bindless ? 37 : 55)));
                 if (insn.Bits(79, 1)) {
@@ -2924,7 +2928,23 @@ case 0x311: { // F2I.FTZ.U64.TRUNC, per nvdisasm: Maxwell's F2I gives 32 bits, s
         case 0x202: // MOV register
         case 0x802: // MOV immediate
         case 0xa02: { // MOV constant buffer
-            if (insn.Bits(72, 4) != 15 || (insn.Bits(76, 16) & ~(opcode == 0xc02 ? 0x8000U : 0U))) return fail(index, "native MOV modifiers");
+            const u32 lane_mask = insn.Bits(72, 4);
+            if (opcode == 0x202 && !guarded_uniform && std::popcount(lane_mask) == 1 && !insn.Bits(76, 16) &&
+                !insn.Bits(40, 24)) {
+                const u64 guest = (predicate >> 16) & 15;
+                save_predicate();
+                emit(0xf0c8000000070000ULL | 250);
+                emit(0x0400000000070000ULL | 250 | (u64{250} << 8) | (u64{3} << 20));
+                emit(0x0100000000070000ULL | 251 | (u64{15} << 12) |
+                     (u64{static_cast<u32>(std::countr_zero(lane_mask))} << 20));
+                emit(0x5b60000000070000ULL | 7 | (u64{6} << 3) | (u64{250} << 8) | (u64{251} << 20) |
+                     ((guest & 7) << 39) | ((guest >> 3) << 42) | (u64{2} << 49));
+                emit(0x5c98000000000000ULL | (u64{6} << 16) | dest | (u64{15} << 39) |
+                     (u64{insn.Bits(32, 8)} << 20));
+                restore_predicate();
+                break;
+            }
+            if (lane_mask != 15 || (insn.Bits(76, 16) & ~(opcode == 0xc02 ? 0x8000U : 0U))) return fail(index, "native MOV modifiers");
             if (opcode == 0x802) {
                 result.instructions.push_back(base(0x0100000000000000ULL) | (u64{15} << 12) |
                     (u64{insn.words[1]} << 20));
@@ -3844,6 +3864,8 @@ case 0x311: { // F2I.FTZ.U64.TRUNC, per nvdisasm: Maxwell's F2I gives 32 bits, s
             // threads and falls through, BREAK drops the thread from that wait. Eden runs threads
             // independently, so all three are no-ops (a SYNC would wrongly jump, and a branch
             // out of a lowered SSY region would leave its token on Eden's flow stack).
+            break;
+        case 0xf55: case 0xf56:
             break;
         case 0x947: { // BRA
             // The offset's two low bits: .DIV (2) branches when the warp has diverged, .CONV (3)

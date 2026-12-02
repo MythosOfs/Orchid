@@ -235,9 +235,9 @@ public:
         // A title that counts without resetting or reporting grows the query by a slot at every
         // submission and render pass, and the query keeps every bank it touches alive. Ocarina of
         // Time's title screen and file select reached 16,384 slots over 64 banks (its gameplay
-        // windows span at most 36 slots). Past a bank, drop the count as a reset would.
+        // windows span at most 36 slots). Past a bank, carry the count into the amend value.
         if (current_query && current_query->size_slots > SamplesQueryBank::BANK_SIZE) {
-            ResetCounter();
+            CarryCurrentQuery();
         }
     }
 
@@ -358,10 +358,7 @@ public:
             });
         }
 
-        ReplicateCurrentQueryIfNeeded();
-        std::function<void()> func([this] { amend_value = accumulation_value; });
-        rasterizer->SyncOperation(std::move(func));
-        AbandonCurrentQuery();
+        CarryCurrentQuery();
         num_slots_used = 0;
         first_accumulation_checkpoint = (std::numeric_limits<size_t>::max)();
         last_accumulation_checkpoint = 0;
@@ -547,10 +544,14 @@ private:
         current_query_id = 0;
     }
 
-    void ReplicateCurrentQueryIfNeeded() {
-        if (pending_sync.empty()) {
-            return;
-        }
+    void CarryCurrentQuery() {
+        ReplicateCurrentQuery();
+        std::function<void()> func([this] { amend_value = accumulation_value; });
+        rasterizer->SyncOperation(std::move(func));
+        AbandonCurrentQuery();
+    }
+
+    void ReplicateCurrentQuery() {
         if (!current_query) {
             return;
         }

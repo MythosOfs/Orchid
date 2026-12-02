@@ -1362,25 +1362,21 @@ private:
             LOG_INFO(Service, "nx2:vi2 229 present #{} token={:#x} slot={} image={}", m_presents,
                      u64{w[2]} | (u64{w[3]} << 32), w[4], w[5]);
         }
-        static const int frames_ahead = [] {
-            const char* value = std::getenv("EDEN_NX2_FRAMES_AHEAD");
-            return value == nullptr ? -1 : value[0] == '1' ? 1 : 0;
-        }();
+        static const char* const frames_ahead = std::getenv("EDEN_NX2_FRAMES_AHEAD");
         const auto entered = std::chrono::steady_clock::now();
-        if (frames_ahead == 1 || (frames_ahead == -1 && !WaitForFrame(~w[22], w[24], true))) {
-            LOG_DEBUG(Service, "nx2:vi2 present #{} fence ({}, {:#x}), waiting for ({}, {:#x}); now {:#x}",
-                      m_presents, ~w[22], w[24], m_previous_fence_id, m_previous_fence_value,
-                      ~w[22] < HostSyncpoints ? system.Host1x().GetSyncpointManager().GetGuestSyncpointValue(~w[22]) : 0U);
-            const bool gpu_behind = frames_ahead == 1 && m_previous_fence_id < HostSyncpoints &&
-                                    !system.Host1x().GetSyncpointManager().IsReadyGuest(
-                                        m_previous_fence_id, m_previous_fence_value);
-            WaitForFrame(m_previous_fence_id, m_previous_fence_value);
-            if (gpu_behind) {
-                WaitForFrame(~w[22], w[24]);
-            }
-        } else if (frames_ahead == 0) {
-            WaitForFrame(~w[22], w[24]);
-        }
+        auto& syncpoints = system.Host1x().GetSyncpointManager();
+        WaitForNx2Present(
+            ChooseNx2PresentWait(frames_ahead, system.GetApplicationProcessProgramID()),
+            {~w[22], w[24]}, {m_previous_fence_id, m_previous_fence_value},
+            [&](Nx2Fence fence, bool unless_gpu_waits) {
+                LOG_DEBUG(Service, "nx2:vi2 present #{} waits for ({}, {:#x}); now {:#x}",
+                          m_presents, fence.id, fence.value,
+                          fence.id < HostSyncpoints ? syncpoints.GetGuestSyncpointValue(fence.id) : 0U);
+                return WaitForFrame(fence.id, fence.value, unless_gpu_waits);
+            },
+            [&](Nx2Fence fence) {
+                return fence.id >= HostSyncpoints || syncpoints.IsReadyGuest(fence.id, fence.value);
+            });
         m_previous_fence_id = ~w[22];
         m_previous_fence_value = w[24];
         const auto waited = std::chrono::steady_clock::now();

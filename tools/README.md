@@ -25,7 +25,3 @@ It's recommended to run these scripts after almost any Android change, as they a
 
 - `unused-strings.sh`: Finds unused strings in `strings.xml` files.
 - `stale-translations.sh`: Finds translated strings that aren't present in the source `strings.xml` file.
-
-## Translations
-
-- [Translation Scripts](./translations)

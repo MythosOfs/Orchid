@@ -5,7 +5,6 @@ Orchid has lots of different ways that you can contribute to its efforts, even w
 - Join our [Discord](https://discord.gg/jCCZ58VExk) community
 - Submit [reproducible bug reports](https://github.com/MythosOfs/Orchid/issues)
 - Improve documentation or share reproducible testing results
-- Contribute to our [translation efforts](./dist/languages/README.md)
 
 ## Community discussions
 

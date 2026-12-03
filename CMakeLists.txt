@@ -73,7 +73,6 @@ endif()
 
 # qt stuff
 option(ENABLE_QT "Enable the Qt frontend" ON)
-option(ENABLE_QT_TRANSLATION "Enable translations for the Qt frontend" OFF)
 option(ENABLE_UPDATE_CHECKER "Enable update checker (for Qt and Android)" OFF)
 set(ORCHID_UPDATE_REPO "MythosOfs/Orchid" CACHE STRING "GitHub repository (owner/name) whose releases the update checker and news feed read")
 set(ORCHID_BUILD_TAG "" CACHE STRING "Release tag CI publishes this build under, <channel>-build-<number>. Empty for local builds, which never report updates")
@@ -649,10 +648,6 @@ if (ENABLE_QT)
 
     if (YUZU_USE_QT_WEB_ENGINE)
         list(APPEND YUZU_QT_COMPONENTS WebEngineCore WebEngineWidgets)
-    endif()
-
-    if (ENABLE_QT_TRANSLATION)
-        list(APPEND YUZU_QT_COMPONENTS LinguistTools)
     endif()
 
     find_package(Qt6 REQUIRED COMPONENTS ${YUZU_QT_COMPONENTS} OPTIONAL_COMPONENTS ${YUZU_QT_OPTIONAL})

@@ -131,7 +131,26 @@ ENUM(WonderFps, Fps30, Fps60, Fps90, Fps120, Fps180, Fps240);
 ENUM(FramePacingMode, Target_Auto, Target_30, Target_60, Target_90, Target_120);
 ENUM(VSyncMode, Immediate, Mailbox, Fifo, FifoRelaxed);
 ENUM(VramUsageMode, Conservative, Aggressive);
-ENUM(RendererBackend, OpenGL_GLSL, Vulkan, Null, OpenGL_GLASM, OpenGL_SPIRV);
+enum class RendererBackend : u32 { Vulkan = 1, Null = 2 };
+template<>
+inline std::vector<std::pair<std::string_view, RendererBackend>> EnumMetadata<RendererBackend>::Canonicalizations() {
+    return {
+        {"Vulkan", RendererBackend::Vulkan},
+        {"Null", RendererBackend::Null},
+    };
+}
+template<>
+inline u32 EnumMetadata<RendererBackend>::Index() {
+    return 101;
+}
+template<>
+inline RendererBackend EnumMetadata<RendererBackend>::GetFirst() {
+    return RendererBackend::Vulkan;
+}
+template<>
+inline RendererBackend EnumMetadata<RendererBackend>::GetLast() {
+    return RendererBackend::Null;
+}
 ENUM(GpuAccuracy, Low, High);
 ENUM(DmaAccuracy, Default, Unsafe, Safe);
 ENUM(GpuFenceBehavior, Default, Immediate, Balanced, Accurate);

@@ -156,7 +156,7 @@ void ConfigureGraphics::PopulateVSyncModeSelection(bool use_setting) {
     vsync_mode_combobox_enum_map.clear();
     vsync_mode_combobox_enum_map.reserve(present_modes.size());
     for (const auto present_mode : present_modes) {
-        const auto mode_name = TranslateVSyncMode(present_mode, backend);
+        const auto mode_name = TranslateVSyncMode(present_mode);
         if (mode_name.isEmpty()) {
             continue;
         }
@@ -172,14 +172,7 @@ void ConfigureGraphics::PopulateVSyncModeSelection(bool use_setting) {
     if (!Settings::IsConfiguringGlobal()) {
         vsync_restore_global_button->setVisible(!Settings::values.vsync_mode.UsingGlobal());
 
-        const Settings::VSyncMode global_vsync_mode = Settings::values.vsync_mode.GetValue(true);
-        vsync_restore_global_button->setEnabled(
-            ((backend == Settings::RendererBackend::OpenGL_GLSL ||
-              backend == Settings::RendererBackend::OpenGL_GLASM ||
-              backend == Settings::RendererBackend::OpenGL_SPIRV) &&
-             (global_vsync_mode == Settings::VSyncMode::Immediate ||
-              global_vsync_mode == Settings::VSyncMode::Fifo)) ||
-            backend == Settings::RendererBackend::Vulkan);
+        vsync_restore_global_button->setEnabled(backend == Settings::RendererBackend::Vulkan);
     }
 }
 
@@ -409,23 +402,14 @@ void ConfigureGraphics::Setup(const ConfigurationShared::Builder& builder) {
     }
 }
 
-const QString ConfigureGraphics::TranslateVSyncMode(VkPresentModeKHR mode,
-                                                    Settings::RendererBackend backend) const {
+const QString ConfigureGraphics::TranslateVSyncMode(VkPresentModeKHR mode) const {
     switch (mode) {
     case VK_PRESENT_MODE_IMMEDIATE_KHR:
-        return (backend == Settings::RendererBackend::OpenGL_GLSL ||
-                backend == Settings::RendererBackend::OpenGL_GLASM ||
-                backend == Settings::RendererBackend::OpenGL_SPIRV)
-                   ? tr("Off")
-                   : QStringLiteral("Immediate (%1)").arg(tr("VSync Off"));
+        return QStringLiteral("Immediate (%1)").arg(tr("VSync Off"));
     case VK_PRESENT_MODE_MAILBOX_KHR:
         return QStringLiteral("Mailbox (%1)").arg(tr("Recommended"));
     case VK_PRESENT_MODE_FIFO_KHR:
-        return (backend == Settings::RendererBackend::OpenGL_GLSL ||
-                backend == Settings::RendererBackend::OpenGL_GLASM ||
-                backend == Settings::RendererBackend::OpenGL_SPIRV)
-                   ? tr("On")
-                   : QStringLiteral("FIFO (%1)").arg(tr("VSync On"));
+        return QStringLiteral("FIFO (%1)").arg(tr("VSync On"));
     case VK_PRESENT_MODE_FIFO_RELAXED_KHR:
         return QStringLiteral("FIFO Relaxed");
     default:
@@ -455,7 +439,7 @@ void ConfigureGraphics::ApplyConfiguration() {
     if (Settings::IsConfiguringGlobal() ||
         (!Settings::IsConfiguringGlobal() && api_restore_global_button->isEnabled())) {
         auto backend =
-            index >= combobox_translations.size() ||
+            !combobox_translations.contains(index) ||
                     size_t(api_combobox->currentIndex()) >= combobox_translations.at(index).size()
                 ? Settings::values.renderer_backend.GetValue()
                 : Settings::RendererBackend(
@@ -465,9 +449,6 @@ void ConfigureGraphics::ApplyConfiguration() {
             Settings::values.vulkan_device.SetGlobal(Settings::IsConfiguringGlobal());
             Settings::values.vulkan_device.SetValue(vulkan_device_combobox->currentIndex());
             break;
-        case Settings::RendererBackend::OpenGL_GLSL:
-        case Settings::RendererBackend::OpenGL_SPIRV:
-        case Settings::RendererBackend::OpenGL_GLASM:
         case Settings::RendererBackend::Null:
             break;
         }
@@ -533,8 +514,8 @@ Settings::RendererBackend ConfigureGraphics::GetCurrentGraphicsBackend() const {
         auto const index = Settings::EnumMetadata<Settings::RendererBackend>::Index();
         if (!Settings::IsConfiguringGlobal() && !api_restore_global_button->isEnabled())
             return Settings::values.renderer_backend.GetValue(true);
-        return index >= combobox_translations.size() || size_t(api_combobox->currentIndex()) >=
-                                                            combobox_translations.at(index).size()
+        return !combobox_translations.contains(index) || size_t(api_combobox->currentIndex()) >=
+                                                             combobox_translations.at(index).size()
                    ? Settings::values.renderer_backend.GetValue()
                    : Settings::RendererBackend(
                          combobox_translations.at(index).at(api_combobox->currentIndex()).first);
@@ -542,6 +523,6 @@ Settings::RendererBackend ConfigureGraphics::GetCurrentGraphicsBackend() const {
 
     if (selected_backend == Settings::RendererBackend::Vulkan &&
         UISettings::values.has_broken_vulkan)
-        return Settings::RendererBackend::OpenGL_GLSL;
+        return Settings::RendererBackend::Null;
     return selected_backend;
 }

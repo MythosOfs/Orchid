@@ -141,7 +141,7 @@ Required USE flags:
 * `dev-qt/qtbase network concurrent dbus gui widgets`
 * `dev-libs/quazip qt6`
 * `media-libs/libsdl3 haptic joystick sound video`
-  * Adding `X vulkan udev opengl` is recommended but not required
+  * Adding `X vulkan udev` is recommended but not required
 * `dev-cpp/cpp-httplib ssl`
 
 [Caveats](./Caveats.md#gentoo-linux)

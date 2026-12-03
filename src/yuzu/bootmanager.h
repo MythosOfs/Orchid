@@ -15,7 +15,6 @@
 #include <QObject>
 #include <QPoint>
 #include <QString>
-#include <QStringList>
 #include <QThread>
 #include <QTimer>
 #include <QWidget>
@@ -140,11 +139,8 @@ private:
 
     void OnMinimalClientAreaChangeRequest(std::pair<u32, u32> minimal_size) override;
 
-    bool InitializeOpenGL();
     bool InitializeVulkan();
     void InitializeNull();
-    bool LoadOpenGL();
-    QStringList GetUnsupportedGLExtensions() const;
 
     std::shared_ptr<InputCommon::InputSubsystem> input_subsystem;
 

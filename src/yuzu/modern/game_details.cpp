@@ -423,8 +423,6 @@ void GameDetails::RebuildActions() {
     remove_file(GameList::tr("Remove Custom Configuration"),
                 GameListRemoveTarget::CustomConfiguration);
     remove_file(GameList::tr("Remove Cache Storage"), GameListRemoveTarget::CacheStorage);
-    remove_file(GameList::tr("Remove OpenGL Pipeline Cache"), GameListRemoveTarget::GlShaderCache,
-                has_id);
     remove_file(GameList::tr("Remove Vulkan Pipeline Cache"), GameListRemoveTarget::VkShaderCache,
                 has_id);
     remove_file(GameList::tr("Remove All Pipeline Caches"), GameListRemoveTarget::AllShaderCache,

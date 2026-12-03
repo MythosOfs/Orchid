@@ -53,8 +53,6 @@ export PATH="$PATH:$PWD"
 Default MESA is a bit outdated, the following environment variables should be set for a smoother experience:
 
 ```sh
-export MESA_GL_VERSION_OVERRIDE=4.6
-export MESA_GLSL_VERSION_OVERRIDE=460
 export MESA_EXTENSION_MAX_YEAR=2025
 export MESA_DEBUG=1
 export MESA_VK_VERSION_OVERRIDE=1.3

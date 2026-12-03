@@ -312,9 +312,6 @@ int main(int argc, char* argv[]) {
     auto rounding_policy = GetHighDpiRoundingPolicy();
     QApplication::setHighDpiScaleFactorRoundingPolicy(rounding_policy);
 
-    // Enables the core to make the qt created contexts current on std::threads
-    QCoreApplication::setAttribute(Qt::AA_DontCheckOpenGLContextThreadAffinity);
-
 #ifdef _WIN32
     QApplication::setStyle(QStringLiteral("windowsvista"));
 #endif

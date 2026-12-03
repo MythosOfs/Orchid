@@ -326,7 +326,7 @@ TEST_CASE("GameSettings: Kirby fog workaround preserves fog on Turing and newer"
     CHECK(workaround(kirby, nvidia, Settings::RendererBackend::Vulkan));
     CHECK_FALSE(workaround(kirby, nvidia, Settings::RendererBackend::Vulkan, true));
     CHECK_FALSE(workaround(kirby, "RADV", Settings::RendererBackend::Vulkan));
-    CHECK_FALSE(workaround(kirby, nvidia, Settings::RendererBackend::OpenGL_GLSL));
+    CHECK_FALSE(workaround(kirby, nvidia, Settings::RendererBackend::Null));
     // Another title after Kirby clears it again.
     CHECK(workaround(kirby, nvidia, Settings::RendererBackend::Vulkan));
     CHECK_FALSE(workaround(0x0400FF500E34A001ULL, nvidia, Settings::RendererBackend::Vulkan));

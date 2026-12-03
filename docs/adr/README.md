@@ -36,3 +36,4 @@ Decisions and facts the code cannot show. Code in `src/` carries no comments ([0
 | [0032](0032-nx2-loading-notes.md) | Eden on Switch 2 titles: loading notes of the nx2 branch |
 | [0033](0033-gpu-thread-split.md) | Front and back GPU thread split (`EDEN_NX2_SPLIT`, on by default) |
 | [0034](0034-unmapped-device-read-attribution.md) | Unmapped device-read attribution (`EDEN_NX2_UNMAPPED_READ_TRACE`) |
+| [0035](0035-vulkan-only-renderer.md) | Vulkan is the only renderer; legacy `backend` values map to Vulkan or Null |

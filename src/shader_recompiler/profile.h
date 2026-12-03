@@ -51,13 +51,6 @@ struct Profile {
     bool support_derivative_control{};
     bool support_geometry_shader_passthrough{};
     bool support_native_ndc{};
-    bool support_gl_nv_gpu_shader_5{};
-    bool support_gl_amd_gpu_shader_half_float{};
-    bool support_gl_texture_shadow_lod{};
-    bool support_gl_warp_intrinsics{};
-    bool support_gl_variable_aoffi{};
-    bool support_gl_sparse_textures{};
-    bool support_gl_derivative_control{};
     bool support_scaled_attributes{};
     bool support_multi_viewport{};
     bool support_geometry_streams{};
@@ -72,8 +65,6 @@ struct Profile {
     /// Fragment outputs have to be declared even if they are not written to avoid undefined values.
     /// See Ori and the Blind Forest's main menu for reference.
     bool need_declared_frag_colors{};
-    /// Prevents fast math optimizations that may cause inaccuracies
-    bool need_fastmath_off{};
     /// Some GPU vendors use a different rounding precision when calculating texture pixel
     /// coordinates with the 16.8 format in the ImageGather instruction than the Maxwell
     /// architecture. Applying an offset does fix this mismatching rounding behaviour.
@@ -91,14 +82,6 @@ struct Profile {
     bool has_broken_fp16_float_controls{};
     /// Declaring fp32 denorm flush to zero miscompiles on some drivers
     bool has_broken_fp32_denorm_flush{};
-    /// Dynamic vec4 indexing is broken on some OpenGL drivers
-    bool has_gl_component_indexing_bug{};
-    /// The precise type qualifier is broken in the fragment stage of some drivers
-    bool has_gl_precise_bug{};
-    /// Some drivers do not properly support floatBitsToUint when used on cbufs
-    bool has_gl_cbuf_ftou_bug{};
-    /// Some drivers poorly optimize boolean variable references
-    bool has_gl_bool_ref_bug{};
     /// Ignores SPIR-V ordered vs unordered using GLSL semantics
     bool ignore_nan_fp_comparisons{};
     /// Some drivers have broken support for OpVectorExtractDynamic on subgroup mask inputs
@@ -113,8 +96,6 @@ struct Profile {
     bool support_software_tensor{};
     u32 max_compute_shared_memory_size{};
     u32 max_tensor_workgroup_size{};
-
-    u32 gl_max_compute_smem_size{};
 
     /// Maxwell and earlier nVidia architectures have broken robust support
     bool has_broken_robust{};

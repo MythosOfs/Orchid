@@ -242,8 +242,6 @@ void RemoveAddOnContent(u64 program_id, InstalledEntryType type) {
 void RemoveTransferableShaderCache(u64 program_id, GameListRemoveTarget target) {
     const auto target_file_name = [target] {
         switch (target) {
-        case GameListRemoveTarget::GlShaderCache:
-            return "opengl.bin";
         case GameListRemoveTarget::VkShaderCache:
             return "vulkan.mythos.bin"; // own name, see vk_pipeline_cache.cpp
         default:

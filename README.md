@@ -132,7 +132,7 @@ restart and program switching are currently unavailable for these launches.
 
 ### Known issues
 
-- Native compute storage and DLSS dispatch tracing are validated on CPU tests and diagnostics only so far. No NVIDIA GLASM same-runtime mixed test or delayed-setter control has run on real hardware, and a full DLSS dispatch sequence was not demonstrated in the tested real-game scenes: Fortune's Weave showed only output evidence and Star Fox never produced the expected program keys in the tested run. On AMD radeonsi, only the normal GLSL SSBO configuration is observed (3774 configure records; gameplay stopped on a memory assertion). The OpenGL mode checker passed its CPU fixtures and a negative control, and Mario Tennis Fever rendered visibly correct models and arena at 1x in the A/B run on the pre-rebase build. Real DLSS behavior in games is not yet confirmed.
+- Native compute storage and DLSS dispatch tracing are validated on CPU tests and diagnostics only so far. A full DLSS dispatch sequence was not demonstrated in the tested real-game scenes: Fortune's Weave showed only output evidence and Star Fox never produced the expected program keys in the tested run. Real DLSS behavior in games is not yet confirmed.
 
 ## Showcase
 

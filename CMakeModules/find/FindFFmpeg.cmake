@@ -14,7 +14,7 @@
 #  FFmpeg_INCLUDE_<component>: where to find <component>.h
 #  FFmpeg_LIBRARY_<component>: where to find the <component> library
 #  FFmpeg_INCLUDE_DIR: aggregate all the include paths
-#  FFmpeg_LIBRARIES: aggregate all the paths to the libraries
+#  FFmpeg_LIBRARIES: aggregate the paths to the requested component libraries
 #  FFmpeg_FOUND: True if all components have been found
 #
 # This module defines the following targets, which are preferred over variables:
@@ -145,7 +145,7 @@ foreach(c ${_FFmpeg_ALL_COMPONENTS})
   find_ffmpeg(${c})
 endforeach()
 
-foreach(c ${_FFmpeg_ALL_COMPONENTS})
+foreach(c ${FFmpeg_FIND_COMPONENTS})
   if(FFmpeg_${c}_FOUND)
     list(APPEND FFmpeg_INCLUDE_DIR ${FFmpeg_INCLUDE_${c}})
     list(APPEND FFmpeg_LIBRARIES ${FFmpeg_LIBRARY_${c}})

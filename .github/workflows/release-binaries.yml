@@ -182,7 +182,7 @@ jobs:
           packages=(
             autoconf cmake g++ gcc git glslang-tools libglu1-mesa-dev mold
             libpulse-dev libtool libudev-dev libxkbcommon-x11-0
-            mesa-common-dev nasm ninja-build libavfilter-dev libavcodec-dev
+            mesa-common-dev nasm ninja-build libavcodec-dev
             libswscale-dev pkg-config zlib1g-dev libva-dev libvdpau-dev
             spirv-tools spirv-headers libusb-1.0-0-dev
             libboost-dev libboost-fiber-dev libboost-context-dev

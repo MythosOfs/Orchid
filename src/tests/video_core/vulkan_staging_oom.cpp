@@ -28,6 +28,8 @@ using namespace Common::Literals;
 
 constexpr size_t HELD = 40_MiB;
 constexpr size_t NEXT = 48_MiB;
+constexpr size_t STREAM = 128_MiB;
+constexpr size_t REGION = STREAM / StagingBufferPool::NUM_SYNCS;
 
 struct SmallLavapipe {
     std::shared_ptr<Common::DynamicLibrary> library = OpenLibrary();
@@ -127,4 +129,92 @@ TEST_CASE("Staging OOM: a download that cannot fit still throws",
     const StagingBufferRef held = pool.Request(HELD, MemoryUsage::Upload);
     REQUIRE(held.buffer != pool.StreamBuf());
     CHECK_THROWS_AS(pool.Request(NEXT, MemoryUsage::Download), vk::Exception);
+}
+
+TEST_CASE("Staging OOM: a stream region handed out before the recovery stays busy after it",
+          "[video_core][vulkan][staging_oom]") {
+    SmallLavapipe lavapipe;
+    if (!lavapipe.pool) {
+        SKIP("lavapipe is not available");
+    }
+    StagingBufferPool& pool = *lavapipe.pool;
+    const StagingBufferRef first = pool.Request(REGION, MemoryUsage::Upload);
+    REQUIRE(first.buffer == pool.StreamBuf());
+    REQUIRE(first.offset == 0);
+    REQUIRE(pool.Request(4_KiB, MemoryUsage::Upload).buffer == pool.StreamBuf());
+    REQUIRE(pool.Request(HELD, MemoryUsage::Upload).buffer != pool.StreamBuf());
+    const StagingBufferRef recovered = pool.Request(NEXT, MemoryUsage::Upload);
+    REQUIRE(recovered.buffer == pool.StreamBuf());
+
+    StagingBufferRef last = recovered;
+    while (last.offset + last.mapped_span.size() + REGION < STREAM) {
+        last = pool.Request(REGION, MemoryUsage::Upload);
+        REQUIRE(last.buffer == pool.StreamBuf());
+    }
+    const size_t tail = STREAM - 4_KiB - (last.offset + last.mapped_span.size());
+    CHECK(pool.Request(tail, MemoryUsage::Upload).buffer == pool.StreamBuf());
+    const StagingBufferRef wrapped = pool.Request(4_KiB, MemoryUsage::Upload);
+    CHECK(wrapped.buffer != pool.StreamBuf());
+}
+
+TEST_CASE("Staging OOM: the stream fallback does not overwrite regions handed out this tick",
+          "[video_core][vulkan][staging_oom]") {
+    SmallLavapipe lavapipe;
+    if (!lavapipe.pool) {
+        SKIP("lavapipe is not available");
+    }
+    StagingBufferPool& pool = *lavapipe.pool;
+    for (size_t offset = 0; offset + REGION < STREAM; offset += REGION) {
+        REQUIRE(pool.Request(REGION, MemoryUsage::Upload).buffer == pool.StreamBuf());
+    }
+    REQUIRE(pool.Request(REGION, MemoryUsage::Upload).buffer != pool.StreamBuf());
+    REQUIRE(pool.Request(HELD, MemoryUsage::Upload).buffer != pool.StreamBuf());
+    CHECK_THROWS_AS(pool.Request(NEXT, MemoryUsage::Upload), vk::Exception);
+}
+
+TEST_CASE("Staging OOM: the stream fallback checks region 0 after a wrap found it busy",
+          "[video_core][vulkan][staging_oom]") {
+    SmallLavapipe lavapipe;
+    if (!lavapipe.pool) {
+        SKIP("lavapipe is not available");
+    }
+    StagingBufferPool& pool = *lavapipe.pool;
+    for (size_t offset = 0; offset + REGION < STREAM; offset += REGION) {
+        REQUIRE(pool.Request(REGION, MemoryUsage::Upload).buffer == pool.StreamBuf());
+    }
+    REQUIRE(pool.Request(REGION, MemoryUsage::Upload).buffer != pool.StreamBuf());
+    size_t held = 0;
+    for (; held < 64; ++held) {
+        try {
+            pool.Request(REGION / 2, MemoryUsage::Upload, true);
+        } catch (const vk::Exception&) {
+            break;
+        }
+    }
+    REQUIRE(held < 64);
+    CHECK_THROWS_AS(pool.Request(REGION / 2, MemoryUsage::Upload), vk::Exception);
+}
+
+TEST_CASE("Staging OOM: the stream fallback checks the busy regions ahead of the iterator",
+          "[video_core][vulkan][staging_oom]") {
+    SmallLavapipe lavapipe;
+    if (!lavapipe.pool) {
+        SKIP("lavapipe is not available");
+    }
+    StagingBufferPool& pool = *lavapipe.pool;
+    REQUIRE(pool.Request(REGION, MemoryUsage::Upload).offset == 0);
+    StagingBufferRef last = pool.Request(REGION, MemoryUsage::Upload);
+    REQUIRE(last.buffer == pool.StreamBuf());
+    lavapipe.scheduler->Finish();
+    while (last.offset + last.mapped_span.size() + REGION < STREAM) {
+        last = pool.Request(REGION, MemoryUsage::Upload);
+        REQUIRE(last.buffer == pool.StreamBuf());
+    }
+    const size_t tail = STREAM - 4_KiB - (last.offset + last.mapped_span.size());
+    REQUIRE(pool.Request(tail, MemoryUsage::Upload).buffer == pool.StreamBuf());
+    const StagingBufferRef wrapped = pool.Request(4_KiB, MemoryUsage::Upload);
+    REQUIRE(wrapped.buffer == pool.StreamBuf());
+    REQUIRE(wrapped.offset == 0);
+    REQUIRE(pool.Request(HELD, MemoryUsage::Upload).buffer != pool.StreamBuf());
+    CHECK_THROWS_AS(pool.Request(5 * REGION, MemoryUsage::Upload), vk::Exception);
 }

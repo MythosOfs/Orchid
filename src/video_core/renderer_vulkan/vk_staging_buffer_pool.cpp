@@ -327,14 +327,14 @@ StagingBufferRef StagingBufferPool::CreateStagingBuffer(size_t size, MemoryUsage
              {&device_local_cache, &upload_cache, &download_cache}) {
             for (StagingBuffers& staging : *cache) {
                 for (StagingBuffer& entry : staging.entries) {
-                    if (!entry.deferred && entry.tick >= current_tick) {
+                    if (entry.tick == current_tick) {
                         entry.tick = next_tick;
                     }
                 }
             }
         }
         for (u64& sync_tick : sync_ticks) {
-            if (sync_tick >= current_tick) {
+            if (sync_tick == current_tick) {
                 sync_tick = next_tick;
             }
         }
@@ -346,7 +346,9 @@ StagingBufferRef StagingBufferPool::CreateStagingBuffer(size_t size, MemoryUsage
         if (logged++ == 0) {
             LogMemoryStatistics(device);
         }
-        if (usage != MemoryUsage::Upload || deferred || iterator + size >= stream_buffer_size) {
+        if (usage != MemoryUsage::Upload || deferred || iterator + size >= stream_buffer_size ||
+            AreRegionsActive(free_iterator == 0 ? 0 : Region(free_iterator) + 1,
+                             Region(iterator + size) + 1)) {
             LOG_CRITICAL(Render_Vulkan, "No memory for a {} byte staging buffer (usage {})", size,
                          static_cast<u32>(usage));
             throw vk::Exception(VK_ERROR_OUT_OF_DEVICE_MEMORY);
@@ -356,7 +358,6 @@ StagingBufferRef StagingBufferPool::CreateStagingBuffer(size_t size, MemoryUsage
                       "No memory for a {} byte upload buffer; using the stream buffer", size);
         }
         const size_t offset = iterator;
-        free_iterator = (std::max)(free_iterator, offset + size);
         iterator = Common::AlignUp(offset + size, MAX_ALIGNMENT);
         return StagingBufferRef{
             .buffer = *stream_buffer,

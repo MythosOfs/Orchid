@@ -148,6 +148,7 @@ add_executable(tests
     video_core/vulkan_enumerate.cpp
     video_core/gpu_split_ring.cpp
     video_core/query_copy.cpp
+    video_core/queries_prefix_scan.cpp
     video_core/multi_range_buffer.cpp
     video_core/shader_reuse_environment.cpp
     video_core/shader_notify.cpp
@@ -279,6 +280,8 @@ if (TARGET OpenSSL::SSL)
 endif()
 
 target_link_libraries(tests PRIVATE common core frontend_common input_common video_core tz)
+target_include_directories(tests PRIVATE ${PROJECT_BINARY_DIR}/src/video_core/host_shaders/include)
+add_dependencies(tests host_shaders)
 
 if (ENABLE_QT)
     target_sources(tests PRIVATE qt_common/qt_config_ban_list.cpp

@@ -40,8 +40,9 @@ later items are in the item 24 report, not in the skip list.
   `CollectorDeleteOrder`; `texture_cache.h` `RunGarbageCollector`). Deleting an image the GPU wrote
   first copies it back, which waits for the GPU. From the expected-memory threshold on, each such
   deletion was a hitch (Ocarina of Time in the fork: 304 of 408 deletions in 40 waits on a camera
-  turn). They now happen only in aggressive mode (past `critical_memory`, which the second
-  `Configure(true)` pass of every collection reaches) or while `out_of_memory_collect_frames` runs,
+  turn). They now happen only in aggressive mode or while `out_of_memory_collect_frames` runs.
+  Aggressive mode is the second `Configure(true)` pass, which a collection runs only when memory
+  is still at or past `critical_memory` after its first pass (`texture_cache.h` `RunGarbageCollector`);
   and the block-fill order puts them after every image that needs no copy-back (+2.0 to their fill,
   which lies in [0, 1]). Between the two thresholds the cache keeps more GPU-written images, so a
   title on an 8 GB card reaches `critical_memory` sooner. conongnang/Lichii `d7b86404f2`
@@ -95,6 +96,19 @@ later items are in the item 24 report, not in the skip list.
 
   The prefix-scan shader had a race: every invocation read `accumulated_data` while the chunk's first
   invocation wrote it; a `barrier()` after the read fixes it (the no-subgroup variant already had one).
+  The fold makes segments longer than one subgroup common, which exposed three older defects, all
+  present in Eden (XERJ index of 2026-11-29): the subgroup variant took its single-subgroup shortcut
+  by comparing `accumulation_limit`, the last active index, with a count (Eden
+  `queries_prefix_scan_sum.comp:145`; 65 slots with 8 lanes gave 1), and its cross-subgroup step
+  (`subgroupShuffle` at :167) only reached `gl_SubgroupSize` subgroups (2048 slots with 8 lanes gave
+  512). It now sums the preceding subgroups' totals from shared memory and needs no shuffle. Both
+  variants loaded and stored all 2048 slots although `QueriesPrefixScanPass::Run` binds only the
+  segment (Eden :123/:92, nosubgroups :83/:125, `vk_compute_pass.cpp:467-468`); loads and stores past
+  `accumulation_limit` are now skipped. The no-subgroup variant's up-sweep gave each of its 512
+  invocations one of the 1024 additions per step (Eden nosubgroups :101-109; 2048 slots gave 1); each
+  invocation now loops over its share. `[lavapipe]` dispatches both shaders on lavapipe, skipped
+  without a CPU Vulkan device, against a prefix oracle, with guard slots around the segment and once
+  with the guard space bound.
   Two gaps predate this change and stay: a report synced on the fence path is freed in
   `CounterReport` while still listed in `pending_sync`, and `ResetCounter` clears the GPU accumulator
   only when the next segment needs it. Tests (`[query_cache]`) drive the streamer with a fake backend

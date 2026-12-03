@@ -4,7 +4,7 @@ Status: accepted, 2026-11-20 (moved out of code comments, see [0001](0001-no-cod
 
 ## Context
 
-Switch 2 titles reach the graphics system through `nx2:gsv` and the sessions it hands out (syncpt, nvsrv, gpu_time, native memory and images, GameChat, camera, stream play). Nothing documents these protocols: their layouts were read from the titles' statically linked SDKs, from the shared `changes.patch` (see NX2_NOTES.md) and from failures in real games.
+Switch 2 titles reach the graphics system through `nx2:gsv` and the sessions it hands out (syncpt, nvsrv, gpu_time, native memory and images, GameChat, camera, stream play). Nothing documents these protocols: their layouts were read from the titles' statically linked SDKs, from the shared `changes.patch` (see [0032](0032-nx2-loading-notes.md)) and from failures in real games.
 
 ## Decision
 

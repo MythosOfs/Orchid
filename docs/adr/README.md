@@ -21,7 +21,7 @@ Decisions and facts the code cannot show. Code in `src/` carries no comments ([0
 | [0015](0015-texture-cache.md) | Texture cache upload and write-back |
 | [0016](0016-guest-memory-spans.md) | Guest address-space span lookup |
 | [0017](0017-switch-2-guest-counter-rate.md) | Switch 2 guest counter rate across CPU clock settings |
-| [0019](0019-switch-2-edition-program-selection.md) | Switch 2 Edition restarts, program indices and loose or packed update data |
+| [0019](0019-gpu-page-table-writer-serialisation.md) | GPU page-table writer serialisation: `notify_guard`, `pte_guard`, page-table ops |
 | [0021](0021-texel-buffer-descriptor-fallback.md) | Texel buffer bindings fall back to a legal descriptor instead of skipping the draw |
 | [0022](0022-service-registration-after-shutdown.md) | `Services` owns and joins its host service threads; blocking lookups end on `ServiceManager::Close` |
 | [0023](0023-cubeb-recovery-clock-and-watchdog-test-seam.md) | Cubeb recovery clock and the watchdog test seam |
@@ -32,3 +32,7 @@ Decisions and facts the code cannot show. Code in `src/` carries no comments ([0
 | [0028](0028-hyrule-warriors-and-xenoblade-perf-fork-fixes.md) | Hyrule Warriors and Xenoblade performance fixes from the fork scan (present wait per title, evictions without GPU waits, gloom decal lowering, samples query carry) |
 | [0029](0029-dependency-diet-gdb-listener-and-windows-symlink-fallback.md) | Dependency diet (item 180): GDB listener close order, loopback test seam, Windows reparse-tag fallback and stack buffer, normalized FFmpeg prefix check |
 | [0030](0030-low-vram-staging-and-astc-fork-fixes.md) | Low-VRAM staging and ASTC decode fixes from the fork scan (staging OOM recovery, 32 MiB upload chunks, batched ASTC decode with scratch retry) |
+| [0031](0031-switch-2-edition-program-selection.md) | Switch 2 Edition restarts, program indices and loose or packed update data |
+| [0032](0032-nx2-loading-notes.md) | Eden on Switch 2 titles: loading notes of the nx2 branch |
+| [0033](0033-gpu-thread-split.md) | Front and back GPU thread split (`EDEN_NX2_SPLIT`, on by default) |
+| [0034](0034-unmapped-device-read-attribution.md) | Unmapped device-read attribution (`EDEN_NX2_UNMAPPED_READ_TRACE`) |

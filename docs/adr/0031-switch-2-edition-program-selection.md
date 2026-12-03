@@ -1,4 +1,4 @@
-# 0019. Program selection for Switch 2 Editions
+# 0031. Program selection for Switch 2 Editions
 
 Status: proposed in GitLab MR !162.
 

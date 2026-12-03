@@ -208,7 +208,7 @@ update checker; `git pull` is the update. Windows (MSVC) and macOS builds are de
 - [User handbook](docs/user/README.md)
 - [Build guide](docs/Build.md) and [dependencies](docs/Deps.md)
 - [Fire Emblem: Fortune's Weave bring-up notes](docs/FE_FORTUNES_WEAVE.md)
-- [Switch 2 loading notes](NX2_NOTES.md)
+- [Switch 2 loading notes](docs/adr/0032-nx2-loading-notes.md)
 - [Development tools](tools)
 - [Fork scan: taking fixes from Eglantine forks](docs/ForkScan.md)
 

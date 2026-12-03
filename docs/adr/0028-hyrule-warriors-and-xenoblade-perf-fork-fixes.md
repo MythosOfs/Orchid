@@ -110,7 +110,10 @@ later items are in the item 24 report, not in the skip list.
   swapped, 65 ones gave 9 at the first slot and a correct total. Its 128 shared totals (Eden `:60`)
   did not cover a subgroup size of 1 either. A correct subgroup scan needs full subgroups
   (`computeFullSubgroups` and the pipeline flag) and slots taken from subgroup and lane IDs; the
-  shared-memory scan needs neither, and it is one workgroup per 2048 reports. `[lavapipe]` dispatches
+  shared-memory scan needs neither, and it is one workgroup per 2048 reports. On the RX 9070 XT
+(RADV, which picked the subgroup variant before) #143's 60 s combat window ran the same with either
+shader: 59.0 / 59.9 / 52.8 fps mean / median / p5 against 59.4 / 59.9 / 53.3, frames over 1 s left
+out, low host load (item 24 A4 fix round 3b, runs 32 and 31). `[lavapipe]` dispatches
   it on lavapipe, skipped without a CPU Vulkan device, against a prefix oracle, with guard slots
   around the segment, once with the guard space bound and once with adjacent local IDs swapped.
   Two gaps predate this change and stay: a report synced on the fence path is freed in

@@ -486,7 +486,9 @@ source and author in its message.
   [intellq/Lichii](https://github.com/intellq/Lichii) (Zortos: `61c51d3094`, `a4d4b07622`,
   `ac87f0adab`), [zortos293/Eglantine](https://github.com/zortos293/Eglantine) (marcochiusso-lgtm:
   `068cf489f3`), [marArcz/Lichii](https://github.com/marArcz/Lichii) (marArcz: `9876e4c2f2`) and
-  [myshadowww/Lichii](https://github.com/myshadowww/Lichii) (zortos293: `fbac202848`).
+  [myshadowww/Lichii](https://github.com/myshadowww/Lichii) (zortos293: `fbac202848`). The staging
+  free-and-retry step of `61c51d3094` comes from [Frizti/Fritchii](https://github.com/Frizti/Fritchii)
+  `464fbb45bb`.
 - Bounded argument copies in the profile select applet:
   [atmanli/Lichii](https://github.com/atmanli/Lichii) (Luke Evanson, GoatTech-42: `c3572f09a`).
 

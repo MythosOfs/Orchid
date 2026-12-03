@@ -27,16 +27,26 @@ below adapt them to Orchid. Deferred rows of the batch are in the item 24 report
   4. throws otherwise. Downloads and deferred uploads (held across ticks) cannot use the stream
      buffer, so they still throw.
 
+  The recovery covers only the pool's own allocations. Its callers get a buffer or, as on main,
+  `vk::Exception`: `RefreshContents` catches only `std::bad_alloc` around whole-image uploads,
+  and written-layer uploads (whose dirty marks are cleared before the upload), async uploads and
+  query readbacks catch nothing, so a staging OOM the pool cannot recover still ends emulation
+  there. `TranscodeAstcToBcn` converts the one it requests itself (below).
+
   intellq/Lichii `61c51d3094`, `a4d4b07622`, `ac87f0adab` (Zortos), ported in the final form of the
-  last one. Reductions: the fork moved every non-deferred tick at or after the waited tick; ticks
+  last one; the free-and-retry step of `61c51d3094` comes from Frizti/Fritchii `464fbb45bb`.
+  Reductions: the fork moved every non-deferred tick at or after the waited tick; ticks
   are never ahead of the current one and deferred buffers carry the maximum tick, so the move
   compares for equality. The fallback does not advance the stream's checked mark: the next stream
   request checks those regions again (they are idle, the fallback verified them) and stamps them.
   `Scheduler::EndPendingOperations` skips the query-cache close when the scheduler has no query
   cache; that only happens in the lavapipe tests, which drive the real pool and scheduler.
-- **Written layers upload in chunks of at most 32 MiB** (`texture_cache.h` `UploadLayers`), as
-  `UploadInChunks` does for whole images. Four written 16 MiB layers took one 64 MiB buffer before.
-  intellq/Lichii `61c51d3094`, UploadLayers part.
+- **Written layers upload in chunks of 32 MiB of guest layers** (`texture_cache.h` `UploadLayers`),
+  as `UploadInChunks` does for whole images. Four written 16 MiB layers took one 64 MiB buffer
+  before. The chunk counts guest layer strides: a layer larger than 32 MiB still stages whole (as
+  in the fork), plain formats stage their unswizzled size, which can differ from the guest stride,
+  and the pool rounds each request up to its size class. intellq/Lichii `61c51d3094`, UploadLayers
+  part.
 - **ASTC arrays decode in batches** (`astc_decode_scratch.h`, `TranscodeAstcToBcn`). A batch holds
   as many layers as fit in 64 MiB of RGBA8 (at least one); each batch is decoded and BC-encoded
   into its layers of one output buffer. Free decode images are reused only at the same batch size.
@@ -45,15 +55,29 @@ below adapt them to Orchid. Deferred rows of the batch are in the item 24 report
     again). A single batch keeps main's order: decode, flush, request, encode.
   - Before an upload that will transcode, `PrepareImageUpload` (called from `RefreshContents`
     before the staging buffer is taken) recycles finished decode images and waits for the oldest
-    pending one while pending plus next decode memory exceeds 512 MiB.
+    pending one while pending plus next decode memory exceeds 512 MiB. `TranscodeAstcToBcn` does
+    not recycle again: `UploadInChunks` never takes accelerated images, so every transcode follows
+    a `PrepareImageUpload`. Recycling returns at once while the oldest pending image is busy. The
+    remaining per-transcode cost on ample VRAM is that recycle, the pending-budget sum and the
+    free-image search.
+  - The decode image is allocated backed only (`MemoryAllocator::TryCreateImage`: budget, over
+    budget, host memory; never the unbacked sparse image `CreateImage` falls back to, which the
+    decoder would write into nothing). When it does not fit, as in `068cf489f3`: a free image of
+    the same shape with half, a quarter, ... of the batch is used; otherwise every free decode
+    image is dropped and the full batch, then half of it and so on down to one layer, is
+    allocated. If one layer does not fit either, the transcode throws `std::bad_alloc`, which
+    `RefreshContents` handles like any scratch failure: the image stays CPU-modified and uploads
+    again after 60 frames (the fork transitioned the image and returned, leaving it empty for
+    good).
+  - The output buffer is requested after the first batch is recorded. If the pool cannot recover
+    it (`vk::Exception` with `VK_ERROR_OUT_OF_DEVICE_MEMORY`), the decode image goes to the
+    pending list with the current tick, since the recorded batch still uses it, and the transcode
+    throws `std::bad_alloc` the same way. Main threw `vk::Exception` from the GPU thread there.
 
   zortos293/Eglantine `068cf489f3` (marcochiusso-lgtm), marArcz/Lichii `9876e4c2f2` (marArcz),
   myshadowww/Lichii `fbac202848` (zortos293). Reductions:
   - The integrated-GPU 256 MiB batch bound of `fbac202848` is not ported: the 64 MiB bound of
     `9876e4c2f2` holds on every device and is tighter.
-  - `068cf489f3` halves the batch when the decode image fails to allocate. Orchid's
-    `MemoryAllocator::CreateImage` spills to host memory instead of failing, so there is no
-    failure to react to; the fixed 64 MiB batch bounds the image up front.
 - **`EDEN_NX2_NO_NATIVE_ASTC`** (`vulkan_device.cpp`) reports no native ASTC support. Lavapipe
   samples ASTC natively, so without it the transcode path never runs there; the tests set it
   around device creation.
@@ -86,5 +110,28 @@ below adapt them to Orchid. Deferred rows of the batch are in the item 24 report
   levels and batch. With the validation layer (synchronization validation on) the batched decode
   reports no error: it catches a wrong first-batch layout, a missing barrier between batches and a
   batch input range past the staging buffer, none of which change lavapipe's output.
-- Not covered by a test: the `host_level_offset` path (native tiling above 2048) of the batch
-  input stride.
+- `[astc_batches]` trimmed layout: a native-tiled 4096x2048 array with three levels and nine
+  layers keeps two levels from guest level 1 on (`host_level_offset` 1) and decodes in batches of
+  six and three. Its input is staged as `UploadImageContents` does (each layer's tail at the
+  compact stride, behind a zeroed prefix, distinct blocks per layer and level); layers 5, 6 and 8
+  match single-layer transcodes.
+- `[astc_batches]` decode image OOM (lavapipe heap capped at 512 MiB, the rest of it taken by one
+  buffer): with 10 MiB left and a free decode image of another shape, that image is dropped and
+  the full batch of 12 is allocated; with 45 MiB left the batch halves to 6, and the next upload
+  reuses that free 6-layer image; with 20 MiB left it halves to 3, and the next upload reuses that
+  free 3-layer image while keeping a free image of another shape; with 2 MiB left the upload throws `std::bad_alloc` and leaves
+  nothing pending. Every successful case matches the unconstrained transcode. Before the change
+  `CreateImage` fell back to an unbacked sparse image: the batch stayed 12, the free image of
+  another shape was kept and the 2 MiB case threw nothing.
+- `[astc_batches]` output OOM, under the validation layer: the heap is filled to the cap including
+  the free space inside VMA's blocks, and the earlier output and readback buffers are requested
+  again so that releasing idle buffers frees nothing. The output buffer of a multi-batch transcode
+  then only fits once the pool's wait frees those submitted buffers, for an input from a pooled
+  buffer (4x4, 14 layers) and from the stream buffer (12x12, 12 layers). Exactly one tick passes
+  during the upload (multi-batch uploads never submit otherwise, so the wait ran), the later
+  batches are encoded, the readback matches the unconstrained transcode and the layer reports no
+  error. With the pool's wait removed the upload throws `VK_ERROR_OUT_OF_DEVICE_MEMORY` in both
+  cases. When the output does not fit even after the wait (the requested buffers stay in the
+  current tick), the upload throws `std::bad_alloc` and keeps its decode image pending; before the
+  change it threw `vk::Exception`.
+- The `[astc_batches]` tests passed 20 of 20 runs in random order.

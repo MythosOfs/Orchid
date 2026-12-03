@@ -29,7 +29,6 @@
 #include "common/fs/ryujinx_compat.h"
 #include "main_window.h"
 #include "network/network.h"
-#include "qt_common/discord/discord.h"
 #include "ui_main.h"
 
 // Other Yuzu stuff //
@@ -306,12 +305,6 @@ static void RemoveTitlebarFilter() {
 
 using namespace Common::Literals;
 
-#include "qt_common/discord/discord.h"
-
-#ifdef USE_DISCORD_PRESENCE
-#include "qt_common/discord/discord_impl.h"
-#endif
-
 #ifdef QT_STATICPLUGIN
 #include <QtPlugin>
 
@@ -338,15 +331,6 @@ constexpr int default_input_update_timeout = 1;
 constexpr int EmuThreadStopTimeoutMs = 10'000;
 
 constexpr size_t CopyBufferSize = 1_MiB;
-
-/**
- * "Callouts" are one-time instructional messages shown to the user. In the config settings, there
- * is a bitfield "callout_flags" options, used to track if a message has already been shown to the
- * user. This is 32-bits - if we have more than 32 callouts, we should retire and recycle old ones.
- */
-enum class CalloutFlag : uint32_t {
-    DRDDeprecation = 0x2,
-};
 
 const int MainWindow::max_recent_files_item;
 
@@ -434,9 +418,6 @@ MainWindow::MainWindow(bool has_broken_vulkan)
 
     default_theme_paths = QIcon::themeSearchPaths();
     UpdateUITheme();
-
-    SetDiscordEnabled(UISettings::values.enable_discord_presence.GetValue());
-    discord_rpc->Update();
 
     play_time_manager = std::make_unique<PlayTime::PlayTimeManager>();
 
@@ -2397,7 +2378,6 @@ bool MainWindow::OnShutdownBegin() {
     QtCommon::system->SetShuttingDown(true);
     status_bar_update_timer.stop();
     LOG_INFO(Frontend, "Shutdown requested; waiting for emulation thread");
-    discord_rpc->Pause();
 
     RequestGameExit();
     QtCommon::emu_thread->disconnect();
@@ -2497,7 +2477,6 @@ void MainWindow::OnEmulationStopped() {
     emulation_running = false;
     UpdateMenuBarVisibility();
 
-    discord_rpc->Update();
     Common::FeralGamemode::Stop();
 
     // The emulation is stopped, so closing the window or not does not matter anymore
@@ -3406,7 +3385,6 @@ void MainWindow::OnStartGame() {
     play_time_manager->SetProgramId(QtCommon::system->GetApplicationProcessProgramID());
     play_time_manager->Start();
 
-    discord_rpc->Update();
     Common::FeralGamemode::Start();
 }
 
@@ -3965,7 +3943,6 @@ void MainWindow::OnConfigure() {
 
     const auto old_theme = UISettings::values.theme;
     const bool old_modern_interface = UISettings::values.modern_interface.GetValue();
-    const bool old_discord_presence = UISettings::values.enable_discord_presence.GetValue();
     const auto old_language_index = Settings::values.language_index.GetValue();
     const bool old_gamemode = UISettings::values.enable_gamemode.GetValue();
 #ifdef __unix__
@@ -4041,9 +4018,6 @@ void MainWindow::OnConfigure() {
         ApplyInterfaceStyle();
         // The two interfaces use different icon sizes.
         UISettings::values.is_game_list_reload_pending = true;
-    }
-    if (UISettings::values.enable_discord_presence.GetValue() != old_discord_presence) {
-        SetDiscordEnabled(UISettings::values.enable_discord_presence.GetValue());
     }
     if (UISettings::values.enable_gamemode.GetValue() != old_gamemode) {
         SetGamemodeEnabled(UISettings::values.enable_gamemode.GetValue());
@@ -5234,8 +5208,6 @@ void MainWindow::UpdateUISettings() {
     UISettings::values.show_status_bar = ui->action_Show_Status_Bar->isChecked();
     UISettings::values.show_perf_overlay = ui->action_Show_Performance_Overlay->isChecked();
 
-    UISettings::values.first_start = false;
-
     Settings::values.enable_overlay = ui->action_Enable_Overlay_Applet->isChecked();
 }
 
@@ -5720,18 +5692,6 @@ void MainWindow::OnLanguageChanged(const QString& locale) {
     ui->retranslateUi(this);
     multiplayer_state->retranslateUi();
     UpdateWindowTitle();
-}
-
-void MainWindow::SetDiscordEnabled([[maybe_unused]] bool state) {
-#ifdef USE_DISCORD_PRESENCE
-    if (state)
-        discord_rpc = std::make_unique<DiscordRPC::DiscordImpl>(*QtCommon::system);
-    else
-        discord_rpc = std::make_unique<DiscordRPC::NullImpl>();
-#else
-    discord_rpc = std::make_unique<DiscordRPC::NullImpl>();
-#endif
-    discord_rpc->Update();
 }
 
 void MainWindow::SetGamemodeEnabled(bool state) {

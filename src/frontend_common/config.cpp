@@ -363,10 +363,6 @@ void Config::ReadDebuggingValues() {
     BeginGroup(Settings::TranslateCategory(Settings::Category::Debugging));
 
     if (global) {
-        // Intentionally not using the QT default setting as this is intended to be changed in the ini
-        Settings::values.record_frame_times =
-            ReadBooleanSetting(std::string("record_frame_times"), std::make_optional(false));
-
         ReadCategory(Settings::Category::Debugging);
         ReadCategory(Settings::Category::DebuggingGraphics);
     } else {
@@ -669,9 +665,6 @@ void Config::SaveDebuggingValues() {
     BeginGroup(Settings::TranslateCategory(Settings::Category::Debugging));
 
     if (global) {
-        // Intentionally not using the QT default setting as this is intended to be changed in the ini
-        WriteBooleanSetting(std::string("record_frame_times"), Settings::values.record_frame_times);
-
         WriteCategory(Settings::Category::Debugging);
         WriteCategory(Settings::Category::DebuggingGraphics);
     } else {

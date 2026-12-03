@@ -3,10 +3,8 @@
 
 #pragma once
 
-#include <array>
 #include <atomic>
 #include <chrono>
-#include <cstddef>
 #include <memory>
 #include <mutex>
 #include "common/common_types.h"
@@ -44,11 +42,6 @@ public:
     PerfStatsResults GetAndResetStats(std::chrono::microseconds current_system_time_us);
 
     /**
-     * Returns the arithmetic mean of all frametime values stored in the performance history.
-     */
-    double GetMeanFrametime() const;
-
-    /**
      * Gets the ratio between walltime and the emulated time of the previous system frame. This is
      * useful for scaling inputs or outputs moving between the two time domains.
      */
@@ -57,15 +50,8 @@ public:
 private:
     mutable std::mutex object_mutex;
 
-    /// Title ID for the game that is running. 0 if there is no game running yet
-    u64 title_id{0};
     /// Optional diagnostic stream; absent unless EDEN_FRAME_TELEMETRY_DIR is set.
     std::unique_ptr<FrameTelemetry> frame_telemetry;
-    /// Current index for writing to the perf_history array
-    std::size_t current_index{0};
-    /// Stores an hour of historical frametime data useful for processing and tracking performance
-    /// regressions with code changes.
-    std::array<double, 216000> perf_history{};
 
     /// Point when the cumulative counters were reset
     Clock::time_point reset_point = Clock::now();

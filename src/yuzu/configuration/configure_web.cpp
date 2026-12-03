@@ -8,11 +8,7 @@
 #include <QMessageBox>
 #include "yuzu/configuration/configure_web.h"
 
-#if QT_VERSION_MAJOR >= 6
 #include <QRegularExpressionValidator>
-#else
-#include <QRegExpValidator>
-#endif
 
 #include <QtConcurrentRun>
 #include "common/settings.h"
@@ -26,28 +22,16 @@ ConfigureWeb::ConfigureWeb(QWidget* parent)
     QString user_regex = QStringLiteral(".{4,20}");
     QString token_regex = QStringLiteral("[a-z]{48}");
 
-#if QT_VERSION_MAJOR >= 6
     QRegularExpressionValidator* username_validator = new QRegularExpressionValidator(this);
     QRegularExpressionValidator* token_validator = new QRegularExpressionValidator(this);
 
     username_validator->setRegularExpression(QRegularExpression(user_regex));
     token_validator->setRegularExpression(QRegularExpression(token_regex));
-#else
-    QRegExpValidator* username_validator = new QRegExpValidator(this);
-    QRegExpValidator* token_validator = new QRegExpValidator(this);
-
-    username_validator->setRegExp(QRegExp(user_regex));
-    token_validator->setRegExp(QRegExp(token_regex));
-#endif
 
     ui->edit_username->setValidator(username_validator);
     ui->edit_token->setValidator(token_validator);
 
     connect(ui->button_generate, &QPushButton::clicked, this, &ConfigureWeb::GenerateToken);
-
-#ifndef USE_DISCORD_PRESENCE
-    ui->discord_group->setVisible(false);
-#endif
 
     SetConfiguration();
     RetranslateUI();
@@ -75,8 +59,6 @@ void ConfigureWeb::SetConfiguration() {
     ui->edit_token->setText(QString::fromStdString(Settings::values.eden_token.GetValue()));
 
     VerifyLogin();
-
-    ui->toggle_discordrpc->setChecked(UISettings::values.enable_discord_presence.GetValue());
 }
 
 void ConfigureWeb::GenerateToken() {
@@ -93,7 +75,6 @@ void ConfigureWeb::GenerateToken() {
 }
 
 void ConfigureWeb::ApplyConfiguration() {
-    UISettings::values.enable_discord_presence = ui->toggle_discordrpc->isChecked();
     Settings::values.eden_username = ui->edit_username->text().toStdString();
     Settings::values.eden_token = ui->edit_token->text().toStdString();
 }

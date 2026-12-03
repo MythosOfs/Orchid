@@ -419,7 +419,6 @@ jobs:
             "-DORCHID_UPDATE_REPO=$GITHUB_REPOSITORY"
             "-DORCHID_BUILD_TAG=$BUILD_TAG"
             "-DORCHID_BUILD_PLATFORM=${{ matrix.platform }}"
-            -DUSE_DISCORD_PRESENCE=OFF
             -DUSE_CCACHE=ON
           )
           if [ '${{ matrix.pgo }}' = 'true' ]; then
@@ -466,7 +465,6 @@ jobs:
           "-DORCHID_UPDATE_REPO=$GITHUB_REPOSITORY"
           "-DORCHID_BUILD_TAG=$BUILD_TAG"
           "-DORCHID_BUILD_PLATFORM=${{ matrix.platform }}"
-          -DUSE_DISCORD_PRESENCE=OFF
           -DUSE_CCACHE=ON
 
       - name: Configure Windows
@@ -486,7 +484,6 @@ jobs:
           "-DORCHID_UPDATE_REPO=$GITHUB_REPOSITORY"
           "-DORCHID_BUILD_TAG=$BUILD_TAG"
           "-DORCHID_BUILD_PLATFORM=${{ matrix.platform }}"
-          -DUSE_DISCORD_PRESENCE=OFF
           -DCMAKE_C_COMPILER_LAUNCHER=sccache
           -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
 
@@ -516,7 +513,6 @@ jobs:
             "-DORCHID_UPDATE_REPO=$GITHUB_REPOSITORY" \
             "-DORCHID_BUILD_TAG=$BUILD_TAG" \
             "-DORCHID_BUILD_PLATFORM=${{ matrix.platform }}" \
-            -DUSE_DISCORD_PRESENCE=OFF \
             -DUSE_CCACHE=ON \
             -DCMAKE_C_COMPILER=clang \
             -DCMAKE_CXX_COMPILER=clang++ \

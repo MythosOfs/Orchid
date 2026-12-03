@@ -22,7 +22,7 @@ pkgs.mkShellNoCC {
     # eden-cli
     sdl3
     # optional components
-    discord-rpc gamemode
+    gamemode
   ];
   # Host /usr Vulkan drivers can't load inside the Nix shell (their libdrm/libz deps
   # aren't visible to the Nix dynamic linker), so point the loader at Nix's RADV.

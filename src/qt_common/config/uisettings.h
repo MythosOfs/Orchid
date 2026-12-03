@@ -111,7 +111,6 @@ struct Values {
                                                            true,
                                                            true};
 
-    Setting<bool> first_start{linkage, true, "firstStart", Category::Ui};
     Setting<bool> pause_when_in_background{linkage,
                                            false,
                                            "pauseWhenInBackground",
@@ -156,9 +155,6 @@ struct Values {
                                            Category::UiGeneral};
 #endif
 
-    // Discord RPC
-    Setting<bool> enable_discord_presence{linkage, false, "enable_discord_presence", Category::Ui};
-
     // logging
     Setting<bool> show_console{linkage, false, "showConsole", Category::Ui};
 
@@ -178,8 +174,6 @@ struct Values {
 
     // Shortcut name <Shortcut, context>
     std::vector<Shortcut> shortcuts;
-
-    Setting<u32> callout_flags{linkage, 0, "calloutFlags", Category::Ui};
 
     // multiplayer settings
     Setting<std::string> multiplayer_nickname{linkage, {}, "nickname", Category::Multiplayer};
@@ -239,9 +233,6 @@ struct Values {
     // Play time
     Setting<bool> show_play_time{linkage, true, "show_play_time", Category::UiGameList};
 
-    // misc
-    Setting<bool> show_fw_warning{linkage, true, "show_fw_warning", Category::Miscellaneous};
-
     bool configuration_applied;
     bool reset_to_defaults;
     bool shortcut_already_warned{false};
@@ -273,4 +264,3 @@ Q_DECLARE_METATYPE(Settings::AntiAliasing);
 Q_DECLARE_METATYPE(Settings::RendererBackend);
 Q_DECLARE_METATYPE(Settings::AstcRecompression);
 Q_DECLARE_METATYPE(Settings::AstcDecodeMode);
-Q_DECLARE_METATYPE(Settings::SpirvOptimizeMode);

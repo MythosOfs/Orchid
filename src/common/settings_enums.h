@@ -116,10 +116,6 @@ inline AudioEngine EnumMetadata<AudioEngine>::GetLast() {
     return AudioEngine::Null;
 }
 
-ENUM(AudioMode, Mono, Stereo, Surround);
-//static_assert(EnumMetadata<AudioMode>::GetFirst() == AudioMode::Mono);
-//static_assert(EnumMetadata<AudioMode>::GetLast() == AudioMode::Surround);
-
 ENUM(Language, Japanese, EnglishAmerican, French, German, Italian, Spanish, Chinese, Korean, Dutch,
      Portuguese, Russian, Taiwanese, EnglishBritish, FrenchCanadian, SpanishLatin,
      ChineseSimplified, ChineseTraditional, PortugueseBrazilian, Polish, Thai);
@@ -154,7 +150,6 @@ ENUM(HdrSwapchain, Hdr10, Scrgb);
 ENUM(AspectRatio, R16_9, R4_3, R21_9, R16_10, Stretch);
 ENUM(ConsoleMode, Handheld, Docked);
 ENUM(AppletMode, HLE, LLE, Disabled);
-ENUM(SpirvOptimizeMode, Never, OnLoad, Always);
 ENUM(GpuClock, Normal, Boost, Overclock)
 ENUM(GpuUnswizzleSize, VerySmall, Small, Normal, Large, VeryLarge)
 ENUM(GpuUnswizzle, VeryLow, Low, Normal, Medium, High)

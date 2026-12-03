@@ -437,7 +437,7 @@
 63 src/common/settings.h
 1 src/common/settings_common.cpp
 137 src/common/settings_common.h
-7 src/common/settings_enums.h
+5 src/common/settings_enums.h
 1 src/common/settings_input.cpp
 11 src/common/settings_input.h
 156 src/common/settings_setting.h
@@ -1687,8 +1687,8 @@
 10 src/core/memory/read_traps.h
 1 src/core/memory/readback_cache.h
 1 src/core/memory/readback_diagnostics.h
-11 src/core/perf_stats.cpp
-33 src/core/perf_stats.h
+7 src/core/perf_stats.cpp
+26 src/core/perf_stats.h
 2 src/core/reporter.cpp
 7 src/core/reporter.h
 2 src/core/tools/freezer.cpp
@@ -2116,7 +2116,7 @@
 10 src/dynarmic/tests/unicorn_emu/a32_unicorn.cpp
 1 src/dynarmic/tests/unicorn_emu/a32_unicorn.h
 8 src/dynarmic/tests/unicorn_emu/a64_unicorn.cpp
-34 src/frontend_common/config.cpp
+32 src/frontend_common/config.cpp
 31 src/frontend_common/config.h
 84 src/frontend_common/content_manager.h
 4 src/frontend_common/data_manager.cpp
@@ -2347,10 +2347,7 @@
 26 src/qt_common/config/shared_translation.cpp
 1 src/qt_common/config/shared_translation.h
 8 src/qt_common/config/uisettings.cpp
-18 src/qt_common/config/uisettings.h
-1 src/qt_common/discord/discord.h
-9 src/qt_common/discord/discord_impl.cpp
-1 src/qt_common/discord/discord_impl.h
+16 src/qt_common/config/uisettings.h
 6 src/qt_common/game_list/discovery.h
 36 src/qt_common/game_list/game_list_p.h
 4 src/qt_common/game_list/model.cpp
@@ -3318,8 +3315,8 @@
 1 src/yuzu/libqt_common.h
 15 src/yuzu/loading_screen.cpp
 14 src/yuzu/loading_screen.h
-49 src/yuzu/main.cpp
-248 src/yuzu/main_window.cpp
+44 src/yuzu/main.cpp
+240 src/yuzu/main_window.cpp
 74 src/yuzu/main_window.h
 13 src/yuzu/migration_worker.cpp
 12 src/yuzu/modern/game_details.cpp

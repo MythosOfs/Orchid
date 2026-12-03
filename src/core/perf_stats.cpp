@@ -4,18 +4,9 @@
 // SPDX-FileCopyrightText: 2017 Citra Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <algorithm>
 #include <chrono>
-#include <iterator>
 #include <mutex>
-#include <numeric>
-#include <sstream>
 #include <thread>
-#include <fmt/chrono.h>
-#include <fmt/ranges.h>
-#include "common/fs/file.h"
-#include "common/fs/fs.h"
-#include "common/fs/path_util.h"
 #include "common/settings.h"
 #include "core/perf_stats.h"
 #include "core/frame_telemetry.h"
@@ -25,44 +16,13 @@ using DoubleSecs = std::chrono::duration<double, std::chrono::seconds::period>;
 using std::chrono::duration_cast;
 using std::chrono::microseconds;
 
-// Purposefully ignore the first five frames, as there's a significant amount of overhead in
-// booting that we shouldn't account for
-constexpr std::size_t IgnoreFrames = 5;
-
 namespace Core {
 
 PerfStats::PerfStats(u64 title_id_)
-    : title_id(title_id_), frame_telemetry(FrameTelemetry::FromEnvironment(title_id_)) {}
+    : frame_telemetry(FrameTelemetry::FromEnvironment(title_id_)) {}
 
 PerfStats::~PerfStats() {
-    // Finalize the optional stream independently of legacy CSV settings/history length.
     frame_telemetry.reset();
-    if (!Settings::values.record_frame_times || title_id == 0) {
-        return;
-    }
-
-    const std::time_t t = std::time(nullptr);
-    std::ostringstream stream;
-    std::copy(perf_history.begin() + IgnoreFrames, perf_history.begin() + current_index,
-              std::ostream_iterator<double>(stream, "\n"));
-
-    const auto path = Common::FS::GetEdenPath(Common::FS::EdenPath::LogDir);
-    // %F Date format expanded is "%Y-%m-%d"
-    const auto filename = fmt::format("{}_{:016X}.csv",
-        [&] {
-            std::ostringstream oss;
-            oss << std::put_time(std::localtime(&t), "%F-%H-%M");
-            return oss.str();
-        }(),
-        title_id);
-
-    const auto filepath = path / filename;
-
-    if (Common::FS::CreateParentDir(filepath)) {
-        Common::FS::IOFile file(filepath, Common::FS::FileAccessMode::Write,
-                                Common::FS::FileType::TextFile);
-        void(file.WriteString(stream.str()));
-    }
 }
 
 void PerfStats::BeginSystemFrame() {
@@ -79,10 +39,6 @@ void PerfStats::EndSystemFrame() {
     if (frame_telemetry) {
         frame_telemetry->Record(frame_begin, frame_end);
     }
-    if (current_index < perf_history.size()) {
-        perf_history[current_index++] =
-            std::chrono::duration<double, std::milli>(frame_time).count();
-    }
     accumulated_frametime += frame_time;
     system_frames += 1;
 
@@ -92,18 +48,6 @@ void PerfStats::EndSystemFrame() {
 
 void PerfStats::EndGameFrame() {
     game_frames.fetch_add(1, std::memory_order_relaxed);
-}
-
-double PerfStats::GetMeanFrametime() const {
-    std::scoped_lock lock{object_mutex};
-
-    if (current_index <= IgnoreFrames) {
-        return 0;
-    }
-
-    const double sum = std::accumulate(perf_history.begin() + IgnoreFrames,
-                                       perf_history.begin() + current_index, 0.0);
-    return sum / static_cast<double>(current_index - IgnoreFrames);
 }
 
 PerfStatsResults PerfStats::GetAndResetStats(microseconds current_system_time_us) {

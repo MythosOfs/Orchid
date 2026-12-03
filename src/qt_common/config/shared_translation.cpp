@@ -377,7 +377,6 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
            tr("This option can be overridden when region setting is auto-select"));
     INSERT(Settings, region_index, tr("Region:"), tr("The region of the console."));
     INSERT(Settings, time_zone_index, tr("Time Zone:"), tr("The time zone of the console."));
-    INSERT(Settings, sound_index, tr("Sound Output Mode:"), QString());
     INSERT(Settings, use_docked_mode, tr("Console Mode:"),
            tr("Selects if the console is in Docked or Handheld mode.\nGames will change "
               "their resolution, details and supported controllers and depending on this setting.\n"
@@ -446,12 +445,6 @@ std::unique_ptr<ComboboxTranslationMap> ComboboxEnumeration(QObject* parent) {
                               PAIR(AppletMode, Disabled, tr("Disabled")),
                           }});
 
-    translations->insert({Settings::EnumMetadata<Settings::SpirvOptimizeMode>::Index(),
-                          {
-                              PAIR(SpirvOptimizeMode, Never, tr("Never")),
-                              PAIR(SpirvOptimizeMode, OnLoad, tr("On Load")),
-                              PAIR(SpirvOptimizeMode, Always, tr("Always")),
-                          }});
     translations->insert({Settings::EnumMetadata<Settings::AstcDecodeMode>::Index(),
                           {
                               PAIR(AstcDecodeMode, Cpu, tr("CPU")),
@@ -694,12 +687,6 @@ std::unique_ptr<ComboboxTranslationMap> ComboboxEnumeration(QObject* parent) {
              PAIR(TimeZone, Wet, tr("WET")),
              PAIR(TimeZone, Zulu, tr("Zulu")),
          }});
-    translations->insert({Settings::EnumMetadata<Settings::AudioMode>::Index(),
-                          {
-                              PAIR(AudioMode, Mono, tr("Mono")),
-                              PAIR(AudioMode, Stereo, tr("Stereo")),
-                              PAIR(AudioMode, Surround, tr("Surround")),
-                          }});
     translations->insert({Settings::EnumMetadata<Settings::MemoryLayout>::Index(),
                           {
                               PAIR(MemoryLayout, Memory_4Gb, tr("4GB DRAM (Default)")),

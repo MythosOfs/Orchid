@@ -7,8 +7,8 @@
 #include <optional>
 
 #include "common/common_types.h"
-#include "common/game_presets.h"
 #include "common/math_util.h"
+#include "common/title_ids.h"
 #include "core/hle/service/nvnflinger/buffer_transform_flags.h"
 
 namespace Service {
@@ -35,9 +35,6 @@ inline Common::Rectangle<int> Nx2PresentCrop(u32 origin, u32 end, u32 flags, u32
             static_cast<int>(bottom)};
 }
 
-inline constexpr u64 XenobladeDeSwitch2ProgramId = 0x0400FF500E34A001ULL;
-inline constexpr u64 Xenoblade2Switch2ProgramId = 0x0400E95004038001ULL;
-
 enum class Nx2PresentWait { ThisFrameUnlessGpuWaits, ThisFrame, PreviousFrame, PreviousFrameOnly };
 
 struct Nx2Fence {
@@ -59,11 +56,11 @@ Nx2PresentWait ChooseNx2PresentWait(std::optional<Nx2PresentWait> frames_ahead,
         return *frames_ahead;
     }
     switch (program_id()) {
-    case Settings::MarioKartWorldProgramId:
-    case Settings::HyruleWarriorsAgeOfImprisonmentProgramId:
-    case XenobladeDeSwitch2ProgramId:
+    case Common::TitleId::MarioKartWorld:
+    case Common::TitleId::HyruleWarriorsAgeOfImprisonment:
+    case Common::TitleId::XenobladeDeSwitch2:
         return Nx2PresentWait::PreviousFrameOnly;
-    case Xenoblade2Switch2ProgramId:
+    case Common::TitleId::Xenoblade2Switch2:
         return Nx2PresentWait::PreviousFrame;
     default:
         return Nx2PresentWait::ThisFrameUnlessGpuWaits;

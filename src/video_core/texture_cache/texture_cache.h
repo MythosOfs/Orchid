@@ -310,7 +310,7 @@ bool TextureCache<P>::UsesDriverBudgetThresholds() const {
     // the existing pressure/slack-adjusted driver budget for that title only;
     // other titles and unavailable budgets retain the conservative ceiling.
     return native_driver_budget_available &&
-           Settings::GetCurrentProgramID() == Settings::WonderSwitch2ProgramId;
+           Settings::GetCurrentProgramID() == Common::TitleId::SuperMarioBrosWonderSwitch2;
 }
 
 template <class P>

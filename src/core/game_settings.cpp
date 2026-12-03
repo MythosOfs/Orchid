@@ -8,6 +8,7 @@
 
 #include "common/logging.h"
 #include "common/settings.h"
+#include "common/title_ids.h"
 #include "video_core/renderer_base.h"
 
 #if defined(__APPLE__)
@@ -130,37 +131,37 @@ static void OverrideIfGlobal(Settings::SwitchableSetting<T, ranged>& setting, T 
 }
 
 void LoadEarlyOverrides(std::uint64_t program_id) {
-    switch (static_cast<TitleID>(program_id)) {
-        case TitleID::KirbyForgottenLandNintendoSwitch2Edition:
+    switch (program_id) {
+        case Common::TitleId::KirbyForgottenLandSwitch2:
             // Wonder's GPU thread split, 51-53 -> 60 fps in Waddle Dee Town; reactive flushing
             // stays on: off, the game aborts with 2162-0001 after a hint clip (item 150).
             OverrideIfGlobal(Settings::values.use_reactive_flushing, true);
             [[fallthrough]];
-        case TitleID::SuperMarioBrosWonderNintendoSwitch2Edition:
+        case Common::TitleId::SuperMarioBrosWonderSwitch2:
             // High accuracy keeps the GPU thread split off, and reactive flushing had ~34 MB of
             // GPU-written buffers copied back per frame once the game had read a page of them.
             // RX 9070 XT, first world map with the fps option at 240: 140 presents a second
             // before, 182 after (three runs each). Balanced fences signal as High did.
             [[fallthrough]];
-        case TitleID::Orbitals:
+        case Common::TitleId::Orbitals:
             // Apply before CPU/renderer setup, including their cached accuracy and memory policy.
             OverrideIfGlobal(Settings::values.gpu_accuracy, Settings::GpuAccuracy::Low);
             OverrideIfGlobal(Settings::values.gpu_fence_behavior, Settings::GpuFenceBehavior::Balanced);
             OverrideIfGlobal(Settings::values.use_reactive_flushing, false);
             Settings::UpdateGPUAccuracy();
             break;
-        case TitleID::MarioTennisFever:
+        case Common::TitleId::MarioTennisFever:
             // Present from the present thread: otherwise the GPU thread's back half acquires the
             // swapchain image and presents itself, and with FIFO vsync each can block it for up to
             // a refresh while the next frame's draws wait. The present thread's crashes (NX2_NOTES
             // row 118) were fixed before row 138; it has been on in the Switch 2 dev config since.
             OverrideIfGlobal(Settings::values.async_presentation, true);
             break;
-        case TitleID::YoshiMysteriousBook:
+        case Common::TitleId::YoshiMysteriousBook:
             // Loading a save stalls with 2162-0001 without reactive flushing (issue 181).
             OverrideIfGlobal(Settings::values.use_reactive_flushing, true);
             break;
-        case TitleID::PokemonPokopia:
+        case Common::TitleId::PokemonPokopia:
             Settings::values.use_reactive_flushing.SetGlobal(false);
             Settings::values.use_reactive_flushing.SetValue(true);
             LOG_INFO(Core, "Pokopia: reactive flushing {}",
@@ -182,15 +183,15 @@ void LoadOverrides(std::uint64_t program_id, const VideoCore::RendererBase& rend
     // driver the band does not reproduce, and skipping the fog removes the DLC effect (#174).
     // Shader workers read this while the configuration dialog can call this mid-game.
     Settings::values.kirby_fog_workaround =
-        static_cast<TitleID>(program_id) == TitleID::KirbyForgottenLandNintendoSwitch2Edition &&
+        program_id == Common::TitleId::KirbyForgottenLandSwitch2 &&
         env.vendor == GPUVendor::Nvidia && !renderer.IsNvidiaTuringOrNewer() &&
         Settings::values.renderer_backend.GetValue() == Settings::RendererBackend::Vulkan;
 
-    switch (static_cast<TitleID>(program_id)) {
-        case TitleID::NinjaGaidenRagebound:
+    switch (program_id) {
+        case Common::TitleId::NinjaGaidenRagebound:
             Settings::values.use_squashed_iterated_blend = true;
             break;
-        case TitleID::MarioTennisFever:
+        case Common::TitleId::MarioTennisFever:
             // Low accuracy lets the GPU thread split (30 -> 60 fps in a match); Balanced fences keep
             // occlusion reports in the query cache, or its conditional rendering hides the characters.
             OverrideIfGlobal(Settings::values.gpu_accuracy, Settings::GpuAccuracy::Low);
@@ -201,7 +202,7 @@ void LoadOverrides(std::uint64_t program_id, const VideoCore::RendererBase& rend
             // GPU wrote, once each, and which only run with reactive flushing off.
             OverrideIfGlobal(Settings::values.use_reactive_flushing, false);
             break;
-        case TitleID::HyruleWarriorsAgeOfImprisonment:
+        case Common::TitleId::HyruleWarriorsAgeOfImprisonment:
             // Game time follows the guest counter, which a faster CPU clock scales (Boost ran the
             // game at 1.7x speed); low accuracy for the GPU thread split. Balanced fences signal
             // syncpoints once the host GPU is done: earlier, the game reads GPU-written buffers
@@ -213,7 +214,7 @@ void LoadOverrides(std::uint64_t program_id, const VideoCore::RendererBase& rend
             // whole host GPU queue (about 7 ms, 45 instead of 60 fps in combat).
             Settings::values.preemptive_cpu_reads = true;
             break;
-        case TitleID::DonkeyKongBananza:
+        case Common::TitleId::DonkeyKongBananza:
             // Same per-frame reads of GPU-written buffers: each ordered read waited for the host
             // GPU, the game measured the stall as frame time and dropped to swap interval 2-3
             // (about 22 instead of 59 presents a second in the first area, RADV, docked 2x).
@@ -232,13 +233,13 @@ void LoadOverrides(std::uint64_t program_id, const VideoCore::RendererBase& rend
             // even with >10 ms of vblank headroom.
             OverrideIfGlobal(Settings::values.cpu_clock, Settings::CpuClock::Normal);
             break;
-        case TitleID::StarFox:
+        case Common::TitleId::StarFox:
             // Star Fox paces frames against the guest system tick counter: Boost scales
             // CoreTiming::GetClockTicks() by 1.7x while kernel sleeps stay unscaled, holding
             // 60 Hz scenes to ~36-40 fps (~25-28 ms) instead of ~58 fps (~17.2 ms).
             OverrideIfGlobal(Settings::values.cpu_clock, Settings::CpuClock::Normal);
             break;
-        case TitleID::XenobladeChroniclesDENintendoSwitch2Edition:
+        case Common::TitleId::XenobladeDeSwitch2:
             // The game reads a 32x1 GPU-written texture back every frame (two of them, alternating);
             // each ordered read emptied the whole host GPU queue (~70 waits a second). Opening intro
             // on a RX 9070 XT: 26-32 ms frames before, 16.7 ms (60 fps) after.

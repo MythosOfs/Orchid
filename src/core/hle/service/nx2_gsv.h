@@ -1662,7 +1662,7 @@ private:
                 crop_width = (std::min)(crop_width, 1920U);
                 crop_height = (std::min)(crop_height, 1080U);
             } else if (!has_shown_size &&
-                       system.GetApplicationProcessProgramID() == 0x0400C3F00006E000ULL &&
+                       system.GetApplicationProcessProgramID() == Common::TitleId::MarioKartWorld &&
                        layout.width == 3840 && layout.height == 2160) {
                 crop_width = 2560;
                 crop_height = 1440;
@@ -1909,7 +1909,8 @@ private:
     }
 
     void GetBufferMaxResolution(HLERequestContext& ctx) {
-        if (system.GetApplicationProcessProgramID() == 0x04003F40232DE000ULL) {
+        if (system.GetApplicationProcessProgramID() ==
+            Common::TitleId::HyruleWarriorsAgeOfImprisonment) {
             TipcReplyWords(ctx, {1, 0});
             return;
         }
@@ -2365,7 +2366,8 @@ private:
                 const char* env = std::getenv("EDEN_NX2_VDEC_EOS_KEEP_PENDING");
                 return env != nullptr && env[0] != '0';
             }();
-            const bool bananza = system.GetApplicationProcessProgramID() == 0x040074A01BF12000ULL;
+            const bool bananza =
+                system.GetApplicationProcessProgramID() == Common::TitleId::DonkeyKongBananza;
             if (!keep_pending && !bananza && release_fence && m_stream_ended &&
                 m_inputs.empty() && m_decoded.empty()) {
                 value = static_cast<u32>(

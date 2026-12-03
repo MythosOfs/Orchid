@@ -257,7 +257,7 @@
 14 src/common/fs/symlink.cpp
 1 src/common/fs/symlink.h
 13 src/common/game_fps.h
-34 src/common/game_presets.h
+25 src/common/game_presets.h
 1 src/common/hash.h
 50 src/common/heap_tracker.cpp
 1 src/common/heap_tracker.h
@@ -326,7 +326,6 @@
 48 src/common/swap.h
 40 src/common/thread.cpp
 5 src/common/thread.h
-11 src/common/thread_queue_list.h
 2 src/common/thread_worker.h
 20 src/common/threadsafe_queue.h
 12 src/common/time_zone.cpp
@@ -1989,7 +1988,7 @@
 4 src/frontend_common/data_manager.cpp
 1 src/frontend_common/data_manager.h
 2 src/frontend_common/firmware_manager.cpp
-29 src/frontend_common/firmware_manager.h
+28 src/frontend_common/firmware_manager.h
 4 src/frontend_common/mod_manager.cpp
 2 src/frontend_common/play_time_manager.cpp
 3 src/frontend_common/play_time_manager.h
@@ -2981,7 +2980,7 @@
 1 src/video_core/renderer_vulkan/vk_query_cache.h
 3 src/video_core/renderer_vulkan/vk_query_copy.h
 118 src/video_core/renderer_vulkan/vk_rasterizer.cpp
-13 src/video_core/renderer_vulkan/vk_rasterizer.h
+10 src/video_core/renderer_vulkan/vk_rasterizer.h
 8 src/video_core/renderer_vulkan/vk_render_pass_cache.cpp
 3 src/video_core/renderer_vulkan/vk_render_pass_cache.h
 5 src/video_core/renderer_vulkan/vk_resource_pool.cpp

@@ -85,9 +85,9 @@ TEST_CASE("Frame step tries the faster rate again", "[game_fps]") {
 }
 
 TEST_CASE("Frame step option is offered for Hyrule Warriors only", "[game_fps]") {
-    CHECK(Settings::ShowFrameStepFps(Settings::HyruleWarriorsProgramId, false));
-    CHECK_FALSE(Settings::ShowFrameStepFps(Settings::HyruleWarriorsProgramId, true));
-    CHECK_FALSE(Settings::ShowFrameStepFps(Settings::PokopiaProgramId, false));
+    CHECK(Settings::ShowFrameStepFps(Common::TitleId::HyruleWarriorsAgeOfImprisonment, false));
+    CHECK_FALSE(Settings::ShowFrameStepFps(Common::TitleId::HyruleWarriorsAgeOfImprisonment, true));
+    CHECK_FALSE(Settings::ShowFrameStepFps(Common::TitleId::PokemonPokopia, false));
 }
 
 TEST_CASE("Frame step does not replay stalls", "[game_fps]") {

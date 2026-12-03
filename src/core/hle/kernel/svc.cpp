@@ -2549,7 +2549,7 @@ void Call(Core::System& system, u32 imm) {
         }
     }
     if ((imm == 0xf001 || imm == 0xf002) && process.Is64Bit() &&
-        system.GetApplicationProcessProgramID() == Settings::WonderSwitch2ProgramId &&
+        system.GetApplicationProcessProgramID() == Common::TitleId::SuperMarioBrosWonderSwitch2 &&
         Settings::wonder_dynamic_fps_active.load(std::memory_order_acquire)) {
         // Private instruction installed by the build-checked loader patch. Preserve every
         // register except W1. The fallback additionally updates controller rate data;

@@ -29,7 +29,7 @@ TEST_CASE("Wonder FPS patch keeps simulation and presentation together", "[wonde
     constexpr std::array<u32, 12> fps_values{30, 60, 90, 120, 180, 240, 75, 144, 165, 360, 1, 1000};
     for (size_t i = 0; i < targets.size(); ++i) {
         auto module = MakeModule();
-        REQUIRE(FileSys::ApplyWonderFpsPatch(module, Settings::WonderSwitch2ProgramId,
+        REQUIRE(FileSys::ApplyWonderFpsPatch(module, Common::TitleId::SuperMarioBrosWonderSwitch2,
                                              FileSys::WonderFpsBuildId, targets[i]));
         // Decode MOVZ W1 immediates, independently checking simulation Hz and NVN interval.
         for (size_t site = 0; site < 3; ++site) {
@@ -45,40 +45,41 @@ TEST_CASE("Wonder FPS patch rejects unknown games builds and altered or truncate
           "[wonder_fps]") {
     auto module = MakeModule();
     const auto original = module;
-    CHECK_FALSE(FileSys::ApplyWonderFpsPatch(module, Settings::BananzaFpsProgramId,
+    CHECK_FALSE(FileSys::ApplyWonderFpsPatch(module, Common::TitleId::DonkeyKongBananza,
                                              FileSys::WonderFpsBuildId, 60U));
-    CHECK_FALSE(
-        FileSys::ApplyWonderFpsPatch(module, Settings::WonderSwitch2ProgramId, "other build", 60U));
+    CHECK_FALSE(FileSys::ApplyWonderFpsPatch(module, Common::TitleId::SuperMarioBrosWonderSwitch2,
+                                             "other build", 60U));
     CHECK(module == original);
     module.back() ^= 1;
     const auto altered = module;
-    CHECK_FALSE(FileSys::ApplyWonderFpsPatch(module, Settings::WonderSwitch2ProgramId,
+    CHECK_FALSE(FileSys::ApplyWonderFpsPatch(module, Common::TitleId::SuperMarioBrosWonderSwitch2,
                                              FileSys::WonderFpsBuildId, 60U));
     CHECK(module == altered);
     module = original;
     module.pop_back();
     const auto truncated = module;
-    CHECK_FALSE(FileSys::ApplyWonderFpsPatch(module, Settings::WonderSwitch2ProgramId,
+    CHECK_FALSE(FileSys::ApplyWonderFpsPatch(module, Common::TitleId::SuperMarioBrosWonderSwitch2,
                                              FileSys::WonderFpsBuildId, 60U));
     CHECK(module == truncated);
 }
 
 TEST_CASE("Wonder FPS selector supersedes standalone 60 FPS mod", "[wonder_fps]") {
     auto module = MakeModule();
-    REQUIRE(FileSys::ApplyWonderFpsPatch(module, Settings::WonderSwitch2ProgramId,
+    REQUIRE(FileSys::ApplyWonderFpsPatch(module, Common::TitleId::SuperMarioBrosWonderSwitch2,
                                          FileSys::WonderFpsBuildId, 60U));
-    REQUIRE(FileSys::ApplyWonderFpsPatch(module, Settings::WonderSwitch2ProgramId,
+    REQUIRE(FileSys::ApplyWonderFpsPatch(module, Common::TitleId::SuperMarioBrosWonderSwitch2,
                                          FileSys::WonderFpsBuildId, 240U));
     CHECK(((ReadWord(module, 0) >> 5) & 0xffff) == 240);
 }
 
 TEST_CASE("Game FPS controls are visible only in their own game's properties", "[wonder_fps]") {
-    for (const auto id : {u64{0}, Settings::WonderSwitch2ProgramId, Settings::BananzaFpsProgramId,
-                          u64{0x010015100B514000}}) {
+    for (const auto id : {u64{0}, Common::TitleId::SuperMarioBrosWonderSwitch2,
+                          Common::TitleId::DonkeyKongBananza, u64{0x010015100B514000}}) {
         CHECK_FALSE(Settings::ShowWonderFps(id, true));
         CHECK_FALSE(Settings::ShowBananzaFps(id, true));
-        CHECK(Settings::ShowWonderFps(id, false) == (id == Settings::WonderSwitch2ProgramId));
-        CHECK(Settings::ShowBananzaFps(id, false) == (id == Settings::BananzaFpsProgramId));
+        CHECK(Settings::ShowWonderFps(id, false) ==
+              (id == Common::TitleId::SuperMarioBrosWonderSwitch2));
+        CHECK(Settings::ShowBananzaFps(id, false) == (id == Common::TitleId::DonkeyKongBananza));
     }
 }
 
@@ -86,8 +87,8 @@ TEST_CASE("Wonder custom FPS rejects out-of-range targets without modifying code
     for (const u32 fps : {0U, 1001U, 65536U, 0xffffffffU}) {
         auto module = MakeModule();
         const auto original = module;
-        CHECK_FALSE(FileSys::ApplyWonderFpsPatch(module, Settings::WonderSwitch2ProgramId,
-                                                 FileSys::WonderFpsBuildId, fps));
+        CHECK_FALSE(FileSys::ApplyWonderFpsPatch(
+            module, Common::TitleId::SuperMarioBrosWonderSwitch2, FileSys::WonderFpsBuildId, fps));
         CHECK(module == original);
     }
 }
@@ -95,7 +96,7 @@ TEST_CASE("Wonder custom FPS rejects out-of-range targets without modifying code
 TEST_CASE("Wonder dynamic patch installs timing hooks without changing fixed mode",
           "[wonder_fps]") {
     auto module = MakeModule();
-    REQUIRE(FileSys::ApplyWonderFpsPatch(module, Settings::WonderSwitch2ProgramId,
+    REQUIRE(FileSys::ApplyWonderFpsPatch(module, Common::TitleId::SuperMarioBrosWonderSwitch2,
                                          FileSys::WonderFpsBuildId, 120U, true));
     CHECK(ReadWord(module, 0) == (0xd4000001U | (0xf001U << 5)));
     CHECK(ReadWord(module, 2) == (0xd4000001U | (0xf002U << 5)));
@@ -214,20 +215,20 @@ TEST_CASE("Display mode capability reports VRR only when asked", "[game_fps]") {
 }
 
 TEST_CASE("Time-based titles get a present rate without a game patch", "[game_fps]") {
-    CHECK(Settings::IsTimeBasedTitle(Settings::PokopiaProgramId));
-    CHECK_FALSE(Settings::IsTimeBasedTitle(Settings::WonderSwitch2ProgramId));
-    CHECK(Settings::TimedFpsTarget(Settings::PokopiaProgramId, 120) == 120);
-    CHECK(Settings::TimedFpsTarget(Settings::PokopiaProgramId, 30) == 30);
+    CHECK(Settings::IsTimeBasedTitle(Common::TitleId::PokemonPokopia));
+    CHECK_FALSE(Settings::IsTimeBasedTitle(Common::TitleId::SuperMarioBrosWonderSwitch2));
+    CHECK(Settings::TimedFpsTarget(Common::TitleId::PokemonPokopia, 120) == 120);
+    CHECK(Settings::TimedFpsTarget(Common::TitleId::PokemonPokopia, 30) == 30);
     // 60 is the game's own rate: leave its swap interval alone.
-    CHECK(Settings::TimedFpsTarget(Settings::PokopiaProgramId, 60) == 0);
-    CHECK(Settings::TimedFpsTarget(Settings::WonderSwitch2ProgramId, 120) == 0);
-    CHECK(Settings::ShowTimedFps(Settings::PokopiaProgramId, false));
-    CHECK_FALSE(Settings::ShowTimedFps(Settings::PokopiaProgramId, true));
-    CHECK_FALSE(Settings::ShowTimedFps(Settings::WonderSwitch2ProgramId, false));
+    CHECK(Settings::TimedFpsTarget(Common::TitleId::PokemonPokopia, 60) == 0);
+    CHECK(Settings::TimedFpsTarget(Common::TitleId::SuperMarioBrosWonderSwitch2, 120) == 0);
+    CHECK(Settings::ShowTimedFps(Common::TitleId::PokemonPokopia, false));
+    CHECK_FALSE(Settings::ShowTimedFps(Common::TitleId::PokemonPokopia, true));
+    CHECK_FALSE(Settings::ShowTimedFps(Common::TitleId::SuperMarioBrosWonderSwitch2, false));
 
     Settings::timed_fps_active.store(90);
-    CHECK(Settings::GetActiveGameFps(Settings::PokopiaProgramId) == 90);
+    CHECK(Settings::GetActiveGameFps(Common::TitleId::PokemonPokopia) == 90);
     CHECK(Settings::GetActiveGameFps(0x0100000000001000ULL) == 0);
     Settings::timed_fps_active.store(0);
-    CHECK(Settings::GetActiveGameFps(Settings::PokopiaProgramId) == 0);
+    CHECK(Settings::GetActiveGameFps(Common::TitleId::PokemonPokopia) == 0);
 }

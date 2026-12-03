@@ -168,7 +168,7 @@ Service::Nx2PresentWait WaitForTitle(u64 program_id) {
 Service::Nx2PresentWait WaitWithOverride(const char* frames_ahead, int& program_id_reads) {
     return Service::ChooseNx2PresentWait(Service::ParseNx2FramesAhead(frames_ahead), [&] {
         ++program_id_reads;
-        return Settings::MarioKartWorldProgramId;
+        return Common::TitleId::MarioKartWorld;
     });
 }
 
@@ -176,13 +176,13 @@ Service::Nx2PresentWait WaitWithOverride(const char* frames_ahead, int& program_
 
 TEST_CASE("Nx2 present wait runs the listed titles a frame ahead", "[nx2_video]") {
     using Service::Nx2PresentWait;
-    CHECK(WaitForTitle(Settings::MarioKartWorldProgramId) == Nx2PresentWait::PreviousFrameOnly);
-    CHECK(WaitForTitle(Settings::HyruleWarriorsAgeOfImprisonmentProgramId) ==
+    CHECK(WaitForTitle(Common::TitleId::MarioKartWorld) == Nx2PresentWait::PreviousFrameOnly);
+    CHECK(WaitForTitle(Common::TitleId::HyruleWarriorsAgeOfImprisonment) ==
           Nx2PresentWait::PreviousFrameOnly);
     CHECK(WaitForTitle(0x0400FF500E34A001ULL) == Nx2PresentWait::PreviousFrameOnly);
     CHECK(WaitForTitle(0x0400E95004038001ULL) == Nx2PresentWait::PreviousFrame);
     CHECK(WaitForTitle(0x0100FF500E34A000ULL) == Nx2PresentWait::ThisFrameUnlessGpuWaits);
-    CHECK(WaitForTitle(Settings::DonkeyKongBananzaProgramId) ==
+    CHECK(WaitForTitle(Common::TitleId::DonkeyKongBananza) ==
           Nx2PresentWait::ThisFrameUnlessGpuWaits);
 }
 

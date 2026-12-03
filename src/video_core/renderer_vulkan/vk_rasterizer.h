@@ -11,6 +11,7 @@
 #include <boost/container/static_vector.hpp>
 
 #include "common/common_types.h"
+#include "common/title_ids.h"
 #include "video_core/control/channel_state_cache.h"
 #include "video_core/engines/maxwell_dma.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
@@ -158,9 +159,9 @@ public:
 
 private:
     static constexpr const u64 NEEDS_D24[] = {
-        0x01006A800016E000ULL, // SSBU
-        0x0100E95004038000ULL, // XC2
-        0x0100A6301214E000ULL, // FE:Engage
+        Common::TitleId::SuperSmashBrosUltimate,
+        Common::TitleId::Xenoblade2,
+        Common::TitleId::FireEmblemEngage,
     };
     static constexpr size_t MAX_TEXTURES = 192;
     static constexpr size_t MAX_IMAGES = 48;

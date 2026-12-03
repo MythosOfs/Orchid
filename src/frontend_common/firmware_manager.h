@@ -4,6 +4,7 @@
 #pragma once
 
 #include "common/common_types.h"
+#include "common/title_ids.h"
 #include "core/core.h"
 #include "core/file_sys/nca_metadata.h"
 #include "core/file_sys/content_archive.h"
@@ -21,7 +22,7 @@
 namespace FirmwareManager {
 
 static constexpr std::array<u64, 1> FIRMWARE_REQUIRED_GAMES = {
-    0x0100152000022000ULL, // MK8DX
+    Common::TitleId::MarioKart8Deluxe,
 };
 
 enum KeyInstallResult {

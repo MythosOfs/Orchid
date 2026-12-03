@@ -199,7 +199,7 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
         if (const auto step = FileSys::FindHyruleFrameStep(image, nso_header.build_id)) {
             Settings::frame_step_address.store(load_base + *step, std::memory_order_relaxed);
             LOG_INFO(Loader, "Dynamic frame step active, variable at {:#x}", load_base + *step);
-        } else if (process.GetProgramId() == Settings::HyruleWarriorsProgramId) {
+        } else if (process.GetProgramId() == Common::TitleId::HyruleWarriorsAgeOfImprisonment) {
             LOG_WARNING(Loader, "Dynamic frame step skipped: unsupported game version");
         }
     }

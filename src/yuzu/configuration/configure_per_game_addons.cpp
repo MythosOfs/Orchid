@@ -89,7 +89,7 @@ QVariant EditYoshiMode(QWidget* parent, const QVariant& mode) {
 
 const std::array BuiltinPatches{
     BuiltinPatch{
-        Settings::YoshiMysteriousBookProgramId,
+        Common::TitleId::YoshiMysteriousBook,
         [] { return ConfigurePerGameAddons::tr("Fixed resolution (built-in, by Walnutoast830)"); },
         [] {
             return ConfigurePerGameAddons::tr(

@@ -184,7 +184,7 @@ bool Same(const std::vector<u8>& a, const std::vector<u8>& b) {
 }
 
 bool Apply(std::vector<u8>& module, const Variant& variant,
-           u64 program_id = Settings::YoshiMysteriousBookProgramId,
+           u64 program_id = Common::TitleId::YoshiMysteriousBook,
            std::string_view build_id = FileSys::YoshiPatchBuildId) {
     return FileSys::ApplyYoshiPatch(module, program_id, build_id, variant.resolution,
                                     variant.anti_aliasing);
@@ -211,13 +211,12 @@ TEST_CASE("Yoshi patch leaves other games, builds, modes and altered or truncate
     const auto original = MakeModule();
     auto module = original;
     const Variant& variant = Variants.back();
-    CHECK_FALSE(Apply(module, variant, Settings::StarFoxProgramId));
-    CHECK_FALSE(Apply(module, variant, Settings::YoshiMysteriousBookProgramId, "other build"));
-    CHECK_FALSE(FileSys::ApplyYoshiPatch(module, Settings::YoshiMysteriousBookProgramId,
-                                         FileSys::YoshiPatchBuildId,
-                                         static_cast<Settings::YoshiPatchResolution>(3),
-                                         Settings::YoshiPatchAntiAliasing::None));
-    CHECK_FALSE(FileSys::ApplyYoshiPatch(module, Settings::YoshiMysteriousBookProgramId,
+    CHECK_FALSE(Apply(module, variant, Common::TitleId::StarFox));
+    CHECK_FALSE(Apply(module, variant, Common::TitleId::YoshiMysteriousBook, "other build"));
+    CHECK_FALSE(FileSys::ApplyYoshiPatch(
+        module, Common::TitleId::YoshiMysteriousBook, FileSys::YoshiPatchBuildId,
+        static_cast<Settings::YoshiPatchResolution>(3), Settings::YoshiPatchAntiAliasing::None));
+    CHECK_FALSE(FileSys::ApplyYoshiPatch(module, Common::TitleId::YoshiMysteriousBook,
                                          FileSys::YoshiPatchBuildId,
                                          Settings::YoshiPatchResolution::Res2160p,
                                          static_cast<Settings::YoshiPatchAntiAliasing>(3)));

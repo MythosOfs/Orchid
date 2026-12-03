@@ -17,8 +17,8 @@ inline constexpr std::string_view WonderFpsBuildId = "EC47E6F8846D2A7B6892E26828
 // the game run at twice its intended speed. The fallback is used before timing samples exist.
 inline bool ApplyWonderFpsPatch(std::span<u8> nso, u64 program_id, std::string_view build_id,
                                 u32 fps, bool dynamic = false) {
-    if (program_id != Settings::WonderSwitch2ProgramId || build_id != WonderFpsBuildId || fps < 1 ||
-        fps > 1000) {
+    if (program_id != Common::TitleId::SuperMarioBrosWonderSwitch2 ||
+        build_id != WonderFpsBuildId || fps < 1 || fps > 1000) {
         return false;
     }
     constexpr std::array<u32, 3> offsets{0x1bbfb0, 0x1bbfcc, 0x1bc04c};

@@ -2079,11 +2079,11 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
             connect(quality, &QComboBox::currentIndexChanged, &dialog, update_summary);
             update_summary();
             auto* compatibility = new QLabel(
-                preset->program_id == Settings::DonkeyKongBananzaProgramId
+                preset->program_id == Common::TitleId::DonkeyKongBananza
                     ? tr("Game compatibility settings and the 30 FPS lock stay enabled in every "
                          "preset.")
-                : preset->program_id == Settings::MarioTennisFeverProgramId ||
-                        preset->program_id == Settings::HyruleWarriorsAgeOfImprisonmentProgramId
+                : preset->program_id == Common::TitleId::MarioTennisFever ||
+                        preset->program_id == Common::TitleId::HyruleWarriorsAgeOfImprisonment
                     ? tr("Recommended game compatibility settings stay enabled in every preset.")
                     : tr("Settings apply for this launch. Your saved graphics settings stay "
                          "unchanged."),

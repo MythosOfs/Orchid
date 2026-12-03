@@ -63,7 +63,7 @@ TEST_CASE("MTF preset overrides saved settings for the session", "[game_presets]
     auto settings = std::make_unique<Settings::Values>();
     SetConflictingPreferences(*settings, false);
     SetConflictingPreferences(*settings, true);
-    REQUIRE(Settings::ApplyGamePreset(*settings, Settings::MarioTennisFeverProgramId,
+    REQUIRE(Settings::ApplyGamePreset(*settings, Common::TitleId::MarioTennisFever,
                                       Settings::GamePresetQuality::Standard));
     CheckPreset(*settings);
     CheckPreferences(*settings, true);
@@ -73,7 +73,7 @@ TEST_CASE("MTF preset overrides saved settings for the session", "[game_presets]
     CheckPreferences(*settings);
     CHECK(settings->renderer_backend.UsingGlobal());
     CHECK(settings->resolution_setup.UsingGlobal());
-    REQUIRE(Settings::ApplyGamePreset(*settings, Settings::MarioTennisFeverProgramId,
+    REQUIRE(Settings::ApplyGamePreset(*settings, Common::TitleId::MarioTennisFever,
                                       Settings::GamePresetQuality::Standard));
     CheckPreset(*settings);
 }
@@ -97,8 +97,7 @@ TEST_CASE("Graphics quality tokens are stable and legacy environment answers rem
 TEST_CASE("Every Yoshi and Pokopia preset turns an inherited reactive flushing off on",
           "[game_presets]") {
     using Quality = Settings::GamePresetQuality;
-    const u64 id =
-        GENERATE(Settings::YoshiMysteriousBookProgramId, Settings::PokemonPokopiaProgramId);
+    const u64 id = GENERATE(Common::TitleId::YoshiMysteriousBook, Common::TitleId::PokemonPokopia);
     for (const auto quality : {Quality::Low, Quality::Standard, Quality::High}) {
         auto settings = std::make_unique<Settings::Values>();
         settings->use_reactive_flushing.SetGlobal(true);
@@ -135,30 +134,30 @@ TEST_CASE("Every visual quality retains each title's compatibility settings and 
                                            : Settings::AnisotropyMode::X16));
             CHECK(settings->max_anisotropy.GetValue(true) == Settings::AnisotropyMode::X8);
             CHECK(settings->renderer_backend.GetValue() == Settings::RendererBackend::Vulkan);
-            const bool legacy = preset.program_id == Settings::SuperMarioBrosWonderProgramId ||
-                                preset.program_id == Settings::KirbyForgottenLandProgramId;
+            const bool legacy = preset.program_id == Common::TitleId::SuperMarioBrosWonder ||
+                                preset.program_id == Common::TitleId::KirbyForgottenLand;
             CHECK(settings->gpu_accuracy.GetValue() ==
                   (legacy ? Settings::GpuAccuracy::High : Settings::GpuAccuracy::Low));
             CHECK(settings->use_asynchronous_shaders.GetValue());
             CHECK(settings->vram_usage_mode.GetValue() == Settings::VramUsageMode::Conservative);
             // Yoshi: no save loads (issue 181); Pokopia: black sky (issue 78).
             CHECK(settings->use_reactive_flushing.GetValue() ==
-                  (legacy || preset.program_id == Settings::YoshiMysteriousBookProgramId ||
-                   preset.program_id == Settings::PokemonPokopiaProgramId));
+                  (legacy || preset.program_id == Common::TitleId::YoshiMysteriousBook ||
+                   preset.program_id == Common::TitleId::PokemonPokopia));
             // The user's VSync choice survives every preset (issue 167).
             CHECK(settings->vsync_mode.GetValue() == Settings::VSyncMode::Immediate);
             CHECK(settings->scaling_filter.GetValue() == Settings::ScalingFilter::ScaleForce);
             switch (preset.program_id) {
-            case Settings::DonkeyKongBananzaProgramId:
+            case Common::TitleId::DonkeyKongBananza:
                 CHECK(settings->gpu_clock.GetValue() == Settings::GpuClock::Boost);
                 CHECK(settings->fps30_patch.GetValue());
                 break;
-            case Settings::HyruleWarriorsAgeOfImprisonmentProgramId:
+            case Common::TitleId::HyruleWarriorsAgeOfImprisonment:
                 CHECK(settings->cpu_clock.GetValue() == Settings::CpuClock::Normal);
                 CHECK(settings->gpu_fence_behavior.GetValue() ==
                       Settings::GpuFenceBehavior::Balanced);
                 break;
-            case Settings::MarioTennisFeverProgramId:
+            case Common::TitleId::MarioTennisFever:
                 CHECK(settings->gpu_fence_behavior.GetValue() ==
                       Settings::GpuFenceBehavior::Balanced);
                 CHECK(settings->async_presentation.GetValue());
@@ -179,7 +178,7 @@ TEST_CASE("Changing quality replaces every visual override and ignores unsupport
           "[game_presets]") {
     using Quality = Settings::GamePresetQuality;
     auto settings = std::make_unique<Settings::Values>();
-    const u64 title = Settings::MarioTennisFeverProgramId;
+    const u64 title = Common::TitleId::MarioTennisFever;
     REQUIRE(Settings::ApplyGamePreset(*settings, title, Quality::High));
     REQUIRE(Settings::ApplyGamePreset(*settings, title, Quality::Low));
     CHECK(settings->resolution_setup.GetValue() == Settings::ResolutionSetup::Res3_4X);
@@ -191,19 +190,19 @@ TEST_CASE("Changing quality replaces every visual override and ignores unsupport
     CHECK(settings->anti_aliasing.GetValue() == Settings::AntiAliasing::Smaa);
     CHECK(settings->max_anisotropy.GetValue() == Settings::AnisotropyMode::X16);
     CHECK_FALSE(Settings::ApplyGamePreset(*settings, 0, Quality::High));
-    CHECK_FALSE(Settings::ApplyGamePreset(*settings, Settings::MarioTennisFeverProgramId + 1,
-                                          Quality::Low));
+    CHECK_FALSE(
+        Settings::ApplyGamePreset(*settings, Common::TitleId::MarioTennisFever + 1, Quality::Low));
     CHECK(settings->resolution_setup.GetValue() == Settings::ResolutionSetup::Res1X);
 }
 
 TEST_CASE("The profile registry includes exactly the nine identified owned games",
           "[game_presets]") {
     constexpr std::array expected{
-        Settings::MarioTennisFeverProgramId,    Settings::HyruleWarriorsAgeOfImprisonmentProgramId,
-        Settings::DonkeyKongBananzaProgramId,   Settings::KirbyAirRidersProgramId,
-        Settings::PokemonPokopiaProgramId,      Settings::StarFoxProgramId,
-        Settings::YoshiMysteriousBookProgramId, Settings::SuperMarioBrosWonderProgramId,
-        Settings::KirbyForgottenLandProgramId};
+        Common::TitleId::MarioTennisFever,    Common::TitleId::HyruleWarriorsAgeOfImprisonment,
+        Common::TitleId::DonkeyKongBananza,   Common::TitleId::KirbyAirRiders,
+        Common::TitleId::PokemonPokopia,      Common::TitleId::StarFox,
+        Common::TitleId::YoshiMysteriousBook, Common::TitleId::SuperMarioBrosWonder,
+        Common::TitleId::KirbyForgottenLand};
     REQUIRE(std::size(Settings::GamePresets) == expected.size());
     for (const u64 id : expected) {
         const auto* preset = Settings::FindGamePreset(id);
@@ -214,7 +213,7 @@ TEST_CASE("The profile registry includes exactly the nine identified owned games
 
 TEST_CASE("Out-of-scope and different-edition game IDs do not receive graphics profiles",
           "[game_presets]") {
-    constexpr std::array excluded{Settings::MarioKartWorldProgramId,
+    constexpr std::array excluded{Common::TitleId::MarioKartWorld,
                                   u64{0x0400486024DEC000},          // Ocarina of Time
                                   u64{0x04007C6028AA8000},          // Other Yoshi dump, not Full
                                   u64{0}, u64{0x040074A01BF13001}}; // Dummy ID and Bananza add-on
@@ -238,7 +237,7 @@ TEST_CASE("Out-of-scope and different-edition game IDs do not receive graphics p
 TEST_CASE("Wonder and Forgotten Land presets preserve legacy synchronization and clock choices",
           "[game_presets]") {
     for (const u64 id :
-         {Settings::SuperMarioBrosWonderProgramId, Settings::KirbyForgottenLandProgramId}) {
+         {Common::TitleId::SuperMarioBrosWonder, Common::TitleId::KirbyForgottenLand}) {
         CAPTURE(id);
         for (const bool per_game : {false, true}) {
             auto settings = std::make_unique<Settings::Values>();
@@ -281,8 +280,8 @@ TEST_CASE("Wonder and Forgotten Land presets preserve legacy synchronization and
 
 TEST_CASE("New native profiles do not invent clock, fence, frame-cap or presentation overrides",
           "[game_presets]") {
-    constexpr std::array ids{Settings::KirbyAirRidersProgramId, Settings::PokemonPokopiaProgramId,
-                             Settings::StarFoxProgramId, Settings::YoshiMysteriousBookProgramId};
+    constexpr std::array ids{Common::TitleId::KirbyAirRiders, Common::TitleId::PokemonPokopia,
+                             Common::TitleId::StarFox, Common::TitleId::YoshiMysteriousBook};
     for (const u64 id : ids) {
         auto settings = std::make_unique<Settings::Values>();
         const auto set = [&](auto& setting, auto value) {
@@ -313,8 +312,8 @@ TEST_CASE("New native profiles do not invent clock, fence, frame-cap or presenta
 }
 
 TEST_CASE("Supported native Wonder does not require an unsupported-game warning", "[game_presets]") {
-    CHECK(Settings::IsSupportedGame(Settings::WonderSwitch2ProgramId));
-    CHECK(Settings::IsSupportedGame(Settings::SuperMarioBrosWonderProgramId));
+    CHECK(Settings::IsSupportedGame(Common::TitleId::SuperMarioBrosWonderSwitch2));
+    CHECK(Settings::IsSupportedGame(Common::TitleId::SuperMarioBrosWonder));
     // README target games without a preset, checked by literal ID against the list.
     for (const u64 id : {0x04004D300C5AE001ULL, 0x040004F027560000ULL, 0x0100FF500E34A000ULL,
                          0x0400FF500E34A001ULL, 0x0100E95004038000ULL, 0x0400E95004038001ULL,
@@ -329,7 +328,7 @@ TEST_CASE("Supported native Wonder does not require an unsupported-game warning"
 
 TEST_CASE("Bananza and Star Fox presets override inherited CPU clock without replacing per-game choices",
           "[game_presets]") {
-    const u64 id = GENERATE(Settings::DonkeyKongBananzaProgramId, Settings::StarFoxProgramId);
+    const u64 id = GENERATE(Common::TitleId::DonkeyKongBananza, Common::TitleId::StarFox);
     CAPTURE(id);
     SECTION("Inherited global Boost is overridden to Normal for the session") {
         auto settings = std::make_unique<Settings::Values>();

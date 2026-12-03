@@ -405,7 +405,7 @@ std::vector<VirtualFile> PatchManager::CollectPatches(const std::vector<VirtualD
 }
 
 std::vector<u8> PatchManager::PatchNSO(const std::vector<u8>& nso, const std::string& name) const {
-    if (title_id == Settings::WonderSwitch2ProgramId && name == "main") {
+    if (title_id == Common::TitleId::SuperMarioBrosWonderSwitch2 && name == "main") {
         Settings::wonder_fps_active.store(0, std::memory_order_relaxed);
         Settings::wonder_dynamic_fps_active.store(false, std::memory_order_relaxed);
     }
@@ -457,7 +457,7 @@ std::vector<u8> PatchManager::PatchNSO(const std::vector<u8>& nso, const std::st
     const auto patch_wonder = [&](std::vector<u8>& out) {
         // Apply after external mods so the earlier standalone Wonder test patch cannot pin this
         // selector to 60 FPS. Validate every instruction before changing any of them.
-        if (title_id == Settings::WonderSwitch2ProgramId && name == "main") {
+        if (title_id == Common::TitleId::SuperMarioBrosWonderSwitch2 && name == "main") {
             const auto target = Settings::values.wonder_fps.GetValue();
             const char* dynamic_env = std::getenv("EDEN_WONDER_DYNAMIC_FPS");
             const bool dynamic = dynamic_env && std::string_view{dynamic_env} == "1";
@@ -476,7 +476,7 @@ std::vector<u8> PatchManager::PatchNSO(const std::vector<u8>& nso, const std::st
     };
     const auto patch_yoshi = [&](std::vector<u8>& out) {
         if (Settings::values.yoshi_patch.GetValue() &&
-            title_id == Settings::YoshiMysteriousBookProgramId && name == "main") {
+            title_id == Common::TitleId::YoshiMysteriousBook && name == "main") {
             const auto resolution = Settings::values.yoshi_patch_resolution.GetValue();
             const auto anti_aliasing = Settings::values.yoshi_patch_anti_aliasing.GetValue();
             if (ApplyYoshiPatch(out, title_id, build_id, resolution, anti_aliasing)) {
@@ -539,10 +539,10 @@ bool PatchManager::HasNSOPatch(const BuildID& build_id_, std::string_view name) 
     LOG_INFO(Loader, "Querying NSO patch existence for build_id={}, name={}", build_id, name);
 
     if (FindFps30Patch(build_id) != nullptr ||
-        (title_id == Settings::WonderSwitch2ProgramId && name == "main" &&
+        (title_id == Common::TitleId::SuperMarioBrosWonderSwitch2 && name == "main" &&
          build_id == WonderFpsBuildId) ||
         (Settings::values.yoshi_patch.GetValue() &&
-         title_id == Settings::YoshiMysteriousBookProgramId && name == "main" &&
+         title_id == Common::TitleId::YoshiMysteriousBook && name == "main" &&
          build_id == YoshiPatchBuildId)) {
         return true;
     }

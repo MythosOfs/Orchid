@@ -84,7 +84,7 @@ inline bool ApplyYoshiPatch(std::span<u8> nso, u64 program_id, std::string_view 
                             Settings::YoshiPatchAntiAliasing anti_aliasing) {
     const auto res = static_cast<size_t>(resolution);
     const auto aa = static_cast<size_t>(anti_aliasing);
-    if (program_id != Settings::YoshiMysteriousBookProgramId || build_id != YoshiPatchBuildId ||
+    if (program_id != Common::TitleId::YoshiMysteriousBook || build_id != YoshiPatchBuildId ||
         res >= YoshiResolutionSites.size() || aa >= YoshiAntiAliasingSites.size()) {
         return false;
     }

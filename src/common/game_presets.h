@@ -41,18 +41,6 @@ inline constexpr std::optional<GamePresetQuality> GamePresetEnvironmentQuality(
                         : ParseGamePresetQuality(value);
 }
 
-inline constexpr u64 MarioKartWorldProgramId = 0x0400C3F00006E000ULL;
-inline constexpr u64 DonkeyKongBananzaProgramId = 0x040074A01BF12000ULL;
-inline constexpr u64 HyruleWarriorsAgeOfImprisonmentProgramId = 0x04003F40232DE000ULL;
-inline constexpr u64 MarioTennisFeverProgramId = 0x0400D4201C6EA000ULL;
-// Confirmed from the local programs' NUP/NPDM metadata, including the full Yoshi release.
-inline constexpr u64 KirbyAirRidersProgramId = 0x040077201BE50000ULL;
-inline constexpr u64 PokemonPokopiaProgramId = 0x0400A3A01EE4C000ULL;
-inline constexpr u64 StarFoxProgramId = 0x0400E88025B1A000ULL;
-inline constexpr u64 YoshiMysteriousBookProgramId = 0x0400245021D2C000ULL;
-inline constexpr u64 SuperMarioBrosWonderProgramId = 0x010015100B514000ULL;
-inline constexpr u64 KirbyForgottenLandProgramId = 0x01004D300C5AE000ULL;
-
 namespace Detail {
 inline auto SessionSetter() {
     return [](auto& setting, auto value) {
@@ -135,17 +123,21 @@ struct GamePreset {
 };
 
 inline constexpr GamePreset GamePresets[] = {
-    {MarioTennisFeverProgramId, "Mario Tennis Fever", SetMarioTennisFeverRecommendedSettings},
-    {DonkeyKongBananzaProgramId, "Donkey Kong Bananza", SetDonkeyKongBananzaRecommendedSettings},
-    {HyruleWarriorsAgeOfImprisonmentProgramId, "Hyrule Warriors: Age of Imprisonment",
+    {Common::TitleId::MarioTennisFever, "Mario Tennis Fever",
+     SetMarioTennisFeverRecommendedSettings},
+    {Common::TitleId::DonkeyKongBananza, "Donkey Kong Bananza",
+     SetDonkeyKongBananzaRecommendedSettings},
+    {Common::TitleId::HyruleWarriorsAgeOfImprisonment, "Hyrule Warriors: Age of Imprisonment",
      SetHyruleWarriorsRecommendedSettings},
-    {KirbyAirRidersProgramId, "Kirby Air Riders", Detail::SetSwitch2BaseSettings},
-    {PokemonPokopiaProgramId, "Pokemon Pokopia", SetReactiveFlushingRecommendedSettings},
-    {StarFoxProgramId, "Star Fox", SetStarFoxRecommendedSettings},
-    {YoshiMysteriousBookProgramId, "Yoshi and the Mysterious Book",
+    {Common::TitleId::KirbyAirRiders, "Kirby Air Riders", Detail::SetSwitch2BaseSettings},
+    {Common::TitleId::PokemonPokopia, "Pokemon Pokopia", SetReactiveFlushingRecommendedSettings},
+    {Common::TitleId::StarFox, "Star Fox", SetStarFoxRecommendedSettings},
+    {Common::TitleId::YoshiMysteriousBook, "Yoshi and the Mysterious Book",
      SetReactiveFlushingRecommendedSettings},
-    {SuperMarioBrosWonderProgramId, "Super Mario Bros. Wonder", Detail::SetGraphicsBaseSettings},
-    {KirbyForgottenLandProgramId, "Kirby and the Forgotten Land", Detail::SetGraphicsBaseSettings},
+    {Common::TitleId::SuperMarioBrosWonder, "Super Mario Bros. Wonder",
+     Detail::SetGraphicsBaseSettings},
+    {Common::TitleId::KirbyForgottenLand, "Kirby and the Forgotten Land",
+     Detail::SetGraphicsBaseSettings},
 };
 
 /// The title's preset, or nullptr when it has none.
@@ -160,15 +152,15 @@ inline const GamePreset* FindGamePreset(u64 program_id) {
 
 /// Target games without a graphics preset. Switch 2 Editions use the 0400 prefix and end in 1.
 inline constexpr u64 SupportedGamesWithoutPreset[] = {
-    WonderSwitch2ProgramId,
-    0x04004D300C5AE001ULL, // Kirby and the Forgotten Land + Star-Crossed Worlds (Switch 2)
-    0x040004F027560000ULL, // Orbitals
-    0x0100FF500E34A000ULL, // Xenoblade Chronicles: Definitive Edition
-    0x0400FF500E34A001ULL, // Xenoblade Chronicles: Definitive Edition (Switch 2 Edition)
-    0x0100E95004038000ULL, // Xenoblade Chronicles 2
-    0x0400E95004038001ULL, // Xenoblade Chronicles 2 (Switch 2 Edition)
-    0x0100453019AA8000ULL, // Xenoblade Chronicles X: Definitive Edition
-    0x0400453019AA8001ULL, // Xenoblade Chronicles X: Definitive Edition (Switch 2 Edition)
+    Common::TitleId::SuperMarioBrosWonderSwitch2,
+    Common::TitleId::KirbyForgottenLandSwitch2,
+    Common::TitleId::Orbitals,
+    Common::TitleId::XenobladeDe,
+    Common::TitleId::XenobladeDeSwitch2,
+    Common::TitleId::Xenoblade2,
+    Common::TitleId::Xenoblade2Switch2,
+    Common::TitleId::XenobladeX,
+    Common::TitleId::XenobladeXSwitch2,
 };
 
 /// Support follows the README project scope, independently of available graphics presets.

@@ -26,7 +26,6 @@
 #include "video_core/buffer_cache/storage_buffer_descriptor.h"
 #include "video_core/buffer_cache/storage_buffer_size.h"
 #include "video_core/buffer_cache/uniform_stream_reuse.h"
-#include "video_core/cache_tracking_diagnostics.h"
 #include "video_core/compute_binding_diagnostic.h"
 #include "video_core/guest_memory.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
@@ -200,8 +199,6 @@ void BufferCache<P>::UnmapGPUMemory(size_t as_id, GPUVAddr gpu_addr, size_t size
 
 template <class P>
 void BufferCache<P>::WriteMemory(DAddr device_addr, u64 size) {
-    CacheTrackingDiagnostics::Record(CacheTrackingDiagnostics::Event::BufferCpuMark,
-                                      device_addr, size);
     Nx2NoteListHostWrite(device_addr, size);
     if (IsRegionGpuModified(device_addr, size)) {
         ClearDownload(device_addr, size);
@@ -228,9 +225,6 @@ void BufferCache<P>::CachedWriteMemory(DAddr device_addr, u64 size) {
     Nx2NoteListHostWrite(device_addr, size);
     tmp_buffer.resize_destructive(size);
     device_memory.ReadBlockUnsafe(device_addr, tmp_buffer.data(), size);
-
-    CacheTrackingDiagnostics::Record(CacheTrackingDiagnostics::Event::BufferInlineRetain,
-                                      device_addr, size, aligned_start, aligned_end - aligned_start);
     InlineMemoryImplementation(device_addr, size, tmp_buffer);
 }
 
@@ -731,7 +725,6 @@ void BufferCache<P>::RebindHostGeometryBuffersIfSubmitted(bool is_indexed, u64 b
         if (runtime.CurrentTick() == bound_tick) {
             return;
         }
-        LOG_DEBUG(Render_Vulkan, "Draw setup submitted after the geometry binds, rebinding them");
         BindHostGeometryBuffers(is_indexed);
         if (any_buffer_uploaded) {
             runtime.PostCopyBarrier();
@@ -834,9 +827,12 @@ bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, 
         if (runtime.ShouldLimitDynamicStorageBuffers() && !already_enabled) {
             const u32 max_bindings = runtime.GetMaxDynamicStorageBuffers();
             if (channel_state->total_graphics_storage_buffers >= max_bindings) {
-                LOG_WARNING(HW_GPU,
-                            "Skipping graphics storage buffer {} due to driver limit {}",
-                            ssbo_index, max_bindings);
+                static bool logged = false;
+                if (!std::exchange(logged, true)) {
+                    LOG_WARNING(HW_GPU,
+                                "Skipping graphics storage buffer {} due to driver limit {}",
+                                ssbo_index, max_bindings);
+                }
                 return false;
             }
         }
@@ -920,9 +916,12 @@ void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index,
         if (runtime.ShouldLimitDynamicStorageBuffers() && !already_enabled) {
             const u32 max_bindings = runtime.GetMaxDynamicStorageBuffers();
             if (channel_state->total_compute_storage_buffers >= max_bindings) {
-                LOG_WARNING(HW_GPU,
-                            "Skipping compute storage buffer {} due to driver limit {}",
-                            ssbo_index, max_bindings);
+                static bool logged = false;
+                if (!std::exchange(logged, true)) {
+                    LOG_WARNING(HW_GPU,
+                                "Skipping compute storage buffer {} due to driver limit {}",
+                                ssbo_index, max_bindings);
+                }
                 if (matching && !trace->duplicate_descriptor)
                     trace->binding_state = diag::BindingState::LimitSkipped;
                 return;
@@ -939,7 +938,10 @@ void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index,
 
     const auto& launch_desc = kepler_compute->launch_description;
     if (((launch_desc.const_buffer_enable_mask >> cbuf_index) & 1) == 0) {
-        LOG_WARNING(HW_GPU, "Skipped binding SSBO: cbuf index {} is not enabled", cbuf_index);
+        static bool logged = false;
+        if (!std::exchange(logged, true)) {
+            LOG_WARNING(HW_GPU, "Skipped binding SSBO: cbuf index {} is not enabled", cbuf_index);
+        }
         if (matching && !trace->duplicate_descriptor)
             trace->binding_state = diag::BindingState::Disabled;
         return;
@@ -3398,7 +3400,6 @@ Binding BufferCache<P>::ResolveStorageBufferBinding(
 
     const std::optional<DAddr> aligned_device_addr = gpu_memory->GpuToCpuAddress(aligned_gpu_addr);
     if (!aligned_device_addr || size == 0) {
-        LOG_DEBUG(HW_GPU, "Failed to find storage buffer for cbuf index {}", cbuf_index);
         if (trace)
             trace->binding_state =
                 size == 0 ? diag::BindingState::EmptyRange : diag::BindingState::UnmappedAligned;
@@ -3406,7 +3407,6 @@ Binding BufferCache<P>::ResolveStorageBufferBinding(
     }
     const std::optional<DAddr> device_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
     if (!device_addr) {
-        LOG_DEBUG(HW_GPU, "Unmapped storage buffer address for cbuf index {}", cbuf_index);
         if (trace)
             trace->binding_state = diag::BindingState::UnmappedPointer;
         return NULL_BINDING;

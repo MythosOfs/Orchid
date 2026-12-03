@@ -38,15 +38,9 @@
 #include "video_core/texture_cache/util.h"
 #include "video_core/nx2.h"
 #include "video_core/nx2_profile.h"
-#include "video_core/cache_tracking_diagnostics.h"
 #include "video_core/textures/decoders.h"
 
 namespace VideoCommon {
-
-inline bool NativeDrawDiagnostics() {
-    static const bool enabled = std::getenv("EDEN_NATIVE_DRAW_DIAGNOSTICS") != nullptr;
-    return enabled;
-}
 
 using Tegra::Texture::TICEntry;
 using Tegra::Texture::TSCEntry;
@@ -1474,14 +1468,6 @@ std::optional<VideoCore::RasterizerDownloadArea> TextureCache<P>::GetFlushArea(D
                                                                                u64 size) {
     std::optional<VideoCore::RasterizerDownloadArea> area{};
     ForEachImageInRegion(cpu_addr, size, [&](ImageId, ImageBase& image) {
-        if (True(image.flags & ImageFlagBits::Tracked)) {
-            CacheTrackingDiagnostics::Record(CacheTrackingDiagnostics::Event::TextureTrackedRead,
-                                              cpu_addr, size, image.cpu_addr, image.guest_size_bytes);
-            if (!image.partial_dirty_pages.empty() || !image.partial_remapped.empty()) {
-                CacheTrackingDiagnostics::Record(CacheTrackingDiagnostics::Event::TexturePartialRead,
-                                                  cpu_addr, size, image.cpu_addr, image.guest_size_bytes);
-            }
-        }
         if (False(image.flags & ImageFlagBits::GpuModified)) {
             return;
         }
@@ -1840,11 +1826,6 @@ std::pair<typename P::ImageView*, bool> TextureCache<P>::TryFindFramebufferImage
                 continue;
             }
             if (!VideoCore::Surface::IsViewCompatible(image.info.format, view_format, false, true)) {
-                static u32 rejected_alias_count{};
-                if (NativeDrawDiagnostics() && rejected_alias_count++ < 8) {
-                    LOG_WARNING(HW_GPU, "Ignoring incompatible framebuffer alias: address={:#x}, image={}, view={}",
-                                cpu_addr, image.info.format, view_format);
-                }
                 continue;
             }
             if (physical_alias) {
@@ -1946,7 +1927,7 @@ void TextureCache<P>::CommitAsyncFlushes() {
     // This is intentionally passing the value by copy
     if constexpr (IMPLEMENTS_ASYNC_DOWNLOADS) {
         auto& download_ids = uncommitted_downloads;
-        const size_t redundant_images = DeduplicatePendingImageDownloads(download_ids, slot_images);
+        DeduplicatePendingImageDownloads(download_ids, slot_images);
         if (download_ids.empty()) {
             committed_downloads.emplace_back(std::move(uncommitted_downloads));
             uncommitted_downloads.clear();
@@ -1967,21 +1948,6 @@ void TextureCache<P>::CommitAsyncFlushes() {
         }
 
         if (any_none_dma) {
-            if (NativeDrawDiagnostics() && total_size_bytes >= 64_MiB) {
-                LOG_WARNING(HW_GPU, "Large image readback batch: bytes={}, entries={}, duplicates_removed={}, submitted_batches={}, retained_buffers={}",
-                            total_size_bytes, download_ids.size(), redundant_images,
-                            committed_downloads.size(), async_buffers_death_ring.size());
-                size_t traced_images = 0;
-                for (const auto& download : download_ids) {
-                    if (!download.is_swizzle || traced_images++ >= 8) continue;
-                    const auto& image = download.GetImage(slot_images);
-                    LOG_WARNING(HW_GPU, "Readback image: gpu={:#x}, cpu={:#x}, format={}, size={}x{}x{}, levels={}, layers={}, layer_stride={}, guest_bytes={}, download_bytes={}",
-                                image.gpu_addr, image.cpu_addr, image.info.format,
-                                image.info.size.width, image.info.size.height, image.info.size.depth,
-                                image.info.resources.levels, image.info.resources.layers,
-                                image.info.layer_stride, image.guest_size_bytes, image.unswizzled_size_bytes);
-                }
-            }
             auto download_map = runtime.DownloadStagingBuffer(total_size_bytes, true);
             for (const PendingDownload& download_info : download_ids) {
                 if (download_info.is_swizzle) {
@@ -2311,7 +2277,10 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
     }
 
     if (image.info.num_samples > 1 && !runtime.CanUploadMSAA()) {
-        LOG_WARNING(HW_GPU, "MSAA image uploads are not implemented");
+        static bool logged = false;
+        if (!std::exchange(logged, true)) {
+            LOG_WARNING(HW_GPU, "MSAA image uploads are not implemented");
+        }
         runtime.TransitionImageLayout(image);
         return;
     }
@@ -2705,15 +2674,6 @@ void TextureCache<P>::UploadImageContents(Image& image, StagingBuffer& staging) 
 template <class P>
 ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config) {
     const bool native = gpu_memory->UsesNativeTiling();
-    if (native && raw_config.BaseLayer() && NativeDrawDiagnostics()) {
-        static u32 texture_view_traces{};
-        if (texture_view_traces++ < 8) {
-            LOG_WARNING(HW_GPU, "Native texture view header: address={:#x}, dimensions={}x{}x{}, type={}, legacy_layer={}, raw={:016x}/{:016x}/{:016x}/{:016x}",
-                        raw_config.Address(), raw_config.Width(), raw_config.Height(), raw_config.Depth(),
-                        static_cast<u32>(raw_config.texture_type.Value()), raw_config.BaseLayer(),
-                        raw_config.raw[0], raw_config.raw[1], raw_config.raw[2], raw_config.raw[3]);
-        }
-    }
     const TICEntry config = TextureViewHeader(raw_config, native);
     const ImageInfo info(config);
     if (info.type == ImageType::Buffer) {
@@ -4155,8 +4115,6 @@ bool TextureCache<P>::MarkPartialWrite(ImageBase& image, DAddr cpu_addr, size_t 
     const auto insert_index = pages.erase(begin_it, end_it) - pages.begin();
     const auto inserted = pages.insert(pages.begin() + insert_index, last - first + 1, 0);
     std::iota(inserted, inserted + (last - first + 1), first);
-    CacheTrackingDiagnostics::Record(CacheTrackingDiagnostics::Event::TexturePartialWrite,
-                                      cpu_addr, size, image.cpu_addr, image.guest_size_bytes);
     image.flags |= ImageFlagBits::CpuModified;
     if (pages.size() > total_pages / 4) {
         // Most of the image changed: untrack it whole and upload it whole.

@@ -6,7 +6,6 @@
 
 #include <array>
 #include <cstdlib>
-#include <unordered_set>
 #include <cstring>
 #include <fstream>
 #include <optional>
@@ -1391,11 +1390,6 @@ YUZU_NO_INLINE void MacroEngine::ReadNativeMemory(Engines::Maxwell3D& maxwell3d,
         if (address == DmaReadFifoed) {
             fifo.push_back(word);
         } else if (ram + i < native_interpreter.active_dram->size()) {
-            if (static const bool mme_dump = std::getenv("EDEN_NX2_MME_DUMP") != nullptr;
-                mme_dump && ram + i == 0x27 && (*native_interpreter.active_dram)[0x27] != word) {
-                LOG_INFO(HW_GPU, "MME data RAM[0x27] {:#x} -> {:#x} by 3D engine {} (DMA from {:#x})",
-                         (*native_interpreter.active_dram)[0x27], word, fmt::ptr(&maxwell3d), source);
-            }
             (*native_interpreter.active_dram)[ram + i] = word;
         }
     }
@@ -1406,18 +1400,6 @@ void MacroEngine::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, u
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Macro};
     if (native_turing) {
         maxwell3d.RefreshParameters();
-        const auto context = reinterpret_cast<std::uintptr_t>(this);
-        static std::unordered_set<std::uintptr_t> captured_contexts;
-        static const bool capture = std::getenv("EDEN_NATIVE_FRAME_CAPTURE") != nullptr;
-        if (capture && captured_contexts.insert(context).second) {
-            std::ofstream dump("native-graphics-mme-" + std::to_string(context) + ".bin", std::ios::binary);
-            dump.write(reinterpret_cast<const char*>(native_code.data()), sizeof(native_code));
-        }
-        // EDEN_NX2_MME_LOG: log every macro call (runs ~750,000 times a second in title 1).
-        if (static const bool log_calls = std::getenv("EDEN_NX2_MME_LOG") != nullptr; log_calls) {
-            LOG_DEBUG(HW_GPU, "Native MME context={:#x}", context);
-            LOG_DEBUG(HW_GPU, "Native MME start={:#x}, parameters={}, data={:08x}", method, parameters.size(), fmt::join(parameters, ","));
-        }
         // Reused between calls (a macro never calls another: methods >= 0xe00 are refused below);
         // filled only for calls that are interpreted.
         auto& fifo = native_fifo;
@@ -1555,11 +1537,6 @@ void MacroEngine::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, u
         }
         if (!result.success) {
             native_execution_failed = true;
-            if (static const bool diagnostics = std::getenv("EDEN_NATIVE_DRAW_DIAGNOSTICS") != nullptr;
-                diagnostics) {
-                std::ofstream dump("native-mme-" + std::to_string(method) + ".bin", std::ios::binary);
-                dump.write(reinterpret_cast<const char*>(native_code.data()), sizeof(native_code));
-            }
             LOG_ERROR(HW_GPU, "Native MME failed: start={:#x}, pc={:#x}, consumed={}/{}, error={}",
                       method, result.pc, result.consumed, parameters.size(), result.error);
         }

@@ -252,7 +252,6 @@ private:
     void CallMultiMethod(const u32* base_start, u32 num_methods);
     [[nodiscard]] bool WantsSegment() const;
     void ReportUnboundSubchannel();
-    void WatchArgument(u32 method, u32 argument) const;
     void RecordCapture(const char* phase, std::span<const CommandHeader> commands = {},
                        std::size_t word_offset = 0) const noexcept;
 

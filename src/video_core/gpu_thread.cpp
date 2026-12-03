@@ -19,7 +19,7 @@
 #include "video_core/gpu_thread.h"
 #include "video_core/gpu_split.h"
 #include "video_core/nx2_profile.h"
-#include "video_core/readback_diagnostics.h"
+#include "core/memory/readback_diagnostics.h"
 #include "video_core/host1x/host1x.h"
 #include "video_core/renderer_base.h"
 
@@ -29,36 +29,16 @@ namespace {
 
 VideoCore::RasterizerDownloadArea ReadMemory(VideoCore::RasterizerInterface& rasterizer,
                                            const ThreadManager& manager, const SynchState& state,
-                                           DAddr addr, u64 size, u64 published_work_sequence,
-                                           ReadbackDependencyDiagnostics::Record* diagnostic) {
-    if (diagnostic) {
-        diagnostic->backend_start = ReadbackDependencyDiagnostics::Now();
-    }
+                                           DAddr addr, u64 size, u64 published_work_sequence) {
     const u64 generation = manager.ReadbackGeneration();
     auto area = rasterizer.GetFlushArea(addr, size);
-    if (diagnostic) {
-        diagnostic->backend_generation = generation;
-        diagnostic->area_end = ReadbackDependencyDiagnostics::Now();
-        diagnostic->preemptive_flag = area.preemtive;
-    }
     rasterizer.FlushRegion(area.start_address, area.end_address - area.start_address);
     area.preemtive = true;
-    if (diagnostic) {
-        diagnostic->flush_end = ReadbackDependencyDiagnostics::Now();
-        diagnostic->checked_generation = manager.ReadbackGeneration();
-        diagnostic->checked_sequence = state.published_work_sequence.load(std::memory_order_acquire);
-        area.completed_generation =
-            generation != 0 && diagnostic->checked_generation == generation &&
-                    diagnostic->checked_sequence == published_work_sequence
-                ? generation
-                : 0;
-    } else {
-        area.completed_generation =
-            generation != 0 && manager.ReadbackGeneration() == generation &&
-                    state.published_work_sequence.load(std::memory_order_acquire) == published_work_sequence
-                ? generation
-                : 0;
-    }
+    area.completed_generation =
+        generation != 0 && manager.ReadbackGeneration() == generation &&
+                state.published_work_sequence.load(std::memory_order_acquire) == published_work_sequence
+            ? generation
+            : 0;
     return area;
 }
 
@@ -129,11 +109,6 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
             if (std::holds_alternative<std::monostate>(next.data)) {
                 continue;
             }
-            if (const auto* read = std::get_if<CpuReadCommand>(&next.data);
-                read && read->diagnostic) {
-                read->diagnostic->front_popped = ReadbackDependencyDiagnostics::Now();
-                read->diagnostic->split = split.Active();
-            }
             last_progress = std::chrono::steady_clock::now();
             if (split.Active()) {
                 // Only command lists are parsed here; everything else runs on the back thread
@@ -159,8 +134,7 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
                         // Apply collected guest writes before downloading GPU data over them.
                         system.GPU().InvalidateGPUCache();
                         *command.result = GPUThread::ReadMemory(*rasterizer_ptr, *this, state,
-                                                              command.addr, command.size, sequence,
-                                                              command.diagnostic);
+                                                              command.addr, command.size, sequence);
                     });
                 } else if (const auto* flush = std::get_if<FlushRegionCommand>(&next.data)) {
                     split.Defer([rasterizer_ptr, addr = flush->addr, size = flush->size] {
@@ -199,7 +173,7 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
                 system.GPU().InvalidateGPUCache();
                 *read->result = GPUThread::ReadMemory(*renderer.ReadRasterizer(), *this, state,
                                                     read->addr, read->size,
-                                                    next.published_work_sequence, read->diagnostic);
+                                                    next.published_work_sequence);
             } else if (const auto* flush = std::get_if<FlushRegionCommand>(&next.data)) {
                 Profile::Scope scope{Profile::Zone::FlushInvalidate};
                 renderer.ReadRasterizer()->FlushRegion(flush->addr, flush->size);
@@ -235,24 +209,7 @@ void ThreadManager::TickGPU(bool is_async) {
 VideoCore::RasterizerDownloadArea ThreadManager::ReadMemory(DAddr addr, u64 size, bool is_async) {
     ReadbackDiagnostics::Scope diagnostic{ReadbackDiagnostics::Event::OrderedRead, size};
     VideoCore::RasterizerDownloadArea result{};
-    auto dependency = ReadbackDependencyDiagnostics::Begin();
-    if (dependency) {
-        dependency->core = system.GetCurrentHostThreadID();
-        dependency->address = addr;
-        dependency->size = size;
-        dependency->requested_generation = ReadbackGeneration();
-        dependency->docked_mode = static_cast<u32>(Settings::values.use_docked_mode.GetValue());
-        dependency->gpu_accuracy = static_cast<u32>(Settings::values.gpu_accuracy.GetValue());
-        dependency->runtime_gpu_accuracy = static_cast<u32>(Settings::values.current_gpu_accuracy);
-        dependency->dma_accuracy = static_cast<u32>(Settings::values.dma_accuracy.GetValue());
-        dependency->cpu_accuracy = static_cast<u32>(Settings::values.cpu_accuracy.GetValue());
-    }
-    PushCommand(CpuReadCommand{addr, size, &result, dependency ? &*dependency : nullptr}, true, is_async);
-    if (dependency) {
-        dependency->cpu_return = ReadbackDependencyDiagnostics::Now();
-        dependency->return_generation = ReadbackGeneration();
-        ReadbackDependencyDiagnostics::Report(*dependency, result);
-    }
+    PushCommand(CpuReadCommand{addr, size, &result}, true, is_async);
     return result;
 }
 
@@ -313,10 +270,6 @@ u64 ThreadManager::PushCommand(CommandData&& command_data, bool block, bool is_a
         block = true;
     }
 
-    if (const auto* read = std::get_if<CpuReadCommand>(&command_data);
-        read && read->diagnostic) {
-        read->diagnostic->before_lock = ReadbackDependencyDiagnostics::Now();
-    }
     std::unique_lock lk(state.write_lock);
     if (state.shutting_down) {
         return 0;

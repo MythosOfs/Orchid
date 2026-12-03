@@ -3165,8 +3165,6 @@ public:
     /// Reads a register value located at the input method address
     u32 GetRegisterValue(u32 method) const;
 
-    void TraceFirstMethodWrite(u32 method, u32 argument);
-
     /// GPU memory, for Turing macros that read memory into their FIFO or data RAM.
     MemoryManager& GetMemoryManager() {
         return memory_manager;
@@ -3350,28 +3348,7 @@ private:
     /// Macro method that is currently being executed / being fed parameters.
     u32 executing_macro = 0;
 
-    struct RecentWrite {
-        u32 method;
-        u32 argument;
-        u32 amount;
-        u32 pending;
-    };
-    std::array<RecentWrite, 48> recent_writes{};
-    size_t recent_write_index = 0;
-    const bool record_write_history{
-#ifdef NDEBUG
-        std::getenv("EDEN_NX2_3D_HISTORY") != nullptr
-#else
-        true
-#endif
-    };
-    void RecordWrite(u32 method, u32 argument, u32 amount, u32 pending) {
-        if (!record_write_history) {
-            return;
-        }
-        recent_writes[recent_write_index++ % recent_writes.size()] = {method, argument, amount, pending};
-    }
-    void DumpRecentWrites(u32 method);
+    void LogInterruptedMacro(u32 method);
     /// Parameters that have been submitted to the macro call so far.
     std::vector<u32> macro_params;
 

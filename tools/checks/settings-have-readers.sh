@@ -7,6 +7,7 @@ cd "$(git rev-parse --show-toplevel)" || exit 1
 allow='
 slow_speed_limit      # read through Settings::SpeedLimit() in settings.cpp, shown in the speed menu
 turbo_speed_limit     # read through Settings::SpeedLimit() in settings.cpp, shown in the speed menu
+dma_accuracy          # read through Settings::IsDMALevelDefault/Safe() in settings.cpp (dma_pusher.cpp, gpu_split.cpp)
 cabinet_applet_mode   # applet mode settings have no reader yet; user-visible in the Applets tab, removal is a maintainer decision
 error_applet_mode     # see cabinet_applet_mode
 mii_edit_applet_mode  # see cabinet_applet_mode

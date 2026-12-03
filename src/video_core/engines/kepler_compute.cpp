@@ -9,7 +9,6 @@
 #include <bit>
 #include <bitset>
 #include <cstdlib>
-#include <fstream>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -26,7 +25,6 @@
 #include "video_core/engines/native_upscale.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/memory_manager.h"
-#include "video_core/native_query_trace.h"
 #ifdef ARCHITECTURE_x86_64
 #include "video_core/macro_turing_jit.h"
 #endif
@@ -39,30 +37,16 @@ KeplerCompute::KeplerCompute(MemoryManager& memory_manager_)
     : memory_manager{memory_manager_}
     , upload_state{memory_manager, regs.upload}
 {
-    // EDEN_NX2_QMD_TRACE: log the QMD scheduler's loads, dependency counts and launches.
-    if (std::getenv("EDEN_NX2_QMD_TRACE")) {
-        native_qmd.trace = [this](std::string_view event, u64 address, s32 value) {
-            LOG_INFO(HW_GPU, "QMD trace {} {:#x} {} (engine {} as {})", event, address, value,
-                     fmt::ptr(this), memory_manager.GetID());
-        };
-    }
     execution_mask.reset();
     execution_mask[KEPLER_COMPUTE_REG_INDEX(exec_upload)] = true;
     execution_mask[KEPLER_COMPUTE_REG_INDEX(data_upload)] = true;
     execution_mask[KEPLER_COMPUTE_REG_INDEX(launch)] = true;
-    // Everything ProcessNativeMethod acts on besides storing the value; the QMD and 0x5a
-    // trace range too while native draw diagnostics trace it.
+    // Everything ProcessNativeMethod acts on besides storing the value.
     native_plain_methods.set();
     for (const u32 method : {0x45U, 0x46U, 0x47U, 0x48U, 0xaeU, 0xafU, 0xb0U, 0x107U, 0x6c3U,
                              static_cast<u32>(KEPLER_COMPUTE_REG_INDEX(exec_upload)),
                              static_cast<u32>(KEPLER_COMPUTE_REG_INDEX(data_upload))}) {
         native_plain_methods[method] = false;
-    }
-    if (std::getenv("EDEN_NATIVE_DRAW_DIAGNOSTICS") != nullptr) {
-        native_plain_methods[0x5a] = false;
-        for (u32 method = 0xc6; method <= 0x108; ++method) {
-            native_plain_methods[method] = false;
-        }
     }
 }
 
@@ -140,39 +124,11 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
         native_parameters.push_back(argument);
         if (!is_last_call) return true;
         const u32 entry = ((*native_executing_macro - 0xe00) / 2) % native_macro_positions.size();
-        native_executing_macro_logged = native_executing_macro;
         native_executing_macro.reset();
-        static const u32 watch = [] {
-            const char* value = std::getenv("EDEN_NX2_SEM_WATCH");
-            return value ? static_cast<u32>(std::strtoull(value, nullptr, 16)) : 0U;
-        }();
-        const bool watched = watch != 0 && std::ranges::any_of(native_parameters,
-            [](u32 parameter) { return (parameter & ~0xfU) == watch; });
-        if (watched) {
-            LOG_INFO(HW_GPU, "Semaphore watch: compute macro start={:#x} parameters={:08x}",
-                     native_macro_positions[entry], fmt::join(native_parameters, ","));
-        }
-        // EDEN_NX2_MME_DUMP: write the compute macro code once per engine, and log each macro
-        // call with its entry and parameters (diagnostics).
-        if (static const bool mme_dump = std::getenv("EDEN_NX2_MME_DUMP") != nullptr; mme_dump) {
-            if (!native_mme_dumped && native_macro_positions[entry] == 0xda) {
-                native_mme_dumped = true;
-                std::ofstream dump(fmt::format("native-compute-mme-{}.bin", fmt::ptr(this)),
-                                   std::ios::binary);
-                dump.write(reinterpret_cast<const char*>(native_macro->native_code.data()),
-                           sizeof(native_macro->native_code));
-            }
-            LOG_INFO(HW_GPU, "MME call engine {} method {:#x} start={:#x} parameters={:08x}",
-                     fmt::ptr(this), *native_executing_macro_logged, native_macro_positions[entry],
-                     fmt::join(native_parameters, ","));
-        }
         if (native_data_ram) native_macro->native_interpreter.active_dram = native_data_ram;
-        const u32 dram0_before = (*native_macro->native_interpreter.active_dram)[0x27];
         const u32 start = native_macro_positions[entry];
         const auto emit = [&](u32 address, u32 value) {
             static u32 diagnostic_writes{};
-            static const bool log_emits = std::getenv("EDEN_NX2_SEM_WATCH_EMITS") != nullptr;
-            if (watched && log_emits) LOG_INFO(HW_GPU, "Semaphore watch: compute macro emit {:#x} = {:#x}", address, value);
             if (diagnostic_writes++ < 4096) LOG_DEBUG(HW_GPU, "Native compute MME emit method={:#x}, value={:#x}", address, value);
             if (address >= 0xe00) return false;
             VideoCommon::Nx2Profile::Scope method_scope{VideoCommon::Nx2Profile::Zone::Method};
@@ -185,7 +141,7 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
             const char* value = std::getenv("EDEN_NX2_MME_JIT");
             return value == nullptr || value[0] != '0';
         }();
-        if (use_jit && !watched) {
+        if (use_jit) {
             if (!native_macro->native_jit) {
                 native_macro->native_jit = std::make_shared<TuringMacroJit>();
             }
@@ -211,7 +167,7 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
             return value == nullptr || value[0] != '0';
         }();
         auto& memo = native_macro->native_memo;
-        if (use_memo && !watched) {
+        if (use_memo) {
             memo.Synchronize(native_macro->native_code_generation);
             if (std::remove_reference_t<decltype(memo)>::Effects effects;
                 memo.Find(start, native_parameters, *native_macro->native_interpreter.active_dram,
@@ -241,24 +197,13 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                 return emit(address, value);
             });
         const auto& interpreter = native_macro->native_interpreter;
-        if (use_memo && !watched && result.success && !interpreter.read_registers &&
+        if (use_memo && result.success && !interpreter.read_registers &&
             !interpreter.reread_data_ram && code_generation == native_macro->native_code_generation) {
             memo.Store(start, native_memo_parameters, interpreter.data_ram_reads,
                        interpreter.data_ram_writes, native_macro->native_writes);
         }
-        if (static const bool mme_dump = std::getenv("EDEN_NX2_MME_DUMP") != nullptr;
-            mme_dump && (*native_macro->native_interpreter.active_dram)[0x27] != dram0_before) {
-            LOG_INFO(HW_GPU, "MME data RAM[0x27] {:#x} -> {:#x} by engine {} macro start={:#x}",
-                     dram0_before, (*native_macro->native_interpreter.active_dram)[0x27], fmt::ptr(this),
-                     native_macro_positions[entry]);
-        }
         if (!result.success) {
             native_macro->native_execution_failed = true;
-            if (static const bool diagnostics = std::getenv("EDEN_NATIVE_DRAW_DIAGNOSTICS") != nullptr;
-                diagnostics) {
-                std::ofstream dump("native-compute-mme.bin", std::ios::binary);
-                dump.write(reinterpret_cast<const char*>(native_macro->native_code.data()), sizeof(native_macro->native_code));
-            }
             LOG_ERROR(HW_GPU, "Native MME failed: compute start={:#x}, pc={:#x}, consumed={}/{}, error={}, parameters={:08x}",
                 native_macro_positions[entry], result.pc, result.consumed, native_parameters.size(), result.error,
                 fmt::join(native_parameters, ","));
@@ -271,31 +216,10 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
         ProcessNativeReportSemaphore(argument);
         return true;
     }
-    if (method == 0x5a || (method >= 0xc6 && method <= 0x108)) {
-        VideoCommon::TraceNativeQuery(12, memory_manager.GetID(), method, 0, 0, argument, 0);
-    }
     if (method == 0x107) {
         const GPUVAddr address = ((GPUVAddr{native_registers[0xc6]} << 32) |
             native_registers[0xc7]) << 8;
-        const GPUVAddr program = (GPUVAddr{native_registers[0xc8 + 49] & 0x1ffff} << 32) |
-            native_registers[0xc8 + 48];
         const u32 control = native_registers[0xa7];
-        LOG_DEBUG(HW_GPU, "Native inline QMD: address={:#x}, program={:#x}, control={:#x}, grid={}/{}/{}",
-            address, program, control, native_registers[0xc8 + 12],
-            native_registers[0xc8 + 13] & 0xffff, native_registers[0xc8 + 14] & 0xffff);
-        if (static const bool diagnostics = std::getenv("EDEN_NATIVE_DRAW_DIAGNOSTICS") != nullptr;
-            diagnostics) {
-            std::ofstream dump("native-inline-qmd.bin", std::ios::binary);
-            dump.write(reinterpret_cast<const char*>(native_registers.data() + 0xc8), 256);
-            std::ofstream registers("native-inline-compute-registers.bin", std::ios::binary);
-            registers.write(reinterpret_cast<const char*>(native_registers.data()), sizeof(native_registers));
-            if (memory_manager.IsFullyMappedRange(program, 0x10000)) {
-                std::vector<u8> code(0x10000);
-                memory_manager.ReadBlockUnsafe(program, code.data(), code.size());
-                std::ofstream shader("native-inline-compute-shader.bin", std::ios::binary);
-                shader.write(reinterpret_cast<const char*>(code.data()), code.size());
-            }
-        }
         if (!memory_manager.IsFullyMappedRange(address, 256)) {
             native_macro->native_execution_failed = true;
             LOG_ERROR(HW_GPU, "Unmapped native inline QMD destination");
@@ -324,22 +248,8 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
         return true;
     case 0xae: case 0xaf: case 0xb0: {
         const GPUVAddr qmd_address = GPUVAddr{native_registers[0xad]} << 8;
-        VideoCommon::TraceNativeQuery(9, memory_manager.GetID(), qmd_address,
-            memory_manager.GpuToCpuAddress(qmd_address).value_or(0), method, argument, 0);
         if (method == 0xae || (method == 0xaf && !(argument & 2)) ||
             (method == 0xb0 && ((argument & 15) == 0 || (argument & 15) == 1))) return true;
-        static const bool qmd_diagnostics = std::getenv("EDEN_NATIVE_DRAW_DIAGNOSTICS") != nullptr;
-        if ((argument & 15) == 12 && qmd_diagnostics) {
-            static u32 captured{};
-            if (captured++ == 0 && memory_manager.IsFullyMappedRange(qmd_address, 256)) {
-                std::array<u32, 64> descriptor{};
-                memory_manager.ReadBlockUnsafe(qmd_address, descriptor.data(), sizeof(descriptor));
-                std::ofstream dump("native-increment-qmd.bin", std::ios::binary);
-                dump.write(reinterpret_cast<const char*>(descriptor.data()), sizeof(descriptor));
-                LOG_WARNING(HW_GPU, "Native increment dependency descriptor: address={:#x}, words={:08x}",
-                    qmd_address, fmt::join(descriptor, ","));
-            }
-        }
         const auto error = native_qmd.Signal(qmd_address, argument,
             [&](u64 address, NativeQmdScheduler::Descriptor& descriptor) {
                 if (!memory_manager.IsFullyMappedRange(address, sizeof(descriptor))) return false;
@@ -350,14 +260,6 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                              fmt::join(std::span{descriptor}.subspan(24, 4), ","),
                              fmt::join(std::span{descriptor}.subspan(28, 4), ","),
                              fmt::join(std::span{descriptor}.subspan(52, 4), ","));
-                }
-                for (u32 slot = 0; slot < 2; ++slot) {
-                    const u32 flags = descriptor[25 + slot * 4];
-                    if (!(flags & (1U << 23))) continue;
-                    const GPUVAddr destination = (GPUVAddr{flags & 0xff} << 32) | descriptor[24 + slot * 4];
-                    VideoCommon::TraceNativeQuery(7 + slot, memory_manager.GetID(), destination,
-                        memory_manager.GpuToCpuAddress(destination).value_or(0),
-                        descriptor[4], descriptor[26 + slot * 4], flags);
                 }
                 return true;
             },
@@ -370,15 +272,6 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                         if (const auto device = memory_manager.GpuToCpuAddress(address)) {
                             Tegra::Nx2SemaphoreWaiters::Get().OnWrite(*device, value);
                         }
-                        static const u64 watch = [] {
-                            const char* text = std::getenv("EDEN_NX2_SEM_WATCH");
-                            return text ? u64{std::strtoull(text, nullptr, 16)} : u64{};
-                        }();
-                        if (watch != 0 && (address & ~u64{0xf}) == watch) {
-                            LOG_INFO(HW_GPU, "Semaphore watch: QMD release add {:#x} -> {:#x}", address, value);
-                        }
-                        VideoCommon::TraceNativeQuery(1, memory_manager.GetID(), address,
-                            memory_manager.GpuToCpuAddress(address).value_or(0), 0, value, 1U << 26);
                     });
                 } else if (flags & (1U << 19)) {
                     // NVN2 tracks QMD completion with a max release (bit 19) into a word other
@@ -392,13 +285,6 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                         }
                     });
                 } else {
-                    static const u64 watch = [] {
-                        const char* text = std::getenv("EDEN_NX2_SEM_WATCH");
-                        return text ? u64{std::strtoull(text, nullptr, 16)} : u64{};
-                    }();
-                    if (watch != 0 && (address & ~u64{0xf}) == (watch & ~u64{0xf})) {
-                        LOG_INFO(HW_GPU, "Semaphore watch: QMD release {:#x} = {:#x} flags {:#x}", address, payload, flags);
-                    }
                     rasterizer->Query(address, VideoCommon::QueryType::Payload,
                         (flags >> 30) == 1 ? VideoCommon::QueryPropertiesFlags::IsAFence
                                            : VideoCommon::QueryPropertiesFlags::HasTimeout,
@@ -407,7 +293,6 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                 return true;
             }, [&](const auto& descriptor) { return DispatchNativeCompute(descriptor); });
         if (error.empty()) {
-            LOG_DEBUG(HW_GPU, "Native QMD control action={:#x}, QMD={:#x}", argument, qmd_address);
             return true;
         }
         native_macro->native_execution_failed = true;
@@ -423,14 +308,6 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
             return true;
         }
         LOG_ERROR(HW_GPU, "Native QMD failed: {}", error);
-        if (qmd_diagnostics && memory_manager.IsFullyMappedRange(qmd_address, sizeof(qmd))) {
-            std::ofstream dump("native-qmd.bin", std::ios::binary);
-            dump.write(reinterpret_cast<const char*>(qmd.data()), sizeof(qmd));
-            std::ofstream macros("native-dispatch-mme.bin", std::ios::binary);
-            macros.write(reinterpret_cast<const char*>(native_macro->native_code.data()), sizeof(native_macro->native_code));
-            std::ofstream registers("native-dispatch-registers.bin", std::ios::binary);
-            registers.write(reinterpret_cast<const char*>(native_registers.data()), sizeof(native_registers));
-        }
         LOG_ERROR(HW_GPU, "Native compute dispatch unsupported: method={:#x}, value={:#x}, QMD={:#x}, words={:08x}", method, argument,
                   qmd_address, fmt::join(qmd, ","));
         return true;

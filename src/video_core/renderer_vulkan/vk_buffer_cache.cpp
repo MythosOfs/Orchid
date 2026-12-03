@@ -15,7 +15,7 @@
 
 #include "video_core/buffer_cache/buffer_cache_base.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
-#include "video_core/readback_diagnostics.h"
+#include "core/memory/readback_diagnostics.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vertex_repack.h"
 

@@ -122,6 +122,10 @@ Here is a short checklist of items to look at to make sure are appropriate:
 
 Alternatively, a [RenderDoc Extension](https://github.com/baldurk/renderdoc-contrib/tree/main/baldurk/whereismydraw) ([Archive](https://web.archive.org/web/20250000000000*/https://github.com/baldurk/renderdoc-contrib/tree/main/baldurk/whereismydraw)) exists which automates doing a lot of these manual steps.
 
+## Environment switches
+
+Every `EDEN_*`/`ORCHID_*` environment switch the code reads, with its default, kind and purpose, is listed in [EnvSwitches.md](EnvSwitches.md). `tools/checks/env-switches-registered.sh` keeps the list in sync with `src/`.
+
 ## Native compute binding trace
 
 For a targeted diagnostic, set `EDEN_NX2_TRACE_COMPUTE_KEY` before launch to exactly

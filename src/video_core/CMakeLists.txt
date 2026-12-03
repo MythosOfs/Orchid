@@ -118,7 +118,6 @@ add_library(video_core STATIC
     memory_manager.cpp
     memory_manager.h
     native_qmd.h
-    native_query_trace.h
     nx2.h
     nx2_profile.h
     present.h
@@ -173,8 +172,6 @@ add_library(video_core STATIC
     renderer_vulkan/pipeline_build.h
     renderer_vulkan/pipeline_helper.h
     renderer_vulkan/pipeline_hitch_trace.h
-    renderer_vulkan/pipeline_statistics.cpp
-    renderer_vulkan/pipeline_statistics.h
     renderer_vulkan/renderer_vulkan.h
     renderer_vulkan/renderer_vulkan.cpp
     renderer_vulkan/vk_blit_screen.cpp

@@ -1574,17 +1574,9 @@ void Device::RemoveUnsuitableExtensions() {
                                        VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
 
     // VK_KHR_pipeline_executable_properties
-    if (Settings::values.renderer_shader_feedback.GetValue()) {
-        extensions.pipeline_executable_properties =
-            features.pipeline_executable_properties.pipelineExecutableInfo;
-        RemoveExtensionFeatureIfUnsuitable(extensions.pipeline_executable_properties,
-                                           features.pipeline_executable_properties,
-                                           VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
-    } else {
-        RemoveExtensionFeature(extensions.pipeline_executable_properties,
-                               features.pipeline_executable_properties,
-                               VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
-    }
+    RemoveExtensionFeature(extensions.pipeline_executable_properties,
+                           features.pipeline_executable_properties,
+                           VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
 
     // VK_EXT_mesh_shader: Switch 2 titles draw some geometry with task and mesh programs. Only
     // the two stages are used; the multiview, shading rate and query features need more.

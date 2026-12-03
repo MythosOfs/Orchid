@@ -38,7 +38,6 @@
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
 #include "video_core/renderer_vulkan/mesh_shader_limits.h"
 #include "video_core/renderer_vulkan/pipeline_helper.h"
-#include "video_core/renderer_vulkan/pipeline_statistics.h"
 #include "video_core/renderer_vulkan/vertex_repack.h"
 #include "video_core/renderer_vulkan/vk_compute_pipeline.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
@@ -974,19 +973,15 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
         size_t total{};
         size_t built{};
         bool has_loaded{};
-        std::unique_ptr<PipelineStatistics> statistics;
     } state;
 
-    if (device.IsKhrPipelineExecutablePropertiesEnabled()) {
-        state.statistics = std::make_unique<PipelineStatistics>(device);
-    }
     const auto load_compute{[&](std::ifstream& file, FileEnvironment env) {
         ComputePipelineCacheKey key;
         file.read(reinterpret_cast<char*>(&key), sizeof(key));
 
         workers.QueueWork([this, key, env_ = std::move(env), &state, &callback]() mutable {
             ShaderPools pools;
-            auto pipeline{CreateComputePipeline(pools, key, env_, state.statistics.get(), false)};
+            auto pipeline{CreateComputePipeline(pools, key, env_, false)};
             std::scoped_lock lock{state.mutex};
             if (pipeline) {
                 compute_cache.emplace(key, std::move(pipeline));
@@ -1055,8 +1050,7 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
             for (auto& env : envs_) {
                 env_ptrs.push_back(&env);
             }
-            auto pipeline{CreateGraphicsPipeline(pools, key, MakeSpan(env_ptrs),
-                                                 state.statistics.get(), false)};
+            auto pipeline{CreateGraphicsPipeline(pools, key, MakeSpan(env_ptrs), false)};
 
             std::scoped_lock lock{state.mutex};
             if (pipeline) {
@@ -1098,10 +1092,6 @@ void PipelineCache::LoadDiskResources(u64 title_id, std::stop_token stop_loading
         last_cache_size.store(size, std::memory_order_relaxed);
         last_flush = std::chrono::steady_clock::now();
     }
-
-    if (state.statistics) {
-        state.statistics->Report();
-    }
 }
 
 void PipelineCache::QueueVulkanPipelineCacheFlush() {
@@ -1133,65 +1123,9 @@ void PipelineCache::QueueVulkanPipelineCacheFlush() {
     });
 }
 
-namespace {
-// EDEN_NX2_PIPELINE_DIFF=1: for a new graphics pipeline whose shaders an earlier one uses too,
-// log which parts of the fixed state differ from that one (finds state that splits the same
-// draws into many pipelines, each translated on the GPU thread).
-void ReportNewPipelineKey(const GraphicsPipelineCacheKey& key) {
-    static const bool enabled = std::getenv("EDEN_NX2_PIPELINE_DIFF") != nullptr;
-    if (!enabled) {
-        return;
-    }
-    static std::unordered_map<u64, GraphicsPipelineCacheKey> last_by_shaders;
-    static u32 logged{};
-    const u64 shaders = Common::CityHash64(reinterpret_cast<const char*>(key.unique_hashes.data()),
-                                           sizeof(key.unique_hashes));
-    const auto [it, first] = last_by_shaders.try_emplace(shaders, key);
-    if (first) {
-        return;
-    }
-    const FixedPipelineState& now = key.state;
-    const FixedPipelineState& before = it->second.state;
-    std::string diffs;
-    if (now.raw1 != before.raw1) diffs += fmt::format(" raw1^{:#x}", now.raw1 ^ before.raw1);
-    if (now.raw2 != before.raw2) diffs += fmt::format(" raw2^{:#x}", now.raw2 ^ before.raw2);
-    if (now.color_formats != before.color_formats) {
-        diffs += fmt::format(" color_formats {:02x} -> {:02x}", fmt::join(before.color_formats, ""),
-                             fmt::join(now.color_formats, ""));
-    }
-    if (now.alpha_test_ref != before.alpha_test_ref) {
-        diffs += fmt::format(" alpha_test_ref {:#x} -> {:#x} (func {})", before.alpha_test_ref,
-                             now.alpha_test_ref, now.alpha_test_func.Value());
-    }
-    if (now.point_size != before.point_size) {
-        diffs += fmt::format(" point_size {:#x} -> {:#x}", before.point_size, now.point_size);
-    }
-    if (now.viewport_swizzles != before.viewport_swizzles) diffs += " viewport_swizzles";
-    if (now.attribute_types != before.attribute_types) {
-        diffs += fmt::format(" attribute_types^{:#x}", now.attribute_types ^ before.attribute_types);
-    }
-    if (std::memcmp(&now.dynamic_state, &before.dynamic_state, sizeof(now.dynamic_state)) != 0) {
-        diffs += " dynamic_state";
-    }
-    if (now.driver_id != before.driver_id || now.driver_version != before.driver_version) {
-        diffs += " driver";
-    }
-    const size_t size = now.Size();
-    if (diffs.empty() && size > offsetof(FixedPipelineState, attachments)) {
-        diffs = fmt::format(" past attachments (key size {})", size);
-    }
-    it->second = key;
-    if (logged++ < 400) {
-        LOG_INFO(Render_Vulkan, "New pipeline for known shaders {:016x} differs in:{}", shaders,
-                 diffs.empty() ? std::string{" nothing in the key prefix"} : diffs);
-    }
-}
-} // Anonymous namespace
-
 GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
     auto it{graphics_cache.find(graphics_key)};
     if (it == graphics_cache.end()) {
-        ReportNewPipelineKey(graphics_key);
         it = graphics_cache.emplace(graphics_key, BuildNewGraphicsPipeline()).first;
     }
     auto& pipeline{it->second};
@@ -1306,8 +1240,8 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::BuildNewGraphicsPipeline() {
 
 std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     ShaderPools& pools, const GraphicsPipelineCacheKey& key,
-    std::span<Shader::Environment* const> envs, PipelineStatistics* statistics,
-    bool build_in_parallel, bool allow_translation) try {
+    std::span<Shader::Environment* const> envs, bool build_in_parallel,
+    bool allow_translation) try {
     auto hash = key.Hash();
     VideoCommon::StallDiagnostics::Scope diagnostic{
         {VideoCommon::StallDiagnostics::Phase::PipelinePrepare, "graphics-prepare", hash}};
@@ -1329,7 +1263,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     Common::ThreadWorker* const thread_worker{build_in_parallel ? &workers : nullptr};
     return std::make_unique<GraphicsPipeline>(
         scheduler, buffer_cache, texture_cache, vulkan_pipeline_cache, &shader_notify, device,
-        descriptor_pool, guest_descriptor_queue, descriptor_buffer_ring, thread_worker, statistics,
+        descriptor_pool, guest_descriptor_queue, descriptor_buffer_ring, thread_worker,
         render_pass_cache, key, shaders->modules, shaders->InfoPointers());
 
 } catch (const Shader::Exception& exception) {
@@ -1702,7 +1636,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline() {
 
     main_pools.ReleaseContents();
     auto pipeline{
-        CreateGraphicsPipeline(main_pools, graphics_key, environments.Span(), nullptr, true)};
+        CreateGraphicsPipeline(main_pools, graphics_key, environments.Span(), true)};
     if (!pipeline || pipeline_cache_filename.empty()) {
         return pipeline;
     }
@@ -1719,8 +1653,8 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipelineFromReuse
     const auto begin = std::chrono::steady_clock::now();
     GraphicsEnvironments environments;
     GetGraphicsEnvironments(environments, graphics_key.unique_hashes);
-    auto pipeline{CreateGraphicsPipeline(main_pools, graphics_key, environments.Span(), nullptr,
-                                         true, false)};
+    auto pipeline{CreateGraphicsPipeline(main_pools, graphics_key, environments.Span(), true,
+                                         false)};
     if (!pipeline) {
         return nullptr;
     }
@@ -1807,7 +1741,7 @@ PipelineCache::TranslatedGraphicsPipeline PipelineCache::TranslateGraphicsPipeli
     try {
         // The scheduler waits for driver compilation at the first draw, while the GPU thread
         // waits only for translation.
-        pipeline = CreateGraphicsPipeline(pools, key, MakeSpan(env_ptrs), nullptr, true);
+        pipeline = CreateGraphicsPipeline(pools, key, MakeSpan(env_ptrs), true);
     } catch (const std::exception& exception) {
         // Shader errors are handled inside; nothing else may end the worker thread.
         LOG_ERROR(Render_Vulkan, "Graphics pipeline translation failed: {}", exception.what());
@@ -1871,7 +1805,7 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
     env.SetCachedSize(shader->size_bytes);
 
     main_pools.ReleaseContents();
-    auto pipeline{CreateComputePipeline(main_pools, key, env, nullptr, true)};
+    auto pipeline{CreateComputePipeline(main_pools, key, env, true)};
     if (!pipeline || pipeline_cache_filename.empty()) {
         return pipeline;
     }
@@ -1885,7 +1819,7 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
 
 std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
     ShaderPools& pools, const ComputePipelineCacheKey& key, Shader::Environment& env,
-    PipelineStatistics* statistics, bool build_in_parallel) try {
+    bool build_in_parallel) try {
     auto hash = key.Hash();
     VideoCommon::StallDiagnostics::Scope diagnostic{
         {VideoCommon::StallDiagnostics::Phase::PipelinePrepare, "compute-prepare",
@@ -1954,7 +1888,7 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
     pools.ReleaseComputeContents(program, code, build_in_parallel);
     return std::make_unique<ComputePipeline>(device, scheduler, vulkan_pipeline_cache, descriptor_pool,
                                              guest_descriptor_queue, descriptor_buffer_ring,
-                                             thread_worker, statistics,
+                                             thread_worker,
                                              &shader_notify, info, std::move(spv_module),
                                              key.unique_hash);
 

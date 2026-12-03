@@ -18,7 +18,6 @@
 #include "video_core/gpu_logging/gpu_logging.h"
 #include "video_core/renderer_vulkan/pipeline_helper.h"
 #include "video_core/renderer_vulkan/pipeline_hitch_trace.h"
-#include "video_core/renderer_vulkan/pipeline_statistics.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_compute_pipeline.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
@@ -42,7 +41,6 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
                                  GuestDescriptorQueue& guest_descriptor_queue_,
                                  DescriptorBufferRing& descriptor_buffer_ring_,
                                  Common::ThreadWorker* thread_worker,
-                                 PipelineStatistics* pipeline_statistics,
                                  VideoCore::ShaderNotify* shader_notify, const Shader::Info& info_,
                                  vk::ShaderModule spv_module_, u64 shader_hash_)
     : device{device_},
@@ -91,7 +89,7 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
         }
     }
 
-    auto func = VideoCore::ShaderNotify::TrackBuild(shader_notify, [this, pipeline_statistics] {
+    auto func = VideoCore::ShaderNotify::TrackBuild(shader_notify, [this] {
         if (hitch_trace_queued_ns != 0) {
             PipelineHitchTrace::Report(PipelineHitchTrace::Phase::BuildQueue, "compute-build-queue",
                                        shader_hash, hitch_trace_queued_ns,
@@ -103,9 +101,6 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
             .requiredSubgroupSize = GuestWarpSize,
         };
         VkPipelineCreateFlags flags{};
-        if (device.IsKhrPipelineExecutablePropertiesEnabled() && Settings::values.renderer_debug.GetValue()) {
-            flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
-        }
         if (uses_descriptor_buffer) {
             flags |= VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
         }
@@ -155,9 +150,6 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
             );
         }
 
-        if (pipeline_statistics) {
-            pipeline_statistics->Collect(device, *pipeline);
-        }
         // Nothing reads the module once the pipeline exists; the driver keeps its SPIR-V while it
         // lives.
         spv_module.reset();

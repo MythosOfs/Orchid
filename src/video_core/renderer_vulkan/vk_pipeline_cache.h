@@ -94,7 +94,6 @@ namespace Vulkan {
 class ComputePipeline;
 class DescriptorPool;
 class Device;
-class PipelineStatistics;
 class RenderPassCache;
 class Scheduler;
 
@@ -195,8 +194,8 @@ private:
     /// With `allow_translation` false, only builds pipelines from reused shaders (else null).
     std::unique_ptr<GraphicsPipeline> CreateGraphicsPipeline(
         ShaderPools& pools, const GraphicsPipelineCacheKey& key,
-        std::span<Shader::Environment* const> envs, PipelineStatistics* statistics,
-        bool build_in_parallel, bool allow_translation = true);
+        std::span<Shader::Environment* const> envs, bool build_in_parallel,
+        bool allow_translation = true);
 
     // Reuse of translated shaders between graphics pipelines (vk_shader_reuse.h).
 
@@ -219,7 +218,6 @@ private:
     std::unique_ptr<ComputePipeline> CreateComputePipeline(ShaderPools& pools,
                                                            const ComputePipelineCacheKey& key,
                                                            Shader::Environment& env,
-                                                           PipelineStatistics* statistics,
                                                            bool build_in_parallel);
 
     void SerializeVulkanPipelineCache(const std::filesystem::path& filename,

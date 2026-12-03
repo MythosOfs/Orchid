@@ -800,23 +800,8 @@ void DmaPusher::SetState(const CommandHeader& command_header) {
     dma_state.method_count = command_header.method_count;
 }
 
-// EDEN_NX2_SEM_WATCH=<gpu address>: log every method whose argument is the low word of an
-// address in the 16 bytes there (finds the engine and method that release a semaphore).
-static const u32 g_semaphore_watch = [] {
-    const char* value = std::getenv("EDEN_NX2_SEM_WATCH");
-    return value ? static_cast<u32>(std::strtoull(value, nullptr, 16)) : 0U;
-}();
-
 // EDEN_NX2_PB_CHECK also keeps the last parsed entries, for DumpCurrentEntry.
 static const bool g_record_parsed_entries = std::getenv("EDEN_NX2_PB_CHECK") != nullptr;
-
-void DmaPusher::WatchArgument(u32 method, u32 argument) const {
-    const u32 watch = g_semaphore_watch;
-    if ((argument & ~0xfU) == watch) {
-        LOG_INFO(HW_GPU, "Semaphore watch: channel {} subchannel {} method {:#x} argument {:#x}",
-                 channel_state.bind_id, dma_state.subchannel, method, argument);
-    }
-}
 
 bool DmaPusher::WantsSegment() const {
     // Only macro parameters and compute uploads read the engine's current_dma_segment.
@@ -826,9 +811,6 @@ bool DmaPusher::WantsSegment() const {
 }
 
 void DmaPusher::CallMethod(u32 argument) {
-    if (g_semaphore_watch != 0) [[unlikely]] {
-        WatchArgument(dma_state.method, argument);
-    }
     auto& split = VideoCommon::GpuSplit::Get();
     if (dma_state.method < non_puller_methods) {
         puller.CallPullerMethod(*this, Engines::Puller::MethodCall{
@@ -898,11 +880,6 @@ void DmaPusher::CallMethod(u32 argument) {
 }
 
 void DmaPusher::CallMultiMethod(const u32* base_start, u32 num_methods) {
-    if (g_semaphore_watch != 0) [[unlikely]] {
-        for (u32 i = 0; i < num_methods; ++i) {
-            WatchArgument(dma_state.method + (dma_state.non_incrementing ? 0 : i), base_start[i]);
-        }
-    }
     auto& split = VideoCommon::GpuSplit::Get();
     if (dma_state.method < non_puller_methods) {
         puller.CallMultiMethod(*this, dma_state.method, dma_state.subchannel, base_start, num_methods, dma_state.method_count);
@@ -1158,28 +1135,6 @@ void DmaPusher::DumpCurrentEntry(const char* reason) {
         }
         LOG_WARNING(HW_GPU, "  parsed -{}: {:#x}+{:#x} {}", i, entry.address, entry.size,
                     hash == entry.hash ? "unchanged" : "CHANGED since parsed");
-    }
-    // EDEN_NX2_PB_DUMP=<file>: also write the whole command list (u64 address, u32 size and the
-    // current words of every entry, then the current entry index) for offline replay.
-    if (static const char* const path = std::getenv("EDEN_NX2_PB_DUMP");
-        path != nullptr && !dma_pushbuffer.empty()) {
-        if (std::FILE* file = std::fopen(path, "wb")) {
-            const auto& lists = dma_pushbuffer.front().command_lists;
-            const u64 current = dma_pushbuffer_subindex;
-            const u64 count = lists.size();
-            std::fwrite(&count, sizeof(count), 1, file);
-            std::fwrite(&current, sizeof(current), 1, file);
-            for (const CommandListHeader& header : lists) {
-                const u64 address = header.addr;
-                const u32 size = static_cast<u32>(header.size);
-                std::vector<u32> words(size);
-                memory_manager.ReadBlockUnsafe(address, words.data(), words.size() * sizeof(u32));
-                std::fwrite(&address, sizeof(address), 1, file);
-                std::fwrite(&size, sizeof(size), 1, file);
-                std::fwrite(words.data(), sizeof(u32), words.size(), file);
-            }
-            std::fclose(file);
-        }
     }
     LOG_WARNING(HW_GPU, "pushbuffer dump ({}): method={:#x} sub={} count={} non_inc={} get={:#x}",
                 reason, dma_state.method, dma_state.subchannel, dma_state.method_count,

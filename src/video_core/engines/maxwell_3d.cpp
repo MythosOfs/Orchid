@@ -8,7 +8,6 @@
 #include <array>
 #include <atomic>
 #include <cstring>
-#include <fstream>
 #include <span>
 #include <fmt/ranges.h>
 #include <limits>
@@ -375,9 +374,6 @@ void Maxwell3D::ProcessDirtyRegisters(u32 method, u32 argument) {
 }
 
 void Maxwell3D::ProcessMethodCall(u32 method, u32 argument, u32 nonshadow_argument, bool is_last_call) {
-    if (GetNativeMacroEngine().native_turing && method == MAXWELL3D_REG_INDEX(clear_surface)) {
-        LOG_DEBUG(HW_GPU, "Native GPU surface clear: value={:#x}", argument);
-    }
     switch (method) {
     case RootTables::SelectMethod:
         root_tables.selected = argument & 7;
@@ -482,26 +478,14 @@ void Maxwell3D::CallMacroMethod(Core::System& system, u32 method, std::span<cons
     draw_manager.DrawDeferred(*this);
 }
 
-// EDEN_NX2_3D_METHODS: log the first write to each 3D register (finds methods Eden doesn't model).
-static const bool g_trace_first_method_writes = std::getenv("EDEN_NX2_3D_METHODS") != nullptr;
-
-void Maxwell3D::TraceFirstMethodWrite(u32 method, u32 argument) {
-    static std::array<bool, Regs::NUM_REGS> seen{};
-    if (method < seen.size() && !seen[method]) {
-        seen[method] = true;
-        LOG_INFO(HW_GPU, "3D method first write: {:#x} (byte {:#x}) = {:#x}", method, method * 4, argument);
-    }
-}
-
 void Maxwell3D::CallMethod(Core::System& system, u32 method, u32 method_argument, bool is_last_call) {
     // It is an error to write to a register other than the current macro's ARG register before
     // it has finished execution.
     if (executing_macro != 0 && method != executing_macro + 1 &&
         !StartsAnotherMacro(executing_macro, method)) {
-        DumpRecentWrites(method);
+        LogInterruptedMacro(method);
         ASSERT(method == executing_macro + 1);
     }
-    RecordWrite(method, method_argument, 1, is_last_call ? 1 : 2);
 
     // Methods after 0xE00 are special, they're actually triggers for some microcode that was
     // uploaded to the GPU during initialization.
@@ -509,10 +493,6 @@ void Maxwell3D::CallMethod(Core::System& system, u32 method, u32 method_argument
         ProcessMacro(system, method, &method_argument, 1, is_last_call);
         return;
     }
-    if (g_trace_first_method_writes) [[unlikely]] {
-        TraceFirstMethodWrite(method, method_argument);
-    }
-
     ASSERT(method < Regs::NUM_REGS && "Invalid Maxwell3D register, increase the size of the Regs structure");
     if (VideoCommon::Nx2Profile::Enabled()) [[unlikely]] {
         VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::MethodWrites, 1);
@@ -548,28 +528,16 @@ void Maxwell3D::CallMethod(Core::System& system, u32 method, u32 method_argument
     ProcessMethodCall(method, argument, method_argument, is_last_call);
 }
 
-void Maxwell3D::DumpRecentWrites(u32 method) {
+void Maxwell3D::LogInterruptedMacro(u32 method) {
     static u32 dumps{};
     if (dumps++ >= 4) {
         return;
     }
-    LOG_ERROR(HW_GPU, "Write to {:#x} while macro {:#x} collects parameters ({} so far); last writes:",
+    LOG_ERROR(HW_GPU, "Write to {:#x} while macro {:#x} collects parameters ({} so far)",
               method, executing_macro, macro_params.size());
-    if (!record_write_history) {
-        LOG_ERROR(HW_GPU, "Register write history disabled; EDEN_NX2_3D_HISTORY=1 enables it");
-        return;
-    }
-    for (size_t i = 0; i < recent_writes.size(); ++i) {
-        const auto& w = recent_writes[(recent_write_index + i) % recent_writes.size()];
-        if (w.amount != 0) {
-            LOG_ERROR(HW_GPU, "  method {:#x} arg {:#x} amount {} pending {}", w.method, w.argument,
-                      w.amount, w.pending);
-        }
-    }
 }
 
 void Maxwell3D::CallMultiMethod(Core::System& system, u32 method, const u32* base_start, u32 amount, u32 methods_pending) {
-    RecordWrite(method, amount ? base_start[0] : 0, amount, methods_pending);
     // Methods after 0xE00 are special, they're actually triggers for some microcode that was
     // uploaded to the GPU during initialization.
     if (method >= MacroRegistersStart) {
@@ -759,9 +727,6 @@ void Maxwell3D::ProcessCounterReset() {
 }
 
 void Maxwell3D::ProcessSyncPoint() {
-    if (GetNativeMacroEngine().native_turing) {
-        LOG_DEBUG(HW_GPU, "Native 3D syncpoint increment: id={}, raw={:#x}", regs.sync_info.sync_point.Value(), regs.reg_array[MAXWELL3D_REG_INDEX(sync_info)]);
-    }
     const u32 sync_point = regs.sync_info.sync_point.Value();
     [[maybe_unused]] const u32 cache_flush = regs.sync_info.clean_l2.Value();
     rasterizer->SignalSyncPoint(sync_point);
@@ -1212,30 +1177,10 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
         }
         engine.native_jit->Prepare(engine.native_code, engine.native_code_generation);
         const size_t parameter_count = fs.parameters.size();
-        // TEMP diagnostic (EDEN_NX2_MME_TRACE=<dir>): dump the macro code once and trace the
-        // first calls of the macro at 0x1d2 (parameters and emitted methods).
-        static const char* const trace_dir = std::getenv("EDEN_NX2_MME_TRACE");
-        static u32 traced_calls{};
-        const bool trace = trace_dir != nullptr && start == 0x1d2 && traced_calls < 64;
-        std::vector<u32> trace_parameters;
-        std::vector<std::pair<u32, u32>> trace_writes;
-        if (trace) {
-            if (traced_calls == 0) {
-                std::ofstream code(std::string{trace_dir} + "/mme-code.bin", std::ios::binary);
-                code.write(reinterpret_cast<const char*>(engine.native_code.data()),
-                           sizeof(engine.native_code));
-                std::ofstream pos(std::string{trace_dir} + "/mme-positions.bin", std::ios::binary);
-                pos.write(reinterpret_cast<const char*>(positions.data()), positions.size_bytes());
-            }
-            trace_parameters = fs.parameters;
-        }
         const auto result = engine.native_jit->Execute(
             start, fs.parameters, std::span<u32>{native_data_ram},
             [&fs](u32 address) { return address < Regs::NUM_REGS ? fs.regs[address] : 0U; },
             [&](u32 address, u32 value) {
-                if (trace && trace_writes.size() < 96) {
-                    trace_writes.emplace_back(address, value);
-                }
                 if (address >= MacroRegistersStart) {
                     return false;
                 }
@@ -1246,15 +1191,6 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
                 }
                 return true;
             });
-        if (trace) {
-            ++traced_calls;
-            std::string writes;
-            for (const auto& [address, value] : trace_writes) {
-                writes += fmt::format(" {:#x}={:#x}", address, value);
-            }
-            LOG_INFO(HW_GPU, "MME trace 0x1d2 #{}: ok={} parameters [{:#x}] writes{}", traced_calls,
-                     result.success, fmt::join(trace_parameters, ", "), writes);
-        }
         if (!result.success) {
             engine.native_execution_failed = true;
             // Parameters and the DMA read source tell garbage input (Hyrule Warriors' macro 0x1d2

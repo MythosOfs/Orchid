@@ -671,11 +671,6 @@ FN_MAX_LIMIT_LIST
         return extensions.push_descriptor;
     }
 
-    /// Returns true if VK_KHR_pipeline_executable_properties is enabled.
-    bool IsKhrPipelineExecutablePropertiesEnabled() const {
-        return extensions.pipeline_executable_properties;
-    }
-
     /// Returns true if VK_KHR_swapchain_mutable_format is enabled.
     bool IsKhrSwapchainMutableFormatEnabled() const {
         return extensions.swapchain_mutable_format;

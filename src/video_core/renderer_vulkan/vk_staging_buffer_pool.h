@@ -107,8 +107,6 @@ private:
 
     StagingBufferRef CreateStagingBuffer(size_t size, MemoryUsage usage, bool deferred);
 
-    void TraceAllocation(size_t requested, size_t rounded, MemoryUsage usage, bool deferred);
-
     StagingBuffersCache& GetCache(MemoryUsage usage);
 
     void ReleaseCache(StagingBuffersCache& cache, size_t& deletions_left);
@@ -139,11 +137,6 @@ private:
     u64 frame = 0;
     u64 buffer_index = 0;
     u64 unique_ids{};
-    bool trace_staging{};
-    size_t trace_cached_bytes{};
-    size_t trace_high_water{};
-    u32 trace_reports{};
-    u32 trace_large_reports{};
 };
 
 } // namespace Vulkan

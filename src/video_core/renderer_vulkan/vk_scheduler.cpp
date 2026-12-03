@@ -20,7 +20,7 @@
 #include "video_core/renderer_vulkan/vk_hitch_diagnostic.h"
 #include "common/thread.h"
 #include "video_core/gpu_logging/gpu_logging.h"
-#include "video_core/readback_diagnostics.h"
+#include "core/memory/readback_diagnostics.h"
 #include "video_core/renderer_vulkan/vk_command_pool.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_master_semaphore.h"

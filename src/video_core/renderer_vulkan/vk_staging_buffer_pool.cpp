@@ -5,7 +5,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
-#include <cstdlib>
 #include <utility>
 #include <vector>
 
@@ -96,8 +95,6 @@ StagingBufferPool::StagingBufferPool(const Device& device_, MemoryAllocator& mem
     : device{device_}, memory_allocator{memory_allocator_}, scheduler{scheduler_},
       stream_buffer_size{GetStreamBufferSize(device)}, region_size{stream_buffer_size /
                                                                    StagingBufferPool::NUM_SYNCS} {
-    const char* trace = std::getenv("EDEN_TRACE_STAGING");
-    trace_staging = trace && trace[0] == '1';
     VkBufferCreateInfo stream_ci = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
         .pNext = nullptr,
@@ -294,7 +291,6 @@ std::optional<StagingBufferRef> StagingBufferPool::TryGetReservedBuffer(u32 size
 
 StagingBufferRef StagingBufferPool::CreateStagingBuffer(size_t size, MemoryUsage usage, bool deferred) {
     const u32 size_class = SizeClass(size);
-    TraceAllocation(size, ClassSize(size_class), usage, deferred);
     VkBufferCreateInfo buffer_ci = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
         .pNext = nullptr,
@@ -389,65 +385,7 @@ StagingBufferRef StagingBufferPool::CreateStagingBuffer(size_t size, MemoryUsage
         .frame = frame,
         .deferred = deferred,
     });
-    if (trace_staging) {
-        trace_cached_bytes += ClassSize(size_class);
-    }
     return entry.Ref();
-}
-
-void StagingBufferPool::TraceAllocation(size_t requested, size_t rounded, MemoryUsage usage,
-                                      bool deferred) {
-    // Log before allocating, even when the allocation fails or no frame ever completes.
-    // Counters describe logical buffer sizes, not driver allocation/residency sizes.
-    if (!trace_staging || trace_reports >= 256) {
-        return;
-    }
-    const size_t projected = trace_cached_bytes + rounded;
-    const bool growth = projected > trace_high_water && projected - trace_high_water >= 128_MiB;
-    const bool large = rounded >= 64_MiB && trace_large_reports < 8;
-    if (trace_reports != 0 && !growth && !large) {
-        return;
-    }
-    ++trace_reports;
-    trace_large_reports += large;
-    trace_high_water = std::max(trace_high_water, projected);
-    const u64 gpu_tick = scheduler.GetMasterSemaphore().KnownGpuTick();
-    struct Totals {
-        size_t bytes{};
-        size_t deferred{};
-        size_t inflight{};
-        size_t count{};
-    };
-    const auto summarize = [gpu_tick](const StagingBuffersCache& cache) {
-        Totals total;
-        for (const auto& level : cache) {
-            for (const auto& entry : level.entries) {
-                const size_t bytes = ClassSize(entry.size_class);
-                total.bytes += bytes;
-                ++total.count;
-                if (entry.deferred) {
-                    total.deferred += bytes;
-                } else if (entry.tick > gpu_tick) {
-                    total.inflight += bytes;
-                }
-            }
-        }
-        return total;
-    };
-    const auto upload = summarize(upload_cache);
-    const auto download = summarize(download_cache);
-    const auto local = summarize(device_local_cache);
-    LOG_WARNING(Render_Vulkan,
-                "Staging allocation preflight #{}: requested={} rounded={} usage={} deferred={} "
-                "frame={} current_tick={} gpu_tick={} stream_bytes={} "
-                "upload(bytes/deferred/inflight/count)={}/{}/{}/{} "
-                "download={}/{}/{}/{} device_local={}/{}/{}/{}",
-                trace_reports, requested, rounded, static_cast<u32>(usage), deferred, frame,
-                scheduler.CurrentTick(), gpu_tick, stream_buffer_size,
-                upload.bytes, upload.deferred, upload.inflight, upload.count,
-                download.bytes, download.deferred, download.inflight, download.count,
-                local.bytes, local.deferred, local.inflight, local.count);
-    LogMemoryStatistics(device);
 }
 
 StagingBufferPool::StagingBuffersCache& StagingBufferPool::GetCache(MemoryUsage usage) {
@@ -468,13 +406,7 @@ void StagingBufferPool::ReleaseIdleBuffers() {
     for (StagingBuffersCache* const cache : {&device_local_cache, &upload_cache, &download_cache}) {
         for (StagingBuffers& staging : *cache) {
             std::erase_if(staging.entries, [this](const StagingBuffer& entry) {
-                if (entry.deferred || !scheduler.IsFree(entry.tick)) {
-                    return false;
-                }
-                if (trace_staging) {
-                    trace_cached_bytes -= ClassSize(entry.size_class);
-                }
-                return true;
+                return !entry.deferred && scheduler.IsFree(entry.tick);
             });
             staging.iterate_index = 0;
         }
@@ -488,9 +420,6 @@ void StagingBufferPool::ReleaseCache(StagingBuffersCache& cache, size_t& deletio
             return false;
         }
         --deletions_left;
-        if (trace_staging) {
-            trace_cached_bytes -= ClassSize(entry.size_class);
-        }
         return true;
     };
     // Largest first: they hold the most memory.

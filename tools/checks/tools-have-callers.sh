@@ -5,7 +5,7 @@
 # tools/README.md, tools/checks, tools/cpm (third-party, own README) and *_test.* files.
 # ALLOW: tools that nothing else calls on purpose. The two Android helpers lost their only caller
 # (.forgejo) and go away with the Android removal; cpm-fetch-all.sh belongs to the dependency audit.
-ALLOW="tools/stale-translations.sh tools/unused-strings.sh tools/cpm-fetch-all.sh"
+ALLOW="tools/cpm-fetch-all.sh"
 tools=$(git ls-files tools ':!tools/README.md' ':!tools/checks' ':!tools/cpm' ':!tools/*_test.*')
 names=$(mktemp)
 hits=$(mktemp)

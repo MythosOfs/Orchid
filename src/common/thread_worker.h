@@ -45,17 +45,6 @@ public:
             if (placement != ThreadPlacement::Default) {
                 Common::SetCurrentThreadPriority(ThreadPriority::Low);
             }
-            switch (placement) {
-            case ThreadPlacement::Efficiency:
-                Common::SetCurrentThreadToEfficiencyCores();
-                break;
-            case ThreadPlacement::Background:
-                Common::SetCurrentThreadToBackgroundWork();
-                break;
-            default:
-                Common::SetCurrentThreadToAllCores();
-                break;
-            }
             {
                 [[maybe_unused]] std::conditional_t<with_state, StateType, int> state{func()};
                 while (!stop_token.stop_requested()) {

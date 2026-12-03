@@ -12,9 +12,6 @@
 
 #include "common/assert.h"
 #include "common/fs/fs.h"
-#ifdef __ANDROID__
-#include "common/fs/fs_android.h"
-#endif
 #include "common/fs/fs_paths.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
@@ -103,14 +100,14 @@ public:
         legacy_paths.insert_or_assign(legacy_path, new_path);
     }
 
-    /// In non-android devices, the current directory will first search for "user"
+    /// The current directory will first search for "user"
     /// if such directory (and it must be a directory) is found, that takes priority
     /// over the global configuration directory (in other words, portable directories
     /// take priority over the global ones, always)
-    /// On Android, the behaviour is to look for the current directory only.
     /// The global directory is "orchid"; an existing "eden" one from before the rename keeps
     /// being used instead (see SelectUserDirectories).
-    void Reinitialize(fs::path eden_path = {}) {
+    void Reinitialize() {
+        fs::path eden_path;
         fs::path eden_path_cache;
         fs::path eden_path_config;
 #ifdef _WIN32
@@ -134,12 +131,6 @@ public:
         LEGACY_PATH(Yuzu, YUZU)
         LEGACY_PATH(Suyu, SUYU)
 #undef LEGACY_PATH
-#elif __ANDROID__
-        ASSERT(!eden_path.empty());
-        // The app's own storage, handed over by the frontend; there is no name to pick.
-        user_directory_kind = UserDirectoryKind::Portable;
-        eden_path_cache = eden_path / CACHE_DIR;
-        eden_path_config = eden_path / CONFIG_DIR;
 #else
         const auto global_roots = [](const char* name) {
             return UserDirectoryRoots{GetDataDirectory("XDG_DATA_HOME") / name,
@@ -335,10 +326,6 @@ fs::path RemoveTrailingSeparators(const fs::path& path) {
     return fs::path{string_path};
 }
 
-void SetAppDirectory(const std::string& app_directory) {
-    PathManagerImpl::GetInstance().Reinitialize(app_directory);
-}
-
 const fs::path& GetEdenPath(EdenPath eden_path) {
     return PathManagerImpl::GetInstance().GetEdenPathImpl(eden_path);
 }
@@ -527,11 +514,6 @@ std::vector<std::string> SplitPathComponentsCopy(std::string_view filename) {
 
 std::string SanitizePath(std::string_view path_, DirectorySeparator directory_separator) {
     std::string path(path_);
-#ifdef __ANDROID__
-    if (Android::IsContentUri(path)) {
-        return path;
-    }
-#endif // __ANDROID__
 
     char type1 = directory_separator == DirectorySeparator::BackwardSlash ? '/' : '\\';
     char type2 = directory_separator == DirectorySeparator::BackwardSlash ? '\\' : '/';
@@ -637,12 +619,6 @@ std::string GetParentPath(std::string_view path) {
         return std::string(path);
     }
 
-#ifdef __ANDROID__
-    if (path[0] != '/') {
-        std::string path_string{path};
-        return FS::Android::GetParentDirectory(path_string);
-    }
-#endif
     const auto name_bck_index = path.rfind('\\');
     const auto name_fwd_index = path.rfind('/');
     std::size_t name_index;

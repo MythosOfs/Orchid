@@ -6,12 +6,6 @@
 #if defined(_WIN32)
 #include <windows.h>
 
-#elif defined(__ANDROID__)
-#include <atomic>
-extern std::atomic<int> g_battery_percentage;
-extern std::atomic<bool> g_is_charging;
-extern std::atomic<bool> g_has_battery;
-
 #elif defined(__APPLE__)
 #include <TargetConditionals.h>
 #if TARGET_OS_MAC
@@ -43,11 +37,6 @@ namespace Common {
         } else {
             info.has_battery = false;
         }
-
-#elif defined(__ANDROID__)
-        info.percentage = g_battery_percentage.load(std::memory_order_relaxed);
-        info.charging = g_is_charging.load(std::memory_order_relaxed);
-        info.has_battery = g_has_battery.load(std::memory_order_relaxed);
 
 #elif defined(__APPLE__) && TARGET_OS_MAC
         CFTypeRef info_ref = IOPSCopyPowerSourcesInfo();

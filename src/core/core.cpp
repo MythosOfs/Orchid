@@ -12,7 +12,6 @@
 #include "audio_core/audio_core.h"
 #include "common/fs/fs.h"
 #include "common/logging.h"
-#include "common/adpf.h"
 #include "common/game_fps.h"
 #include "common/settings.h"
 #include "common/settings_enums.h"
@@ -476,7 +475,6 @@ struct System::Impl {
     void ShutdownMainProcess() {
         SetFrontendSession({});
         SetShuttingDown(true);
-        Common::ADPF::Shutdown();
 
         // Reset per-game flags
         Settings::values.use_squashed_iterated_blend = false;

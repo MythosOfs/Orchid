@@ -16,7 +16,6 @@ enum class OS {
     Linux,
     MacOS,
     IOS,
-    Android,
     FireOS,
     HarmonyOS,
     FreeBSD,

@@ -471,7 +471,6 @@ public:
         return handle != Type{};
     }
 
-#ifndef __ANDROID__
     /**
      * Releases ownership of the managed handle.
      * The caller is responsible for managing the lifetime of the returned handle.
@@ -480,7 +479,6 @@ public:
     Type release() noexcept {
         return std::exchange(handle, nullptr);
     }
-#endif
 
 protected:
     Type handle{};
@@ -553,7 +551,6 @@ public:
         return handle != Type{};
     }
 
-#ifndef __ANDROID__
     /**
      * Releases ownership of the managed handle.
      * The caller is responsible for managing the lifetime of the returned handle.
@@ -562,7 +559,6 @@ public:
     Type release() noexcept {
         return std::exchange(handle, nullptr);
     }
-#endif
 
 protected:
     Type handle{};

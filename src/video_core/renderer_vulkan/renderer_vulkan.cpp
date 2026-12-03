@@ -44,9 +44,6 @@
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
 #include "video_core/vulkan_common/vulkan_surface.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
-#ifdef __ANDROID__
-#include <jni.h>
-#endif
 namespace Vulkan {
 namespace {
 
@@ -113,18 +110,6 @@ std::string BuildCommaSeparatedExtensions(
 // The swapchain format and colour space to present in: an HDR pair the surface lists while HDR
 // output is on (Off/On/Auto with the monitor's state), else SDR. wanted_hdr, when given, tells
 // whether HDR output is on, whatever the surface lists.
-#ifdef __ANDROID__
-// Always SDR: the present thread replaces the surface and its window there, so neither can be
-// asked from here.
-VkSurfaceFormatKHR ChooseOutputFormat(const vk::PhysicalDevice&, const vk::SurfaceKHR&,
-                                      const Core::Frontend::EmuWindow&, bool,
-                                      bool* wanted_hdr = nullptr, bool = false) {
-    if (wanted_hdr) {
-        *wanted_hdr = false;
-    }
-    return {VK_FORMAT_R8G8B8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
-}
-#else
 VkSurfaceFormatKHR ChooseOutputFormat(const vk::PhysicalDevice& physical,
                                       const vk::SurfaceKHR& surface,
                                       [[maybe_unused]] const Core::Frontend::EmuWindow& window,
@@ -166,7 +151,6 @@ VkSurfaceFormatKHR ChooseOutputFormat(const vk::PhysicalDevice& physical,
     }
     return {VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
 }
-#endif
 
 } // Anonymous namespace
 

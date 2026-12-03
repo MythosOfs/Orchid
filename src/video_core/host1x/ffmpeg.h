@@ -210,11 +210,6 @@ struct FrameOffsets {
     u64 luma_bottom{};
 };
 
-struct FrameDimensions {
-    s32 width{};
-    s32 height{};
-};
-
 class DecodeApi {
 public:
     YUZU_NON_COPYABLE(DecodeApi);
@@ -230,8 +225,7 @@ public:
         return m_decoder_context->UsingDecodeOrder();
     }
 
-    bool SendPacket(std::span<const u8> packet_data, const FrameOffsets& offsets,
-                    std::optional<FrameDimensions> dimensions = std::nullopt);
+    bool SendPacket(std::span<const u8> packet_data, const FrameOffsets& offsets);
 
     struct DecodedFrame {
         std::shared_ptr<Frame> frame;
@@ -244,8 +238,6 @@ private:
     std::optional<FFmpeg::DecoderContext> m_decoder_context;
     std::optional<FFmpeg::HardwareContext> m_hardware_context;
     bool m_opened{};
-    bool m_defer_android_mediacodec_open{};
-    bool m_needs_h264_extradata{};
     s64 m_next_pts{};
     std::queue<FrameOffsets> m_pending_offsets;
 };

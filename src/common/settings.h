@@ -173,11 +173,7 @@ struct Values {
 
     // Audio
     SwitchableSetting<AudioEngine> sink_id{linkage,
-#ifdef __ANDROID__
-                                           AudioEngine::Sdl3,
-#else
                                            AudioEngine::Auto,
-#endif
                                            "output_engine", Category::Audio, Specialization::RuntimeList};
     SwitchableSetting<std::string> audio_output_device_id{
                                                           linkage, "auto", "output_device", Category::Audio, Specialization::RuntimeList};
@@ -310,7 +306,7 @@ struct Values {
                                               Category::CpuDebug};
 
     SwitchableSetting<bool> cpuopt_unsafe_host_mmu{linkage,
-#if !defined(__APPLE__) && !defined(__linux__) && !defined(__ANDROID__) && !defined(_WIN32)
+#if !defined(__APPLE__) && !defined(__linux__) && !defined(_WIN32)
                                         false,
 #else
                                         true,
@@ -373,11 +369,7 @@ struct Values {
                                                     true,
                                                     true};
     SwitchableSetting<int, true> fsr_sharpening_slider{linkage,
-#ifdef __ANDROID__
-                                                       0,
-#else
                                                        25,
-#endif
                                                        0,
                                                        200,
                                                        "fsr_sharpening_slider",
@@ -519,11 +511,7 @@ struct Values {
                                          linkage, 0, "bg_blue", Category::Renderer, Specialization::Default, true, true};
 
     SwitchableSetting<GpuAccuracy, true> gpu_accuracy{linkage,
-#ifdef __ANDROID__
-                                                      GpuAccuracy::Low,
-#else
                                                       GpuAccuracy::High,
-#endif
                                                       "gpu_accuracy",
                                                       Category::RendererAdvanced,
                                                       Specialization::Default,
@@ -563,11 +551,7 @@ struct Values {
                                                       "nvdec_emulation", Category::RendererAdvanced};
 
     SwitchableSetting<AnisotropyMode, true> max_anisotropy{linkage,
-#ifdef __ANDROID__
-                                                           AnisotropyMode::Default,
-#else
                                                            AnisotropyMode::Automatic,
-#endif
                                                            "max_anisotropy",
                                                            Category::RendererAdvanced};
     SwitchableSetting<AstcDecodeMode, true> accelerate_astc{linkage,
@@ -618,11 +602,7 @@ struct Values {
                                                 Category::RendererAdvanced};
 
     SwitchableSetting<bool> use_reactive_flushing{linkage,
-#ifdef __ANDROID__
-                                                  false,
-#else
                                                   true,
-#endif
                                                   "use_reactive_flushing",
                                                   Category::RendererAdvanced};
 
@@ -636,16 +616,6 @@ struct Values {
                                                   Specialization::Default,
                                                   true,
                                                   true};
-
-#ifdef __ANDROID__
-    SwitchableSetting<bool> use_optimized_vertex_buffers{linkage,
-                                                 false,
-                                                 "use_optimized_vertex_buffers",
-                                                 Category::RendererAdvanced,
-                                                 Specialization::Default,
-                                                 true,
-                                                 true};
-#endif
 
     // Renderer Hacks //
     SwitchableSetting<GpuClock> gpu_clock{linkage,
@@ -684,11 +654,7 @@ struct Values {
                                                         true,
                                                         true};
     SwitchableSetting<bool> async_presentation{linkage,
-#ifdef __ANDROID__
-                                               true,
-#else
                                                false,
-#endif
                                                "async_presentation", Category::RendererHacks};
 
     SwitchableSetting<bool> fix_bloom_effects{linkage, false, "fix_bloom_effects",
@@ -722,9 +688,7 @@ struct Values {
                                                   Category::RendererHacks};
 
     SwitchableSetting<ExtendedDynamicState> dyna_state{linkage,
-#if defined(__ANDROID__)
-                                           ExtendedDynamicState::Disabled,
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
                                            ExtendedDynamicState::Disabled,
 #else
                                            ExtendedDynamicState::EDS2,
@@ -741,11 +705,7 @@ struct Values {
                                                 Specialization::Scalar};
 
     SwitchableSetting<bool> vertex_input_dynamic_state{linkage,
-#ifdef __ANDROID__
-                                                       false,
-#else
                                                        true,
-#endif
                                                        "vertex_input_dynamic_state", Category::RendererExtensions};
 
     Setting<bool> renderer_debug{linkage, false, "debug", Category::RendererDebug};
@@ -757,11 +717,6 @@ struct Values {
                                                     linkage, false, "disable_shader_loop_safety_checks", Category::RendererDebug};
     Setting<bool> enable_renderdoc_hotkey{linkage, false, "renderdoc_hotkey",
                                           Category::RendererDebug};
-#if defined(__ANDROID__) && defined(ARCHITECTURE_arm64)
-    // Debug override for automatic BCn patching detection
-    Setting<bool> patch_old_qcom_drivers{linkage, false, "patch_old_qcom_drivers",
-                                         Category::RendererDebug};
-#endif
     SwitchableSetting<bool> disable_buffer_reorder{linkage, false, "disable_buffer_reorder",
                                          Category::RendererDebug,
                                          Specialization::Default,

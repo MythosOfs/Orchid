@@ -186,14 +186,6 @@ else() # MINGW OR (${CMAKE_SYSTEM_NAME} MATCHES "Linux")
             ${OBJC_LIBRARY}
         )
         set(OS_DARWIN TRUE)
-    elseif(ANDROID)
-        target_sources(usb PRIVATE
-            ${libusb_SOURCE_DIR}/libusb/os/linux_usbfs.c
-            ${libusb_SOURCE_DIR}/libusb/os/linux_netlink.c
-        )
-        find_library(LOG_LIBRARY log)
-        target_link_libraries(usb PRIVATE ${LOG_LIBRARY})
-        set(OS_LINUX TRUE)
     elseif(${CMAKE_SYSTEM_NAME} MATCHES "Linux")
         target_sources(usb PRIVATE
             ${libusb_SOURCE_DIR}/libusb/os/linux_usbfs.c

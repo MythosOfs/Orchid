@@ -12,7 +12,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -G Ninja
 cmake --build build
 ```
 
-On Linux, macOS, and MinGW/MSYS2, make sure to read the [dependencies guide](Deps.md). On Android, read its [dedicated page](build/Android.md).
+On Linux, macOS, and MinGW/MSYS2, make sure to read the [dependencies guide](Deps.md).
 
 ## Faster local Linux test builds
 
@@ -58,10 +58,6 @@ cd Orchid
 ```
 
 Or use Qt Creator (Create Project -> Import Project -> Git Clone).
-
-## Android
-
-Android has a completely different build process than other platforms. See its [dedicated page](build/Android.md).
 
 ## Initial Configuration
 

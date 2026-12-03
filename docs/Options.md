@@ -7,8 +7,7 @@ To change these options, add `-DOPTION_NAME=NEWVALUE` to the command line.
 Notes:
 
 - Defaults are marked per-platform.
-- "Non-UNIX" just means Windows/MSVC and Android (yes, macOS is UNIX
-- Android generally doesn't need to change anything; if you do, go to `src/android/app/build.gradle.kts`
+- "Non-UNIX" just means Windows/MSVC (yes, macOS is UNIX
 - To set a boolean variable to on, use `ON` for the value; to turn it off, use `OFF`
 - If a variable is mentioned as being e.g. "ON" for a specific platform(s), that means it is defaulted to OFF on others
 - TYPE is always boolean unless otherwise specified
@@ -23,12 +22,11 @@ These options control dependencies.
 
 - `YUZU_USE_BUNDLED_FFMPEG` (ON for non-UNIX) Download a pre-built and configured FFmpeg
 - `YUZU_USE_EXTERNAL_FFMPEG` (ON for Solaris) Build FFmpeg from source
-- `YUZU_DOWNLOAD_ANDROID_VVL` (ON) Download validation layer binary for Android
 - `YUZU_DOWNLOAD_TIME_ZONE_DATA` (ON) Always download time zone binaries
   - Currently, build fails without this
 - `YUZU_TZDB_PATH` (string) Path to a pre-downloaded timezone database (useful for nixOS and Gentoo)
 - `YUZU_USE_BUNDLED_MOLTENVK` (ON, macOS only) Download bundled MoltenVK lib
-- `YUZU_USE_BUNDLED_OPENSSL` (ON for MSVC, Android, Solaris, and OpenBSD) Download bundled OpenSSL build
+- `YUZU_USE_BUNDLED_OPENSSL` (ON for MSVC, Solaris, and OpenBSD) Download bundled OpenSSL build
 - `YUZU_USE_BUNDLED_SDL3` (ON for MSVC) Download a prebuilt SDL3
 
 ### Miscellaneous
@@ -79,7 +77,7 @@ The following options are desktop only.
 
 - `ENABLE_LIBUSB` (ON) Enable the use of the libusb input backend (HIGHLY RECOMMENDED)
 - `ENABLE_OPENGL` (ON) Enable the OpenGL graphics backend
-  - Unavailable on Windows/ARM64 and on Android
+  - Unavailable on Windows/ARM64
   - You probably shouldn't turn this off.
 
 ### Qt

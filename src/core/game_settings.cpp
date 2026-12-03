@@ -79,8 +79,6 @@ static OS DetectOS() {
     return OS::Windows;
 #elif defined(__FIREOS__)
     return OS::FireOS;
-#elif defined(__ANDROID__)
-    return OS::Android;
 #elif defined(__OHOS__)
     return OS::HarmonyOS;
 #elif defined(__HAIKU__)

@@ -149,11 +149,6 @@ if (NOT YUZU_USE_BUNDLED_SDL3)
 else()
     message(STATUS "Using bundled SDL3")
     AddJsonPackage(sdl3-ci)
-
-    # copy sdl java sources for consumption by Gradle
-    if (ANDROID)
-        file(COPY ${SDL3_SOURCE_DIR}/java DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/generated/sdl)
-    endif()
 endif()
 
 # Normalize SDL3 link target across package variants.
@@ -287,10 +282,6 @@ if (NOT TARGET RenderDoc::API)
     add_library(renderdoc INTERFACE)
     target_include_directories(renderdoc SYSTEM INTERFACE ./renderdoc)
     add_library(RenderDoc::API ALIAS renderdoc)
-endif()
-
-if (ANDROID AND ARCHITECTURE_arm64)
-    AddJsonPackage(libadrenotools)
 endif()
 
 AddJsonPackage(gamemode)

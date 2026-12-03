@@ -1373,11 +1373,7 @@ template <class P>
 void BufferCache<P>::BindHostVertexBuffers() {
     RefreshRepackedVertexBuffers();
 
-#ifdef __ANDROID__
-    const bool use_optimized_vertex_buffers = Settings::values.use_optimized_vertex_buffers.GetValue();
-#else
     constexpr bool use_optimized_vertex_buffers = true;
-#endif
 
     if (use_optimized_vertex_buffers) {
         auto& flags = maxwell3d->dirty.flags;
@@ -2897,11 +2893,7 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
 template <class P>
 bool BufferCache<P>::SynchronizeBufferPages(Buffer& buffer, DAddr device_addr, u32 size,
                                             bool sparse_uniform) {
-#ifdef __ANDROID__
-    const bool use_optimized_vertex_buffers = Settings::values.use_optimized_vertex_buffers.GetValue();
-#else
     constexpr bool use_optimized_vertex_buffers = true;
-#endif
 
     if (use_optimized_vertex_buffers) {
         upload_copies.clear();

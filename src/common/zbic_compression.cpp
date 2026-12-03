@@ -12,10 +12,6 @@
 #define ZSTDERRORLIB_HIDDEN static
 #undef ZSTD_MULTITHREAD
 
-#if defined(__ANDROID__)
-#undef _GNU_SOURCE
-#endif
-
 #include "zstd.h"
 // zstd.c declares the ASan poisoning functions itself, which gives them C++ linkage here and
 // breaks ASan links. Declaring them first through the sanitizer header keeps C linkage.

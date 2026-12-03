@@ -29,10 +29,6 @@
 #define stat _stat64
 #endif
 
-#ifdef __ANDROID__
-#include "common/fs/fs_android.h"
-#endif
-
 namespace FileSys {
 
 namespace FS = Common::FS;
@@ -351,11 +347,6 @@ RealVfsFile::~RealVfsFile() {
 }
 
 std::string RealVfsFile::GetName() const {
-#ifdef __ANDROID__
-    if (path[0] != '/') {
-        return FS::Android::GetFilename(path);
-    }
-#endif
     // The last path component.
     const auto end = path.find_last_not_of("\\/");
     if (end == std::string::npos) {

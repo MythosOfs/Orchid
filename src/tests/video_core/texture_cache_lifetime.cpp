@@ -13,6 +13,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -127,8 +128,13 @@ struct TestRuntime {
         return map;
     }
     TestStagingMap UploadStagingBuffer(size_t size) {
+        upload_steps.push_back("staging");
         return DownloadStagingBuffer(size);
     }
+    void PrepareImageUpload(const TestImage&) {
+        upload_steps.push_back("prepare");
+    }
+    std::vector<std::string_view> upload_steps;
     void Finish() {}
     void FlushDeferredClear() {}
     void InsertUploadMemoryBarrier() {}
@@ -491,6 +497,23 @@ TEST_CASE("Written layers of a large array upload in staging buffers of at most 
     using Upload = std::pair<size_t, std::vector<u32>>;
     CHECK(f.runtime.layer_uploads ==
           std::vector<Upload>{{32_MiB, {0, 1}}, {32_MiB, {2, 4}}});
+}
+
+TEST_CASE("A whole image upload prepares the runtime before taking its staging buffer",
+          "[video_core][texture_cache]") {
+    using Access = VideoCommon::TextureCacheTestAccess;
+    Fixture f;
+    f.CreateChannels();
+    f.cache.BindToChannel(1);
+    const auto info = MakeImageInfo();
+    constexpr GPUVAddr gpu = 0x400000;
+    constexpr DAddr cpu = 0x100000;
+    f.memory.Map(gpu, cpu, VideoCommon::CalculateGuestSizeInBytes(info), Tegra::PTEKind::PITCH,
+                 false);
+    const auto image = Access::Register(f.cache, info, gpu, cpu);
+    f.runtime.upload_steps.clear();
+    Access::Refresh(f.cache, image);
+    CHECK(f.runtime.upload_steps == std::vector<std::string_view>{"prepare", "staging"});
 }
 
 TEST_CASE("CPU writes mark the layers and ranges of the device run they hit",

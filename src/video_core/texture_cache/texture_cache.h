@@ -2350,6 +2350,9 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
     }
     try {
         if (!UploadInChunks(image)) {
+            if constexpr (requires { runtime.PrepareImageUpload(image); }) {
+                runtime.PrepareImageUpload(image);
+            }
             auto staging = runtime.UploadStagingBuffer(MapSizeBytes(image));
             UploadImageContents(image, staging);
             runtime.InsertUploadMemoryBarrier();

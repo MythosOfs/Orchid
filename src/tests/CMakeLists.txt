@@ -152,6 +152,7 @@ add_executable(tests
     video_core/gpu_split_ring.cpp
     video_core/query_copy.cpp
     video_core/queries_prefix_scan.cpp
+    video_core/vulkan_astc_transcode.cpp
     video_core/vulkan_staging_oom.cpp
     video_core/multi_range_buffer.cpp
     video_core/shader_reuse_environment.cpp

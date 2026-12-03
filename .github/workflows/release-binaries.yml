@@ -221,7 +221,6 @@ jobs:
           host: linux
           target: desktop
           arch: linux_gcc_64
-          modules: qtcharts
           cache: true
 
       - name: Install Qt on Linux ARM64
@@ -232,7 +231,6 @@ jobs:
           host: linux_arm64
           target: desktop
           arch: linux_gcc_arm64
-          modules: qtcharts
           cache: true
 
       - name: Install macOS dependencies
@@ -252,7 +250,6 @@ jobs:
           host: mac
           target: desktop
           arch: clang_64
-          modules: qtcharts
           cache: true
 
       # Ubuntu's own clang 18 cannot read a profile from a current LLVM, so the -pgo builds take
@@ -314,7 +311,6 @@ jobs:
           host: windows
           target: desktop
           arch: win64_msvc2022_64
-          modules: qtcharts
           cache: true
 
       # MSVC is not something ccache handles well, so that job uses sccache. The other jobs use
@@ -355,7 +351,7 @@ jobs:
             git make autoconf libtool automake-wrapper patch jq pactoys ninja
           pacboy: >-
             toolchain:p clang:p lld:p cmake:p python-pip:p
-            qt6-base:p qt6-charts:p qt6-tools:p qt6-translations:p qt6-svg:p
+            qt6-base:p qt6-tools:p qt6-translations:p qt6-svg:p
             openssl:p boost:p fmt:p lz4:p nlohmann-json:p zlib:p zstd:p libiconv:p
             ffmpeg:p pkgconf:p
             vulkan-memory-allocator:p vulkan-devel:p glslang:p enet:p opus:p
@@ -373,7 +369,7 @@ jobs:
             git make autoconf libtool automake-wrapper patch jq pactoys ninja
           pacboy: >-
             toolchain:p clang:p lld:p cmake:p python-pip:p
-            qt6-base:p qt6-charts:p qt6-tools:p qt6-translations:p qt6-svg:p
+            qt6-base:p qt6-tools:p qt6-translations:p qt6-svg:p
             openssl:p boost:p fmt:p lz4:p nlohmann-json:p zlib:p zstd:p libiconv:p
             ffmpeg:p pkgconf:p
             vulkan-memory-allocator:p vulkan-devel:p glslang:p enet:p opus:p

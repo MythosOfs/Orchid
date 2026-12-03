@@ -174,7 +174,7 @@ Linux. Install the dependencies once:
 ```sh
 # Arch / CachyOS
 sudo pacman -Syu --needed base-devel boost catch2 cmake enet ffmpeg fmt git glslang libzip lz4 \
-  ninja nlohmann-json openssl opus qt6-base qt6-multimedia qt6-charts qt6-wayland sdl3 zlib zstd \
+  ninja nlohmann-json openssl opus qt6-base qt6-multimedia qt6-wayland sdl3 zlib zstd \
   zip unzip vulkan-headers vulkan-utility-libraries libusb spirv-tools spirv-headers
 ```
 

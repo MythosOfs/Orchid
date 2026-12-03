@@ -14,7 +14,6 @@ depends=(
   'opus'
   'openssl'
   'qt6-base'
-  'qt6-charts'
   'sdl3'
   'vulkan-icd-loader'
 )
@@ -29,7 +28,6 @@ makedepends=(
   'nlohmann-json'
   'opus'
   'qt6-base'
-  'qt6-charts'
   'spirv-headers'
   'spirv-tools'
   'vulkan-headers'

@@ -7,13 +7,67 @@
 
 #include "main_window.h"
 
-#include <QChart>
-#include <QChartView>
-#include <QGraphicsLayout>
-#include <QLineSeries>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QValueAxis>
+
+class FpsChart : public QWidget {
+public:
+    FpsChart(const std::deque<QPointF>& points, QWidget* parent)
+        : QWidget(parent), m_points{points} {
+        setMinimumHeight(100);
+    }
+
+    void setRange(qreal x_min, qreal x_max, qreal y_max) {
+        m_xMin = x_min;
+        m_xMax = x_max;
+        m_yMax = y_max;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        static constexpr int TICK_COUNT = 3;
+
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.fillRect(rect(), Qt::black);
+
+        QFont font = painter.font();
+        font.setPixelSize(10);
+        painter.setFont(font);
+        const int label_width =
+            painter.fontMetrics().horizontalAdvance(QString::number(static_cast<int>(m_yMax)));
+        const QRectF plot = QRectF(rect()).adjusted(label_width + 10, 8, -6, -8);
+
+        for (int tick = 0; tick < TICK_COUNT; ++tick) {
+            const qreal y = plot.bottom() - plot.height() * tick / (TICK_COUNT - 1);
+            painter.setPen(QColor(50, 50, 50));
+            painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y));
+            painter.setPen(Qt::white);
+            painter.drawText(QRectF(0, y - 6, plot.left() - 4, 12), Qt::AlignRight | Qt::AlignVCenter,
+                             QString::number(static_cast<int>(m_yMax * tick / (TICK_COUNT - 1))));
+        }
+        painter.drawLine(plot.bottomLeft(), plot.topLeft());
+
+        if (m_points.empty() || m_xMax <= m_xMin || m_yMax <= 0) {
+            return;
+        }
+        QPolygonF line;
+        for (const QPointF& point : m_points) {
+            line << QPointF(plot.left() + (point.x() - m_xMin) * plot.width() / (m_xMax - m_xMin),
+                            plot.bottom() - point.y() * plot.height() / m_yMax);
+        }
+        painter.setClipRect(plot);
+        painter.setPen(QPen(Qt::red, 2));
+        painter.drawPolyline(line);
+    }
+
+private:
+    const std::deque<QPointF>& m_points;
+    qreal m_xMin = 0;
+    qreal m_xMax = 120;
+    qreal m_yMax = 60;
+};
 
 // TODO(crueter): Reset samples when user changes turbo, slow, etc.
 PerformanceOverlay::PerformanceOverlay(MainWindow* parent)
@@ -24,52 +78,8 @@ PerformanceOverlay::PerformanceOverlay(MainWindow* parent)
     setWindowFlags(Qt::FramelessWindowHint | Qt::Tool);
     raise();
 
-    // chart setup
-    m_fpsSeries = new QLineSeries(this);
-
-    QPen pen(Qt::red);
-    pen.setWidth(2);
-    m_fpsSeries->setPen(pen);
-
-    m_fpsChart = new QChart;
-    m_fpsChart->addSeries(m_fpsSeries);
-    m_fpsChart->legend()->hide();
-    m_fpsChart->setBackgroundBrush(Qt::black);
-    m_fpsChart->setBackgroundVisible(true);
-    m_fpsChart->layout()->setContentsMargins(2, 2, 2, 2);
-    m_fpsChart->setMargins(QMargins{4, 4, 4, 4});
-
-    // axes
-    m_fpsX = new QValueAxis(this);
-    m_fpsX->setRange(0, NUM_FPS_SAMPLES);
-    m_fpsX->setVisible(false);
-
-    m_fpsY = new QValueAxis(this);
-    m_fpsY->setRange(0, 60);
-    m_fpsY->setLabelFormat(QStringLiteral("%d"));
-    m_fpsY->setLabelsColor(Qt::white);
-
-    QFont axisFont = m_fpsY->labelsFont();
-    axisFont.setPixelSize(10);
-    m_fpsY->setLabelsFont(axisFont);
-    m_fpsY->setTickCount(3);
-
-    // gray-ish label w/ white lines
-    m_fpsY->setLabelsVisible(true);
-    m_fpsY->setGridLineColor(QColor(50, 50, 50));
-    m_fpsY->setLinePenColor(Qt::white);
-
-    m_fpsChart->addAxis(m_fpsX, Qt::AlignBottom);
-    m_fpsChart->addAxis(m_fpsY, Qt::AlignLeft);
-    m_fpsSeries->attachAxis(m_fpsX);
-    m_fpsSeries->attachAxis(m_fpsY);
-
-    // chart view
-    m_fpsChartView = new QChartView(m_fpsChart, this);
-    m_fpsChartView->setRenderHint(QPainter::Antialiasing);
-    m_fpsChartView->setMinimumHeight(100);
-
-    ui->verticalLayout->addWidget(m_fpsChartView, 1);
+    m_fpsChart = new FpsChart(m_fpsPoints, this);
+    ui->verticalLayout->addWidget(m_fpsChart, 1);
 
     // thanks Debian.
     QFont font = ui->fps->font();
@@ -133,12 +143,9 @@ void PerformanceOverlay::updateStats(const Core::PerfStatsResults& results,
             ui->fps_min->setText(tr("Min: %1").arg(min_fps, 0, 'f', 0));
             ui->fps_max->setText(tr("Max: %1").arg(max_fps, 0, 'f', 0));
 
-            m_fpsSeries->replace(QList<QPointF>(m_fpsPoints.begin(), m_fpsPoints.end()));
-
             qreal x_min = std::max(0.0, m_xPos - NUM_FPS_SAMPLES);
             qreal x_max = std::max(qreal(10), m_xPos);
-            m_fpsX->setRange(x_min, x_max);
-            m_fpsY->setRange(0.0, max_fps);
+            m_fpsChart->setRange(x_min, x_max, max_fps);
         }
     }
 

@@ -64,7 +64,7 @@ Crossdev is not perfect, and you may face some challenges with package that are 
 Thus, it may be desirable to emerge a minimal set of dependencies and allow Eden's build system to handle the rest for you. At a minimum, you *only* need standard system libraries (Crossdev does this for you) and Qt:
 
 ```sh
-sudo emerge-aarch64-unknown-linux-gnu dev-qt/qtbase:6 dev-qt/qtcharts:6
+sudo emerge-aarch64-unknown-linux-gnu dev-qt/qtbase:6
 ```
 
 From here, CPMUtil will take care of everything else. For extra insurance, you may want to set `-DCPMUTIL_FORCE_BUNDLED=ON` in your configure command.

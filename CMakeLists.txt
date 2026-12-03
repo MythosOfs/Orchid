@@ -308,11 +308,13 @@ if (ANDROID AND YUZU_DOWNLOAD_ANDROID_VVL)
         DESTINATION "${vvl_lib_path}")
 endif()
 
-if(EXISTS ${PROJECT_SOURCE_DIR}/hooks/pre-commit AND NOT EXISTS ${PROJECT_SOURCE_DIR}/.git/hooks/pre-commit)
-    if (IS_DIRECTORY ${PROJECT_SOURCE_DIR}/.git)
-        message(STATUS "Copying pre-commit hook")
-        file(COPY hooks/pre-commit DESTINATION ${PROJECT_SOURCE_DIR}/.git/hooks)
-    endif()
+if(EXISTS ${PROJECT_SOURCE_DIR}/hooks/pre-commit AND IS_DIRECTORY ${PROJECT_SOURCE_DIR}/.git
+   AND NOT EXISTS ${PROJECT_SOURCE_DIR}/.git/hooks/pre-commit)
+    message(STATUS "Installing pre-commit hook")
+    file(WRITE ${PROJECT_SOURCE_DIR}/.git/hooks/pre-commit
+        "#!/bin/sh\nexec \"$(git rev-parse --show-toplevel)/hooks/pre-commit\" \"$@\"\n")
+    file(CHMOD ${PROJECT_SOURCE_DIR}/.git/hooks/pre-commit
+        PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
 endif()
 
 if (ARCHITECTURE_arm64 AND (ANDROID OR LINUX))

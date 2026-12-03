@@ -481,6 +481,12 @@ source and author in its message.
   CheezerWheezer/Lichii `132cc46c9e`), [kelvenlaw/Eglantine](https://github.com/kelvenlaw/Eglantine)
   (Rhys Denno: `fca82eb4d6`, ported by Zortos in zortos293/Eglantine `168924ad52`) and
   [EISA-IO/Lichii](https://github.com/EISA-IO/Lichii) (EISA-IO: `1f10218dbb`).
+- Low-VRAM and integrated-GPU fixes of the fork-scan item 24 (staging buffers that recover from
+  OOM, written layers and ASTC array decodes in bounded batches):
+  [intellq/Lichii](https://github.com/intellq/Lichii) (Zortos: `61c51d3094`, `a4d4b07622`,
+  `ac87f0adab`), [zortos293/Eglantine](https://github.com/zortos293/Eglantine) (marcochiusso-lgtm:
+  `068cf489f3`), [marArcz/Lichii](https://github.com/marArcz/Lichii) (marArcz: `9876e4c2f2`) and
+  [myshadowww/Lichii](https://github.com/myshadowww/Lichii) (zortos293: `fbac202848`).
 - Bounded argument copies in the profile select applet:
   [atmanli/Lichii](https://github.com/atmanli/Lichii) (Luke Evanson, GoatTech-42: `c3572f09a`).
 

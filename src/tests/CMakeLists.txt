@@ -284,7 +284,7 @@ target_include_directories(tests PRIVATE ${PROJECT_BINARY_DIR}/src/video_core/ho
 add_dependencies(tests host_shaders)
 
 set(PERMUTED_SHADER_DIR ${CMAKE_CURRENT_BINARY_DIR}/permuted_shaders)
-foreach(shader queries_prefix_scan_sum queries_prefix_scan_sum_nosubgroups)
+foreach(shader queries_prefix_scan_sum_nosubgroups)
     set(source ${PROJECT_SOURCE_DIR}/src/video_core/host_shaders/${shader}.comp)
     set(permuted ${PERMUTED_SHADER_DIR}/${shader}_permuted.comp)
     set(header ${PERMUTED_SHADER_DIR}/${shader}_permuted_comp_spv.h)

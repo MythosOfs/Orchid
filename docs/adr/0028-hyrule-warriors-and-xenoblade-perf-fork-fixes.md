@@ -94,21 +94,25 @@ later items are in the item 24 report, not in the skip list.
   query copies the accumulator. Drivers that do not take GPU-written values (Qualcomm, ARM, Turnip)
   keep the CPU-only path.
 
-  The prefix-scan shader had a race: every invocation read `accumulated_data` while the chunk's first
-  invocation wrote it; a `barrier()` after the read fixes it (the no-subgroup variant already had one).
-  The fold makes segments longer than one subgroup common, which exposed three older defects, all
-  present in Eden (XERJ index of 2026-11-29): the subgroup variant took its single-subgroup shortcut
-  by comparing `accumulation_limit`, the last active index, with a count (Eden
-  `queries_prefix_scan_sum.comp:145`; 65 slots with 8 lanes gave 1), and its cross-subgroup step
-  (`subgroupShuffle` at :167) only reached `gl_SubgroupSize` subgroups (2048 slots with 8 lanes gave
-  512). It now sums the preceding subgroups' totals from shared memory and needs no shuffle. Both
-  variants loaded and stored all 2048 slots although `QueriesPrefixScanPass::Run` binds only the
-  segment (Eden :123/:92, nosubgroups :83/:125, `vk_compute_pass.cpp:467-468`); loads and stores past
-  `accumulation_limit` are now skipped. The no-subgroup variant's up-sweep gave each of its 512
-  invocations one of the 1024 additions per step (Eden nosubgroups :101-109; 2048 slots gave 1); each
-  invocation now loops over its share. `[lavapipe]` dispatches both shaders on lavapipe, skipped
-  without a CPU Vulkan device, against a prefix oracle, with guard slots around the segment and once
-  with the guard space bound.
+  Every device now runs the shared-memory scan (`queries_prefix_scan_sum_nosubgroups.comp`). The fold
+  makes segments longer than one subgroup common, which exposed older scan defects, all present in
+  Eden (XERJ index of 2026-11-29). Both variants loaded and stored all 2048 slots although
+  `QueriesPrefixScanPass::Run` binds only the segment (Eden `queries_prefix_scan_sum.comp:123`/`:92`,
+  nosubgroups `:83`/`:125`, `vk_compute_pass.cpp:467-468`); loads and stores past `accumulation_limit`
+  are now skipped. The shared-memory variant's up-sweep gave each of its 512 invocations one of the
+  1024 additions per step (Eden nosubgroups `:101-109`; 2048 slots gave 1); each invocation now loops
+  over its share. The subgroup variant, which Eden picks whenever the device has the subgroup
+  operations (`vk_compute_pass.cpp:446-457`), is removed. It compared `accumulation_limit`, the last
+  active index, with a count (Eden `:145`; 65 slots with 8 lanes gave 1), its cross-subgroup
+  `subgroupShuffle` (`:167`) reached only `gl_SubgroupSize` subgroups, and with both fixed it still
+  took its slots by local invocation ID (Eden `:85`/`:118`) while it scanned in lane order and
+  combined in subgroup ID order. Vulkan does not tie local IDs to lanes: with adjacent local IDs
+  swapped, 65 ones gave 9 at the first slot and a correct total. Its 128 shared totals (Eden `:60`)
+  did not cover a subgroup size of 1 either. A correct subgroup scan needs full subgroups
+  (`computeFullSubgroups` and the pipeline flag) and slots taken from subgroup and lane IDs; the
+  shared-memory scan needs neither, and it is one workgroup per 2048 reports. `[lavapipe]` dispatches
+  it on lavapipe, skipped without a CPU Vulkan device, against a prefix oracle, with guard slots
+  around the segment, once with the guard space bound and once with adjacent local IDs swapped.
   Two gaps predate this change and stay: a report synced on the fence path is freed in
   `CounterReport` while still listed in `pending_sync`, and `ResetCounter` clears the GPU accumulator
   only when the next segment needs it. Tests (`[query_cache]`) drive the streamer with a fake backend

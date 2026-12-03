@@ -12,10 +12,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/dynamic_library.h"
-#include "video_core/host_shaders/queries_prefix_scan_sum_comp_spv.h"
-#include "video_core/host_shaders/queries_prefix_scan_sum_nosubgroups_comp_spv.h"
 #include "queries_prefix_scan_sum_nosubgroups_permuted_comp_spv.h"
-#include "queries_prefix_scan_sum_permuted_comp_spv.h"
+#include "video_core/host_shaders/queries_prefix_scan_sum_nosubgroups_comp_spv.h"
 #include "video_core/renderer_vulkan/vk_compute_pass.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "video_core/vulkan_common/vulkan_device.h"
@@ -333,22 +331,6 @@ TEST_CASE("Queries prefix scan shaders match a prefix-count oracle on lavapipe",
     Lavapipe& lavapipe = Lavapipe::Get();
     if (!lavapipe.device) {
         SKIP("no lavapipe Vulkan device");
-    }
-    SECTION("subgroup shader") {
-        const Device& device = *lavapipe.device;
-        if (!device.IsSubgroupFeatureSupported(VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) ||
-            !device.IsSubgroupFeatureSupported(VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT)) {
-            SKIP("lavapipe lacks the subgroup features of the subgroup shader");
-        }
-        CheckShader(QUERIES_PREFIX_SCAN_SUM_COMP_SPV);
-    }
-    SECTION("subgroup shader with adjacent local IDs swapped against their lanes") {
-        const Device& device = *lavapipe.device;
-        if (!device.IsSubgroupFeatureSupported(VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) ||
-            !device.IsSubgroupFeatureSupported(VK_SUBGROUP_FEATURE_SHUFFLE_RELATIVE_BIT)) {
-            SKIP("lavapipe lacks the subgroup features of the subgroup shader");
-        }
-        CheckShader(QUERIES_PREFIX_SCAN_SUM_PERMUTED_COMP_SPV);
     }
     SECTION("fallback shader without subgroups") {
         CheckShader(QUERIES_PREFIX_SCAN_SUM_NOSUBGROUPS_COMP_SPV);

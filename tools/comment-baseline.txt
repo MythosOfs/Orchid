@@ -2924,7 +2924,6 @@
 4 src/video_core/host_shaders/present_lanczos.frag
 3 src/video_core/host_shaders/present_mmpx.frag
 5 src/video_core/host_shaders/present_spline1.frag
-18 src/video_core/host_shaders/queries_prefix_scan_sum.comp
 19 src/video_core/host_shaders/queries_prefix_scan_sum_nosubgroups.comp
 9 src/video_core/host_shaders/sgsr1_shader_mobile.frag
 5 src/video_core/host_shaders/sgsr1_shader_mobile_edge_direction.frag

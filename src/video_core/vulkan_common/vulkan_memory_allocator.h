@@ -126,6 +126,8 @@ namespace Vulkan {
         vk::Image CreateImage(const VkImageCreateInfo& ci, bool dedicated = false,
                               const ImageAllocationContext* context = nullptr) const;
 
+        vk::Image TryCreateImage(const VkImageCreateInfo& ci, bool dedicated) const;
+
         /// A sparse resident image with nothing bound (reads return zero, writes are dropped), or
         /// a null image when the device can't make one.
         /// aliased: its sparse blocks may share memory (VK_IMAGE_CREATE_SPARSE_ALIASED_BIT).
@@ -173,6 +175,10 @@ namespace Vulkan {
     private:
         VkResult AllocateBuffer(const VkBufferCreateInfo &ci, MemoryUsage usage,
                                 vk::Buffer &buffer) const;
+
+        VkResult AllocateImage(const VkImageCreateInfo& ci, bool dedicated,
+                               const ImageAllocationContext* context, bool backed_only,
+                               vk::Image& image) const;
 
         static bool IsAutoUsage(VmaMemoryUsage u) noexcept {
             switch (u) {

@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <optional>
 #include <string>
 #include <vector>
@@ -14,6 +16,7 @@
 #include "video_core/renderer_vulkan/vk_state_tracker.h"
 
 #include "common/dynamic_library.h"
+#include "common/literals.h"
 #include "common/settings.h"
 #include "video_core/renderer_vulkan/blit_image.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
@@ -24,6 +27,7 @@
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
 #include "video_core/texture_cache/astc_decode_scratch.h"
 #include "video_core/texture_cache/util.h"
+#include "video_core/vulkan_common/vma.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_instance.h"
 #include "video_core/vulkan_common/vulkan_library.h"
@@ -33,6 +37,7 @@
 namespace {
 
 using namespace Vulkan;
+using namespace Common::Literals;
 using VideoCommon::ImageInfo;
 
 struct TranscodeSettings {
@@ -81,7 +86,7 @@ struct LavapipeTextures {
     std::optional<RenderPassCache> render_passes;
     std::optional<TextureCacheRuntime> runtime;
 
-    explicit LavapipeTextures(bool validation = false) {
+    explicit LavapipeTextures(bool validation = false, const char* vram_limit_mib = nullptr) {
         if (!library->IsOpen()) {
             return;
         }
@@ -111,8 +116,12 @@ struct LavapipeTextures {
                 continue;
             }
             setenv("EDEN_NX2_NO_NATIVE_ASTC", "1", 1);
+            if (vram_limit_mib) {
+                setenv("EDEN_NX2_VRAM_LIMIT_MIB", vram_limit_mib, 1);
+            }
             device.emplace(*instance, physical, VK_NULL_HANDLE, dld);
             unsetenv("EDEN_NX2_NO_NATIVE_ASTC");
+            unsetenv("EDEN_NX2_VRAM_LIMIT_MIB");
             allocator.emplace(*device);
             scheduler.emplace(*device, state_tracker);
             staging.emplace(*device, *allocator, *scheduler);
@@ -131,11 +140,53 @@ struct LavapipeTextures {
             scheduler->Finish();
         }
     }
+
+    vk::Buffer FillHeapLeaving(VkDeviceSize limit, VkDeviceSize left) const {
+        std::array<VmaBudget, VK_MAX_MEMORY_HEAPS> budgets{};
+        vmaGetHeapBudgets(device->GetAllocator(), budgets.data());
+        return allocator->CreateBuffer(
+            VkBufferCreateInfo{
+                .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                .pNext = nullptr,
+                .flags = 0,
+                .size = limit - budgets[0].statistics.blockBytes - left,
+                .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                .queueFamilyIndexCount = 0,
+                .pQueueFamilyIndices = nullptr,
+            },
+            MemoryUsage::DeviceLocal);
+    }
+
+    std::vector<vk::Buffer> FillHeap(VkDeviceSize limit) const {
+        std::vector<vk::Buffer> fillers;
+        fillers.push_back(FillHeapLeaving(limit, 0));
+        for (VkDeviceSize size = 64_MiB; size >= 64_KiB; size /= 2) {
+            while (vk::Buffer filler = allocator->TryCreateBuffer(
+                       VkBufferCreateInfo{
+                           .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                           .pNext = nullptr,
+                           .flags = 0,
+                           .size = size,
+                           .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                           .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                           .queueFamilyIndexCount = 0,
+                           .pQueueFamilyIndices = nullptr,
+                       },
+                       MemoryUsage::DeviceLocal)) {
+                fillers.push_back(std::move(filler));
+            }
+        }
+        return fillers;
+    }
 };
 
-ImageInfo AstcArray(u32 width, u32 height, s32 levels, s32 layers) {
+ImageInfo AstcArray(u32 width, u32 height, s32 levels, s32 layers, bool native_tiling = false,
+                    VideoCore::Surface::PixelFormat format =
+                        VideoCore::Surface::PixelFormat::ASTC_2D_4X4_UNORM) {
     ImageInfo info{};
-    info.format = VideoCore::Surface::PixelFormat::ASTC_2D_4X4_UNORM;
+    info.native_tiling = native_tiling;
+    info.format = format;
     info.type = VideoCommon::ImageType::e2D;
     info.size = {width, height, 1};
     info.resources = {.levels = levels, .layers = layers};
@@ -182,21 +233,39 @@ std::vector<VideoCommon::BufferImageCopy> Bc3Copies(const ImageInfo& info, u32 l
     return copies;
 }
 
-std::vector<u8> Transcode(LavapipeTextures& gpu, const ImageInfo& info, u32 first_layer) {
-    Image image(*gpu.runtime, info, 0x10000000, 0);
+VkBuffer Upload(LavapipeTextures& gpu, Image& image, u32 first_layer) {
     REQUIRE(True(image.flags & VideoCommon::ImageFlagBits::AcceleratedUpload));
+    const ImageInfo& info = image.info;
+    const u32 skip = image.host_level_offset;
+    auto swizzles = VideoCommon::FullUploadSwizzles(info);
+    const size_t level_offset = swizzles[skip].buffer_offset;
+    swizzles.erase(swizzles.begin(), swizzles.begin() + skip);
+    for (auto& swizzle : swizzles) {
+        swizzle.buffer_offset -= level_offset;
+    }
+    const size_t layer_stride = info.layer_stride - level_offset;
+    const size_t bytes = skip == 0 ? image.guest_size_bytes : layer_stride * info.resources.layers;
+    gpu.runtime->PrepareImageUpload(image);
     auto map = gpu.runtime->UploadStagingBuffer(2 * image.guest_size_bytes);
     std::fill_n(map.mapped_span.begin(), image.guest_size_bytes, u8{0});
     map.offset += image.guest_size_bytes;
     map.mapped_span = map.mapped_span.subspan(image.guest_size_bytes);
-    FillVoidExtentBlocks(map.mapped_span.first(image.guest_size_bytes), first_layer,
-                         info.layer_stride);
-    const auto swizzles = VideoCommon::FullUploadSwizzles(info);
+    FillVoidExtentBlocks(map.mapped_span.first(bytes), first_layer,
+                         static_cast<u32>(layer_stride));
     gpu.runtime->AccelerateImageUpload(image, map, swizzles, 0, 0);
+    return map.buffer;
+}
 
+std::vector<u8> Download(LavapipeTextures& gpu, Image& image) {
+    const ImageInfo& info = image.info;
+    const u32 skip = image.host_level_offset;
+    ImageInfo host = info;
+    host.size.width = (std::max)(info.size.width >> skip, 1U);
+    host.size.height = (std::max)(info.size.height >> skip, 1U);
+    host.resources.levels -= static_cast<s32>(skip);
     std::vector<u8> layers;
     for (u32 layer = 0; layer < static_cast<u32>(info.resources.layers); ++layer) {
-        const auto copies = Bc3Copies(info, layer);
+        const auto copies = Bc3Copies(host, layer);
         const size_t bytes = copies.back().buffer_offset + copies.back().buffer_size;
         auto download = gpu.runtime->DownloadStagingBuffer(bytes);
         image.DownloadMemory(download, copies);
@@ -205,6 +274,16 @@ std::vector<u8> Transcode(LavapipeTextures& gpu, const ImageInfo& info, u32 firs
                       download.mapped_span.begin() + bytes);
     }
     return layers;
+}
+
+std::vector<u8> Transcode(LavapipeTextures& gpu, Image& image, u32 first_layer) {
+    Upload(gpu, image, first_layer);
+    return Download(gpu, image);
+}
+
+std::vector<u8> Transcode(LavapipeTextures& gpu, const ImageInfo& info, u32 first_layer) {
+    Image image(*gpu.runtime, info, 0x10000000, 0);
+    return Transcode(gpu, image, first_layer);
 }
 
 u32 LargestDecodeLayers(const TextureCacheRuntime& runtime) {
@@ -243,6 +322,147 @@ TEST_CASE("ASTC transcode: a large array decodes in batches with the same encode
         CHECK(std::equal(single.begin(), single.end(),
                          batched.begin() + static_cast<ptrdiff_t>(layer * encoded_layer)));
     }
+}
+
+TEST_CASE("ASTC transcode: a trimmed native array decodes its compact layer tails in batches",
+          "[video_core][vulkan][astc_batches]") {
+    LavapipeTextures gpu;
+    if (!gpu.runtime) {
+        SKIP("lavapipe is not available");
+    }
+    constexpr s32 Layers = 9;
+    Image image(*gpu.runtime, AstcArray(4096, 2048, 3, Layers, true), 0x10000000, 0);
+    REQUIRE(image.host_level_offset == 1);
+    REQUIRE(VideoCommon::AstcDecodeBatchLayers(VideoCommon::AstcDecodeLayerBytes(2048, 1024, 2),
+                                               Layers) == 6);
+
+    const std::vector<u8> batched = Transcode(gpu, image, 0);
+    CHECK(LargestDecodeLayers(*gpu.runtime) == 6);
+
+    const size_t encoded_layer = batched.size() / Layers;
+    for (const u32 layer : {5U, 6U, 8U}) {
+        const std::vector<u8> single =
+            Transcode(gpu, AstcArray(4096, 2048, 3, 1, true), layer);
+        REQUIRE(single.size() == encoded_layer);
+        CHECK(std::equal(single.begin(), single.end(),
+                         batched.begin() + static_cast<ptrdiff_t>(layer * encoded_layer)));
+    }
+}
+
+TEST_CASE("ASTC transcode: a decode image that does not fit is retried smaller, then given up",
+          "[video_core][vulkan][astc_batches]") {
+    constexpr VkDeviceSize Limit = 512_MiB;
+    LavapipeTextures gpu(false, "512");
+    if (!gpu.runtime) {
+        SKIP("lavapipe is not available");
+    }
+    TextureCacheRuntime& runtime = *gpu.runtime;
+    const ImageInfo array = AstcArray(1024, 1024, 2, 14);
+    const std::vector<u8> expected = Transcode(gpu, array, 0);
+    REQUIRE(LargestDecodeLayers(runtime) == 12);
+    const auto settle = [&] {
+        gpu.scheduler->Finish();
+        runtime.RecycleTranscodes();
+    };
+    settle();
+    runtime.free_transcodes.clear();
+    Image image(runtime, array, 0x10000000, 0);
+
+    SECTION("an idle decode image of another shape is dropped for the full batch") {
+        Transcode(gpu, AstcArray(1024, 1024, 1, 14), 0);
+        settle();
+        REQUIRE(runtime.free_transcodes.size() == 1);
+        const vk::Buffer filler = gpu.FillHeapLeaving(Limit, 10_MiB);
+        CHECK(Transcode(gpu, image, 0) == expected);
+        CHECK(LargestDecodeLayers(runtime) == 12);
+        CHECK(runtime.free_transcodes.empty());
+    }
+    SECTION("the batch halves until its decode image fits, and a free smaller one is reused") {
+        const vk::Buffer filler = gpu.FillHeapLeaving(Limit, 45_MiB);
+        CHECK(Transcode(gpu, image, 0) == expected);
+        CHECK(LargestDecodeLayers(runtime) == 6);
+        settle();
+        REQUIRE(runtime.free_transcodes.size() == 1);
+        CHECK(Transcode(gpu, image, 0) == expected);
+        CHECK(LargestDecodeLayers(runtime) == 6);
+        CHECK(runtime.free_transcodes.empty());
+    }
+    SECTION("the batch halves to three layers, and that free image is reused without dropping "
+            "others") {
+        const vk::Buffer filler = gpu.FillHeapLeaving(Limit, 20_MiB);
+        CHECK(Transcode(gpu, image, 0) == expected);
+        CHECK(LargestDecodeLayers(runtime) == 3);
+        settle();
+        Transcode(gpu, AstcArray(64, 64, 1, 1), 0);
+        settle();
+        REQUIRE(runtime.free_transcodes.size() == 2);
+        CHECK(Transcode(gpu, image, 0) == expected);
+        CHECK(LargestDecodeLayers(runtime) == 3);
+        REQUIRE(runtime.free_transcodes.size() == 1);
+        CHECK(runtime.free_transcodes.front().width == 64);
+    }
+    SECTION("an upload whose single layer does not fit throws bad_alloc") {
+        const vk::Buffer filler = gpu.FillHeapLeaving(Limit, 2_MiB);
+        CHECK_THROWS_AS(Transcode(gpu, image, 0), std::bad_alloc);
+        CHECK(runtime.pending_transcodes.empty());
+    }
+}
+
+TEST_CASE("ASTC transcode: an output buffer that needs the OOM wait still gets every batch",
+          "[video_core][vulkan][astc_batches]") {
+    constexpr VkDeviceSize Limit = 512_MiB;
+    LavapipeTextures gpu(true, "512");
+    if (!gpu.runtime) {
+        SKIP("lavapipe or the Vulkan validation layer is not available");
+    }
+    StagingBufferPool& staging = *gpu.staging;
+    const auto recovers = [&](const ImageInfo& array, bool streamed) {
+        const u32 layers = static_cast<u32>(array.resources.layers);
+        REQUIRE(VideoCommon::AstcDecodeBatchLayers(
+                    VideoCommon::AstcDecodeLayerBytes(array.size.width, array.size.height,
+                                                      static_cast<u32>(array.resources.levels)),
+                    layers) < layers);
+        const std::vector<u8> expected = Transcode(gpu, array, 0);
+        Image image(*gpu.runtime, array, 0x10000000, 0);
+        staging.Request(expected.size(), MemoryUsage::DeviceLocal);
+        staging.Request(expected.size() / layers, MemoryUsage::Download);
+        gpu.scheduler->Flush();
+        std::vector<vk::Buffer> fillers = gpu.FillHeap(Limit);
+        gpu.validation_errors.clear();
+        const u64 tick = gpu.scheduler->CurrentTick();
+        CHECK((Upload(gpu, image, 0) == staging.StreamBuf()) == streamed);
+        CHECK(gpu.scheduler->CurrentTick() == tick + 1);
+        fillers.clear();
+        CHECK(Download(gpu, image) == expected);
+        CHECK(gpu.validation_errors == std::vector<std::string>{});
+    };
+    SECTION("pooled input") {
+        recovers(AstcArray(1024, 1024, 2, 14), false);
+    }
+    SECTION("stream input") {
+        recovers(AstcArray(1200, 1200, 1, 12, false,
+                           VideoCore::Surface::PixelFormat::ASTC_2D_12X12_UNORM),
+                 true);
+    }
+}
+
+TEST_CASE("ASTC transcode: an output buffer that does not fit even after the wait throws bad_alloc",
+          "[video_core][vulkan][astc_batches]") {
+    constexpr VkDeviceSize Limit = 512_MiB;
+    LavapipeTextures gpu(false, "512");
+    if (!gpu.runtime) {
+        SKIP("lavapipe is not available");
+    }
+    const ImageInfo array = AstcArray(1024, 1024, 2, 14);
+    const size_t output = Transcode(gpu, array, 0).size();
+    Image image(*gpu.runtime, array, 0x10000000, 0);
+    gpu.staging->Request(output, MemoryUsage::DeviceLocal);
+    gpu.staging->Request(output / static_cast<size_t>(array.resources.layers),
+                         MemoryUsage::Download);
+    const std::vector<vk::Buffer> fillers = gpu.FillHeap(Limit);
+    CHECK_THROWS_AS(Upload(gpu, image, 0), std::bad_alloc);
+    CHECK(gpu.runtime->pending_transcodes.size() == 1);
+    gpu.scheduler->Finish();
 }
 
 TEST_CASE("ASTC transcode: batched decoding passes Vulkan validation",

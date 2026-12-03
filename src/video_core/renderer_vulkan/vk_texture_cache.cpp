@@ -11,6 +11,7 @@
 #include <optional>
 #include <span>
 #include <memory>
+#include <new>
 #include <utility>
 #include <vector>
 #include <boost/container/small_vector.hpp>
@@ -4669,6 +4670,9 @@ u64 TextureCacheRuntime::PendingTranscodeBytes() const {
 void TextureCacheRuntime::RecycleTranscodes() {
     // Finished decode images wait for the next texture of their shape, up to this much memory.
     static constexpr u64 MaxFreeTranscodeBytes = u64{256} << 20;
+    if (pending_transcodes.empty() || !scheduler.IsFree(pending_transcodes.front().tick)) {
+        return;
+    }
     u64 free_bytes{};
     for (const PendingTranscode& transcode : free_transcodes) {
         free_bytes += TranscodeDecodeBytes(transcode);
@@ -4703,49 +4707,75 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
     // A decode image of the same shape the GPU is done with: title 1's title screen decodes
     // dozens of textures a frame, mostly of a few shapes. Making one took 263 us; from VMA's
     // shared blocks 90 us, but freeing them there left ~1 GB of those blocks unused.
-    const u32 batch =
-        VideoCommon::AstcDecodeBatchLayers(VideoCommon::AstcDecodeLayerBytes(width, height, levels),
-                                           layers);
-    RecycleTranscodes();
-    const auto reusable = std::ranges::find_if(free_transcodes, [&](const PendingTranscode& t) {
-        return t.width == width && t.height == height && t.levels == levels && t.layers == batch;
-    });
-    PendingTranscode pending;
-    if (reusable != free_transcodes.end()) {
+    PendingTranscode pending{};
+    const auto take_free = [&](u32 batch_layers) {
+        const auto reusable = std::ranges::find_if(free_transcodes, [&](const PendingTranscode& t) {
+            return t.width == width && t.height == height && t.levels == levels &&
+                   t.layers == batch_layers;
+        });
+        if (reusable == free_transcodes.end()) {
+            return false;
+        }
         pending = std::move(*reusable);
         free_transcodes.erase(reusable);
-    } else {
+        return true;
+    };
+    const auto make_decode = [&](u32 batch_layers) {
+        vk::Image decode = memory_allocator.TryCreateImage(VkImageCreateInfo{
+            .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+            .pNext = nullptr,
+            .flags = 0,
+            .imageType = VK_IMAGE_TYPE_2D,
+            .format = DecodeFormat,
+            .extent = {width, height, 1},
+            .mipLevels = levels,
+            .arrayLayers = batch_layers,
+            .samples = VK_SAMPLE_COUNT_1_BIT,
+            .tiling = VK_IMAGE_TILING_OPTIMAL,
+            .usage = VK_IMAGE_USAGE_STORAGE_BIT,
+            .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+            .queueFamilyIndexCount = 0,
+            .pQueueFamilyIndices = nullptr,
+            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+        }, true);
+        if (!decode) {
+            return false;
+        }
         pending = PendingTranscode{
             .tick = 0,
-            .image = memory_allocator.CreateImage(VkImageCreateInfo{
-                .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-                .pNext = nullptr,
-                .flags = 0,
-                .imageType = VK_IMAGE_TYPE_2D,
-                .format = DecodeFormat,
-                .extent = {width, height, 1},
-                .mipLevels = levels,
-                .arrayLayers = batch,
-                .samples = VK_SAMPLE_COUNT_1_BIT,
-                .tiling = VK_IMAGE_TILING_OPTIMAL,
-                .usage = VK_IMAGE_USAGE_STORAGE_BIT,
-                .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-                .queueFamilyIndexCount = 0,
-                .pQueueFamilyIndices = nullptr,
-                .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-            }, true),
+            .image = std::move(decode),
             .views = {},
             .width = width,
             .height = height,
             .levels = levels,
-            .layers = batch,
+            .layers = batch_layers,
             .unused_frames = 0,
         };
         for (u32 level = 0; level < levels; ++level) {
             pending.views.push_back(
                 MakeStorageView(device.GetLogical(), level, *pending.image, DecodeFormat));
         }
+        return true;
+    };
+    const u32 full_batch =
+        VideoCommon::AstcDecodeBatchLayers(VideoCommon::AstcDecodeLayerBytes(width, height, levels),
+                                           layers);
+    bool ready = take_free(full_batch) || make_decode(full_batch);
+    for (u32 smaller = full_batch / 2; !ready && smaller > 0; smaller /= 2) {
+        ready = take_free(smaller);
     }
+    if (!ready) {
+        free_transcodes.clear();
+    }
+    for (u32 smaller = full_batch; !ready && smaller > 0; smaller /= 2) {
+        ready = make_decode(smaller);
+    }
+    if (!ready) {
+        LOG_ERROR(Render_Vulkan, "No memory to decode a {}x{} ASTC layer with {} levels", width,
+                  height, levels);
+        throw std::bad_alloc();
+    }
+    const u32 batch = pending.layers;
     // Encode every level into one buffer, then copy it into the image.
     const bool bc3 = !IsOpaqueBc1Astc(device, info) &&
                      Settings::GetAstcRecompression() != Settings::AstcRecompression::Bc1;
@@ -4802,7 +4832,16 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
             },
             batch_map, swizzles);
         if (base == 0) {
-            output = staging_buffer_pool.Request(total, MemoryUsage::DeviceLocal);
+            try {
+                output = staging_buffer_pool.Request(total, MemoryUsage::DeviceLocal);
+            } catch (const vk::Exception& exception) {
+                if (exception.GetResult() != VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+                    throw;
+                }
+                pending.tick = scheduler.CurrentTick();
+                pending_transcodes.push_back(std::move(pending));
+                throw std::bad_alloc();
+            }
         }
         for (u32 level = 0; level < levels; ++level) {
             bc_encoder_pass->Encode(*pending.views[level], copies[level].image_extent.width,

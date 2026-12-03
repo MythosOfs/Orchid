@@ -208,6 +208,23 @@ MemoryAllocator::~MemoryAllocator() = default;
 
 vk::Image MemoryAllocator::CreateImage(const VkImageCreateInfo& ci, bool dedicated,
                                        const ImageAllocationContext* context) const {
+    vk::Image image;
+    vk::Check(AllocateImage(ci, dedicated, context, false, image));
+    return image;
+}
+
+vk::Image MemoryAllocator::TryCreateImage(const VkImageCreateInfo& ci, bool dedicated) const {
+    vk::Image image;
+    const VkResult result = AllocateImage(ci, dedicated, nullptr, true, image);
+    if (result != VK_ERROR_OUT_OF_DEVICE_MEMORY && result != VK_ERROR_OUT_OF_HOST_MEMORY) {
+        vk::Check(result);
+    }
+    return image;
+}
+
+VkResult MemoryAllocator::AllocateImage(const VkImageCreateInfo& ci, bool dedicated,
+                                        const ImageAllocationContext* context, bool backed_only,
+                                        vk::Image& image) const {
     const VmaAllocationCreateInfo alloc_ci = {
             // Best fit: images freed by the thousand leave holes in the blocks, which new ones
             // should fill before VMA takes another block.
@@ -231,7 +248,7 @@ vk::Image MemoryAllocator::CreateImage(const VkImageCreateInfo& ci, bool dedicat
     // are never backed: VMA would quietly place them in system memory once VRAM is full.
     // They take the unbacked sparse fallback below.
     const u64 texels = u64{ci.extent.width} * ci.extent.height * ci.extent.depth * ci.arrayLayers;
-    const bool huge = texels > (u64{1} << 28) && ci.samples == VK_SAMPLE_COUNT_1_BIT &&
+    const bool huge = !backed_only && texels > (u64{1} << 28) && ci.samples == VK_SAMPLE_COUNT_1_BIT &&
                       device.IsSparseResidencyImageSupported(ci.imageType) &&
                       device.CanUseUnbackedSparseImages();
     VkResult result = huge ? VK_ERROR_OUT_OF_DEVICE_MEMORY
@@ -275,7 +292,8 @@ vk::Image MemoryAllocator::CreateImage(const VkImageCreateInfo& ci, bool dedicat
                         ci.arrayLayers, static_cast<u32>(ci.format));
         }
     }
-    if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY && ci.imageType != VK_IMAGE_TYPE_1D) {
+    if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY && !backed_only &&
+        ci.imageType != VK_IMAGE_TYPE_1D) {
         if (!huge) {
             pressure_events.fetch_add(1, std::memory_order_relaxed);
         }
@@ -288,10 +306,11 @@ vk::Image MemoryAllocator::CreateImage(const VkImageCreateInfo& ci, bool dedicat
                         "unbacked sparse image",
                         ci.extent.width, ci.extent.height, ci.extent.depth, ci.mipLevels,
                         ci.arrayLayers, static_cast<u32>(ci.format));
-            return sparse;
+            image = std::move(sparse);
+            return VK_SUCCESS;
         }
     }
-    if (result != VK_SUCCESS) {
+    if (result != VK_SUCCESS && !backed_only) {
         if (context) {
             LOG_ERROR(Render_Vulkan,
                       "Failed guest image: gpu={:#x} format={} sparse_path={} backing_requested={} "
@@ -319,7 +338,9 @@ vk::Image MemoryAllocator::CreateImage(const VkImageCreateInfo& ci, bool dedicat
                      ci.extent.width, ci.extent.height, ci.extent.depth, ci.mipLevels,
                      ci.arrayLayers, static_cast<u32>(ci.format), static_cast<int>(result));
     }
-    vk::Check(result);
+    if (result != VK_SUCCESS) {
+        return result;
+    }
 
     // Log GPU memory allocation for images
     if (GPU::Logging::IsActive() &&
@@ -331,8 +352,9 @@ vk::Image MemoryAllocator::CreateImage(const VkImageCreateInfo& ci, bool dedicat
         );
     }
 
-    return vk::Image(handle, ci.usage, *device.GetLogical(), allocator, allocation,
-                        device.GetDispatchLoader());
+    image = vk::Image(handle, ci.usage, *device.GetLogical(), allocator, allocation,
+                      device.GetDispatchLoader());
+    return VK_SUCCESS;
 }
 
 vk::Image MemoryAllocator::CreateUnbackedImage(const VkImageCreateInfo& ci, bool aliased,

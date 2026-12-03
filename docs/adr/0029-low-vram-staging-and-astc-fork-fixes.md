@@ -20,13 +20,20 @@ below adapt them to Orchid. Deferred rows of the batch are in the item 24 report
   2. waits for the GPU (`Scheduler::Finish`), frees again and retries. Buffers and stream regions
      handed out in the tick before the wait are moved to the tick after it: their caller has not
      recorded its copy yet, so freeing or reusing them would hand out memory still in use;
-  3. serves a non-deferred upload from the stream buffer's idle end, when it fits there;
+  3. serves a non-deferred upload from the stream buffer's idle end, when it fits there and its
+     regions are idle. The fork took the stream space unchecked; after a wrap in the same tick that
+     space still holds data handed out before the wait (now marked busy for the next tick), so the
+     unchecked fallback overwrote it;
   4. throws otherwise. Downloads and deferred uploads (held across ticks) cannot use the stream
      buffer, so they still throw.
 
   intellq/Lichii `61c51d3094`, `a4d4b07622`, `ac87f0adab` (Zortos), ported in the final form of the
-  last one. `Scheduler::EndPendingOperations` skips the query-cache close when the scheduler has no
-  query cache; that only happens in the lavapipe tests, which drive the real pool and scheduler.
+  last one. Reductions: the fork moved every non-deferred tick at or after the waited tick; ticks
+  are never ahead of the current one and deferred buffers carry the maximum tick, so the move
+  compares for equality. The fallback does not advance the stream's checked mark: the next stream
+  request checks those regions again (they are idle, the fallback verified them) and stamps them.
+  `Scheduler::EndPendingOperations` skips the query-cache close when the scheduler has no query
+  cache; that only happens in the lavapipe tests, which drive the real pool and scheduler.
 - **Written layers upload in chunks of at most 32 MiB** (`texture_cache.h` `UploadLayers`), as
   `UploadInChunks` does for whole images. Four written 16 MiB layers took one 64 MiB buffer before.
   intellq/Lichii `61c51d3094`, UploadLayers part.
@@ -62,12 +69,22 @@ below adapt them to Orchid. Deferred rows of the batch are in the item 24 report
 ## Verification
 
 - `[staging_oom]` (lavapipe heap capped at 192 MiB with `EDEN_NX2_VRAM_LIMIT_MIB`): main throws on
-  both recovery cases; without the tick move the current-tick buffer is freed.
+  both recovery cases; without the tick move the current-tick buffer is freed. A stream region
+  handed out before the recovery is still busy when the stream wraps onto it afterwards; after a
+  wrap in the waited tick the fallback throws instead of reusing the stream (the fork's unchecked
+  fallback returned the busy stream space). The fallback also checks region 0 when a wrap left
+  `free_iterator` at 0, and the busy regions right past `free_iterator` after a wrap onto a free
+  region 0.
 - `[texture_cache]` lifetime harness: four 16 MiB layers stage in 32 MiB buffers; a whole-image
   upload calls `PrepareImageUpload` before taking its staging buffer.
 - `[astc_batches]` (lavapipe, `EDEN_NX2_NO_NATIVE_ASTC`): a 14-layer 1024x1024 array with two
-  levels decodes in batches of 12, and layers 0, 11, 12 and 13 match single-layer transcodes.
+  levels decodes in batches of 12, and layers 0, 11, 12 and 13 match single-layer transcodes. The
+  test's input map starts behind zeroed bytes, as stream-buffer maps do, so a wrong batch input
+  offset decodes the wrong layers instead of reading past the buffer and crashing lavapipe.
   Without the batch the decode image has 14 layers; without the wait an upload past the 512 MiB
-  pending budget does not wait.
+  pending budget does not wait. A free decode image is reused only for the same width, height,
+  levels and batch. With the validation layer (synchronization validation on) the batched decode
+  reports no error: it catches a wrong first-batch layout, a missing barrier between batches and a
+  batch input range past the staging buffer, none of which change lavapipe's output.
 - Not covered by a test: the `host_level_offset` path (native tiling above 2048) of the batch
   input stride.

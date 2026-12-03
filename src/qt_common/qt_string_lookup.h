@@ -5,8 +5,8 @@
 
 #include <QObject>
 #include <QString>
-#include "frozen/map.h"
-#include "frozen/string.h"
+#include <array>
+#include <utility>
 
 /// Small helper to look up enums.
 /// res = the result code
@@ -62,9 +62,7 @@ enum StringKey {
     RyujinxNoSaveId,
 };
 
-// NB: the constexpr check always succeeds (in clangd at least) if size arg < size
-// always triple-check the size arg
-static const constexpr frozen::map<StringKey, frozen::string, 29> strings = {
+static constexpr std::array<std::pair<StringKey, const char*>, 29> strings{{
     // 0-4
     {DataManagerSavesTooltip,
      QT_TR_NOOP("Contains game save data. DO NOT REMOVE UNLESS YOU KNOW WHAT YOU'RE DOING!")},
@@ -132,10 +130,19 @@ static const constexpr frozen::map<StringKey, frozen::string, 29> strings = {
     {KvdbMisaligned, QT_TR_NOOP("Invalid byte alignment on Ryujinx title database.")},
     {KvdbNoImens, QT_TR_NOOP("No items found in Ryujinx title database.")},
     {RyujinxNoSaveId, QT_TR_NOOP("Title %1 not found in Ryujinx title database.")},
-};
+}};
+
+static_assert([] {
+    for (std::size_t i = 0; i < strings.size(); ++i) {
+        if (strings[i].first != StringKey(i) || strings[i].second == nullptr) {
+            return false;
+        }
+    }
+    return true;
+}());
 
 static inline const QString Lookup(StringKey key) {
-    return QObject::tr(strings.at(key).data());
+    return QObject::tr(strings.at(key).second);
 }
 
 } // namespace QtCommon::StringLookup

@@ -1690,7 +1690,7 @@
 11 src/core/perf_stats.cpp
 33 src/core/perf_stats.h
 2 src/core/reporter.cpp
-10 src/core/reporter.h
+7 src/core/reporter.h
 2 src/core/tools/freezer.cpp
 22 src/core/tools/freezer.h
 2 src/core/tools/renderdoc.cpp

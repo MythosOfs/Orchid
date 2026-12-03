@@ -168,7 +168,9 @@ json GetHLERequestContextData(Service::HLERequestContext& ctx, Core::Memory::Mem
 namespace Core {
 
 Reporter::Reporter(System& system_) : system(system_) {
-    ClearFSAccessLog();
+    if (Settings::values.enable_fs_access_log) {
+        ClearFSAccessLog();
+    }
 }
 
 Reporter::~Reporter() = default;
@@ -249,43 +251,6 @@ void Reporter::SaveUnimplementedFunctionReport(Service::HLERequestContext& ctx, 
     SaveToFile(out, GetPath("unimpl_func_report", title_id, timestamp));
 }
 
-void Reporter::SaveUnimplementedAppletReport(
-    u32 applet_id, u32 common_args_version, u32 library_version, u32 theme_color,
-    bool startup_sound, u64 system_tick, const std::vector<std::vector<u8>>& normal_channel,
-    const std::vector<std::vector<u8>>& interactive_channel) const {
-    if (!IsReportingEnabled()) {
-        return;
-    }
-
-    const auto timestamp = GetTimestamp();
-    const auto title_id = system.GetApplicationProcessProgramID();
-    auto out = GetFullDataAuto(timestamp, title_id, system);
-
-    out["applet_common_args"] = {
-        {"applet_id", fmt::format("{:02X}", applet_id)},
-        {"common_args_version", fmt::format("{:08X}", common_args_version)},
-        {"library_version", fmt::format("{:08X}", library_version)},
-        {"theme_color", fmt::format("{:08X}", theme_color)},
-        {"startup_sound", fmt::format("{}", startup_sound)},
-        {"system_tick", fmt::format("{:016X}", system_tick)},
-    };
-
-    auto normal_out = json::array();
-    for (const auto& data : normal_channel) {
-        normal_out.push_back(Common::HexToString(data));
-    }
-
-    auto interactive_out = json::array();
-    for (const auto& data : interactive_channel) {
-        interactive_out.push_back(Common::HexToString(data));
-    }
-
-    out["applet_normal_data"] = std::move(normal_out);
-    out["applet_interactive_data"] = std::move(interactive_out);
-
-    SaveToFile(out, GetPath("unimpl_applet_report", title_id, timestamp));
-}
-
 void Reporter::SavePlayReport(PlayReportType type, u64 title_id,
                               const std::vector<std::span<const u8>>& data,
                               std::optional<u64> process_id, std::optional<u128> user_id) const {
@@ -341,18 +306,6 @@ void Reporter::SaveFSAccessLog(std::string_view log_message) const {
 
     void(Common::FS::AppendStringToFile(access_log_path, Common::FS::FileType::TextFile,
                                         log_message));
-}
-
-void Reporter::SaveUserReport() const {
-    if (!IsReportingEnabled()) {
-        return;
-    }
-
-    const auto timestamp = GetTimestamp();
-    const auto title_id = system.GetApplicationProcessProgramID();
-
-    SaveToFile(GetFullDataAuto(timestamp, title_id, system),
-               GetPath("user_report", title_id, timestamp));
 }
 
 void Reporter::ClearFSAccessLog() const {

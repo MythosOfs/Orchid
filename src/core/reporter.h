@@ -47,12 +47,6 @@ public:
                                          const std::string& name,
                                          const std::string& service_name) const;
 
-    // Used by stub applet implementation
-    void SaveUnimplementedAppletReport(
-        u32 applet_id, u32 common_args_version, u32 library_version, u32 theme_color,
-        bool startup_sound, u64 system_tick, const std::vector<std::vector<u8>>& normal_channel,
-        const std::vector<std::vector<u8>>& interactive_channel) const;
-
     enum class PlayReportType {
         Old,
         Old2,
@@ -71,10 +65,6 @@ public:
                          const std::optional<std::string>& custom_text_detail = {}) const;
 
     void SaveFSAccessLog(std::string_view log_message) const;
-
-    // Can be used anywhere to generate a backtrace and general info report at any point during
-    // execution. Not intended to be used for anything other than debugging or testing.
-    void SaveUserReport() const;
 
 private:
     void ClearFSAccessLog() const;

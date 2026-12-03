@@ -37,9 +37,7 @@
 #include "core/memory/read_traps.h"
 #include "core/memory/readback_cache.h"
 #include "core/memory/readback_diagnostics.h"
-#include "core/memory/core_readback_shadow.h"
 #include "core/memory/core_readback_cache.h"
-#include "core/memory/core_readback_capacity_shadow.h"
 #include "video_core/gpu.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/host1x/host1x.h"
@@ -1004,9 +1002,14 @@ struct Memory::Impl {
                 return;
             }
             diagnostics.Add(Event::AreaMiss);
-            CoreReadbackShadow::Snapshot shadow_before{};
+            struct Snapshot {
+                HostReadbackCache::Page page{};
+                u64 generation{};
+                size_t aliases{};
+            };
+            Snapshot shadow_before{};
             const auto capture_shadow = [&] {
-                CoreReadbackShadow::Snapshot snapshot;
+                Snapshot snapshot;
                 const u64 offset = v_address & YUZU_PAGEMASK;
                 if (!Tegra::g_nx2_ampere.load(std::memory_order_relaxed) ||
                     !current_page_table->fastmem_arena || p == nullptr ||
@@ -1033,15 +1036,7 @@ struct Memory::Impl {
                 snapshot.generation = work_before;
                 return snapshot;
             };
-            CoreReadbackCapacityShadow::State* capacity = nullptr;
-            if (CoreReadbackCapacityShadow::Enabled()) {
-                auto& state = core_readback_capacity_shadows[core];
-                if (!state) {
-                    state = std::make_unique<CoreReadbackCapacityShadow::State>();
-                }
-                capacity = state.get();
-            }
-            if (CoreReadbackCache::Enabled() || CoreReadbackShadow::Enabled() || capacity) {
+            if (CoreReadbackCache::Enabled()) {
                 shadow_before = capture_shadow();
             }
             if (CoreReadbackCache::Enabled() &&
@@ -1051,41 +1046,16 @@ struct Memory::Impl {
                 const auto confirmed = capture_shadow();
                 if (confirmed.page == shadow_before.page && confirmed.aliases == 1 &&
                     confirmed.generation == shadow_before.generation) {
-                    if (capacity) {
-                        capacity->Before(shadow_before, capture_shadow, v_address & YUZU_PAGEMASK,
-                                         size, true, core);
-                    }
                     diagnostics.Add(Event::CoreCacheHit);
                     return;
                 }
             }
-            if (capacity) {
-                capacity->Before(shadow_before, capture_shadow, v_address & YUZU_PAGEMASK,
-                                 size, false, core);
-            }
-            if (CoreReadbackShadow::Enabled()) {
-                if (core_readback_shadows[core].Before(shadow_before, v_address & YUZU_PAGEMASK, size)) {
-                    core_readback_shadows[core].Confirm(
-                        read_traps.Generation() == shadow_before.page.trap_generation &&
-                        system.GPU().ReadbackGeneration() == shadow_before.generation &&
-                        GetPointerImpl(v_address, []() {}, []() {}) == p);
-                }
-            }
             diagnostics.Add(Event::GpuCore);
             current_area = system.GPU().OnCPURead(address, size);
-            if (CoreReadbackCache::Enabled() || CoreReadbackShadow::Enabled() || capacity) {
+            if (CoreReadbackCache::Enabled()) {
                 const auto current = capture_shadow();
-                if (capacity) {
-                    capacity->After(shadow_before, current_area, current);
-                }
-                if (CoreReadbackCache::Enabled()) {
-                    core_readback_caches[core].Remember(shadow_before.page, current_area,
-                                                       current.page, current.aliases,
-                                                       current.generation);
-                }
-                if (CoreReadbackShadow::Enabled()) {
-                    core_readback_shadows[core].After(shadow_before, current_area, current, core);
-                }
+                core_readback_caches[core].Remember(shadow_before.page, current_area, current.page,
+                                                   current.aliases, current.generation);
             }
         });
         if (unarmed.value_or(false)) {
@@ -1171,10 +1141,7 @@ struct Memory::Impl {
 
     std::array<VideoCore::RasterizerDownloadArea, Core::Hardware::NUM_CPU_CORES> rasterizer_read_areas{};
     std::array<u64, Core::Hardware::NUM_CPU_CORES> read_area_generations{};
-    std::array<CoreReadbackShadow::State, Core::Hardware::NUM_CPU_CORES> core_readback_shadows{};
     std::array<CoreReadbackCache, Core::Hardware::NUM_CPU_CORES> core_readback_caches{};
-    std::array<std::unique_ptr<CoreReadbackCapacityShadow::State>, Core::Hardware::NUM_CPU_CORES>
-        core_readback_capacity_shadows{};
     ReadTraps read_traps;
     static inline std::atomic<u64> next_readback_owner{1};
     const u64 readback_owner{next_readback_owner.fetch_add(1, std::memory_order_relaxed)};

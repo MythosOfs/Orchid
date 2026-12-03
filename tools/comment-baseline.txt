@@ -305,7 +305,6 @@
 176 src/audio_core/renderer/system.h
 1 src/audio_core/renderer/system_manager.cpp
 36 src/audio_core/renderer/system_manager.h
-1 src/audio_core/renderer/upsampler/upsampler_info.cpp
 11 src/audio_core/renderer/upsampler/upsampler_info.h
 1 src/audio_core/renderer/upsampler/upsampler_manager.cpp
 18 src/audio_core/renderer/upsampler/upsampler_manager.h
@@ -482,8 +481,8 @@
 44 src/common/zstd_compression.h
 1 src/core/arm/arm_interface.cpp
 18 src/core/arm/arm_interface.h
-41 src/core/arm/debug.cpp
-2 src/core/arm/debug.h
+31 src/core/arm/debug.cpp
+1 src/core/arm/debug.h
 1 src/core/arm/dynarmic/arm_dynarmic.h
 28 src/core/arm/dynarmic/arm_dynarmic_32.cpp
 5 src/core/arm/dynarmic/arm_dynarmic_32.h
@@ -508,7 +507,7 @@
 2 src/core/arm/symbols.cpp
 2 src/core/arm/symbols.h
 5 src/core/constants.h
-57 src/core/core.cpp
+50 src/core/core.cpp
 116 src/core/core.h
 22 src/core/core_timing.cpp
 42 src/core/core_timing.h
@@ -833,7 +832,7 @@
 18 src/core/hle/kernel/k_system_resource.cpp
 4 src/core/hle/kernel/k_system_resource.h
 234 src/core/hle/kernel/k_thread.cpp
-66 src/core/hle/kernel/k_thread.h
+63 src/core/hle/kernel/k_thread.h
 8 src/core/hle/kernel/k_thread_local_page.cpp
 1 src/core/hle/kernel/k_thread_local_page.h
 9 src/core/hle/kernel/k_thread_queue.cpp
@@ -850,11 +849,11 @@
 81 src/core/hle/kernel/kernel.h
 1 src/core/hle/kernel/memory_types.h
 17 src/core/hle/kernel/message_buffer.h
-45 src/core/hle/kernel/physical_core.cpp
-13 src/core/hle/kernel/physical_core.h
+42 src/core/hle/kernel/physical_core.cpp
+12 src/core/hle/kernel/physical_core.h
 1 src/core/hle/kernel/slab_helpers.h
-21 src/core/hle/kernel/svc.cpp
-7 src/core/hle/kernel/svc.h
+16 src/core/hle/kernel/svc.cpp
+5 src/core/hle/kernel/svc.h
 6 src/core/hle/kernel/svc/svc_activity.cpp
 7 src/core/hle/kernel/svc/svc_address_arbiter.cpp
 1 src/core/hle/kernel/svc/svc_address_translation.cpp
@@ -984,7 +983,7 @@
 1 src/core/hle/service/am/service/home_menu_functions.h
 12 src/core/hle/service/am/service/library_applet_accessor.cpp
 1 src/core/hle/service/am/service/library_applet_accessor.h
-15 src/core/hle/service/am/service/library_applet_creator.cpp
+4 src/core/hle/service/am/service/library_applet_creator.cpp
 1 src/core/hle/service/am/service/library_applet_creator.h
 1 src/core/hle/service/am/service/library_applet_proxy.cpp
 1 src/core/hle/service/am/service/library_applet_proxy.h
@@ -1219,7 +1218,7 @@
 1 src/core/hle/service/hid/xcd.cpp
 1 src/core/hle/service/hid/xcd.h
 29 src/core/hle/service/hle_ipc.cpp
-56 src/core/hle/service/hle_ipc.h
+55 src/core/hle/service/hle_ipc.h
 1 src/core/hle/service/i2c/i2c.cpp
 1 src/core/hle/service/i2c/i2c.h
 28 src/core/hle/service/ipc_helpers.h
@@ -1549,8 +1548,8 @@
 1 src/core/hle/service/ro/ro_nro_utils.h
 1 src/core/hle/service/ro/ro_results.h
 2 src/core/hle/service/ro/ro_types.h
-65 src/core/hle/service/server_manager.cpp
-7 src/core/hle/service/server_manager.h
+63 src/core/hle/service/server_manager.cpp
+6 src/core/hle/service/server_manager.h
 26 src/core/hle/service/service.cpp
 83 src/core/hle/service/service.h
 13 src/core/hle/service/services.cpp
@@ -1691,8 +1690,6 @@
 26 src/core/perf_stats.h
 2 src/core/reporter.cpp
 7 src/core/reporter.h
-2 src/core/tools/freezer.cpp
-22 src/core/tools/freezer.h
 2 src/core/tools/renderdoc.cpp
 1 src/core/tools/renderdoc.h
 11 src/core/wonder_dynamic_fps.h
@@ -3224,8 +3221,6 @@
 130 src/video_core/vulkan_common/vulkan_wrapper.h
 5 src/web_service/announce_room_json.cpp
 5 src/web_service/announce_room_json.h
-1 src/web_service/verify_login.cpp
-8 src/web_service/verify_login.h
 4 src/web_service/verify_user_jwt.cpp
 1 src/web_service/verify_user_jwt.h
 11 src/web_service/web_backend.cpp

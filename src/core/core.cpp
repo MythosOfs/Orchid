@@ -20,7 +20,6 @@
 #include "core/arm/exclusive_monitor.h"
 #include "core/core.h"
 #include "core/test_seam.h"
-#include "core/arm/debug.h"
 
 #include "core/core_timing.h"
 #include "core/cpu_manager.h"
@@ -69,7 +68,6 @@
 #include "core/memory/cheat_engine.h"
 #include "core/perf_stats.h"
 #include "core/reporter.h"
-#include "core/tools/freezer.h"
 #include "core/tools/renderdoc.h"
 #include "hid_core/hid_core.h"
 #include "launch_timestamp_cache.h"
@@ -433,7 +431,6 @@ struct System::Impl {
         }
         // Waiting for GPU before initializing CPU
         cpu_manager.Initialize();
-        Core::StartPkpSampler(system); // ponytail: EDEN_PKP_BT diagnostics only
 
         // Initialize cheat engine
         if (cheat_engine) {
@@ -607,7 +604,6 @@ struct System::Impl {
     std::optional<Core::DeviceMemory> device_memory;
     std::optional<AudioCore::AudioCore> audio_core;
     std::optional<Memory::CheatEngine> cheat_engine;
-    std::optional<Tools::Freezer> memory_freezer;
     std::optional<Tools::RenderdocAPI> renderdoc_api;
     std::optional<Tegra::GPU> gpu_core;
 

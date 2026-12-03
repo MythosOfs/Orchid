@@ -424,7 +424,7 @@ set(BUILD_TESTING OFF)
 set(ENABLE_TESTING OFF)
 
 # boost
-set(BOOST_INCLUDE_LIBRARIES algorithm icl pool container heap asio headers process crc variant)
+set(BOOST_INCLUDE_LIBRARIES algorithm icl pool container heap asio headers crc variant)
 
 AddJsonPackage(boost)
 
@@ -433,7 +433,6 @@ AddJsonPackage(boost)
 set(BOOST_NO_HEADERS ${Boost_ADDED})
 
 if (Boost_ADDED)
-    add_compile_definitions(YUZU_BOOST_v1)
     if (NOT MSVC OR CXX_CLANG)
         # solaris sucks
         if (SOLARIS)

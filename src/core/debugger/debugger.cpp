@@ -9,15 +9,6 @@
 #include <type_traits>
 
 #include <boost/asio.hpp>
-#include <boost/version.hpp>
-#if BOOST_VERSION > 108400 && (!defined(_WINDOWS) && !defined(__ANDROID__)) || defined(YUZU_BOOST_v1)
-#define USE_BOOST_v1
-#endif
-#ifdef USE_BOOST_v1
-#include <boost/process/v1/async_pipe.hpp>
-#else
-#include <boost/process/async_pipe.hpp>
-#endif
 
 #include "common/logging.h"
 #include "common/polyfill_thread.h"
@@ -106,7 +97,7 @@ public:
         state->info = signal_info;
 
         // Write a single byte into the pipe to wake up the debug interface.
-        boost::asio::write(state->signal_pipe, boost::asio::buffer(&stopped, sizeof(stopped)));
+        boost::asio::write(state->signal_writer, boost::asio::buffer(&stopped, sizeof(stopped)));
 
         return true;
     }
@@ -220,6 +211,7 @@ private:
 
             // Wait for emulation to shut down gracefully now.
             state->signal_pipe.close();
+            state->signal_writer.close();
             state->client_socket.shutdown(boost::asio::socket_base::shutdown_both);
             LOG_INFO(Debug_GDBStub, "Shut down server");
 
@@ -350,20 +342,18 @@ private:
     std::mutex connection_lock;
 
     struct ConnectionState {
-#ifdef USE_BOOST_v1
-        using async_pipe = boost::process::v1::async_pipe;
-#else
-        using async_pipe = boost::process::async_pipe;
-#endif
-
-        ConnectionState(boost::asio::ip::tcp::socket&& client_socket_, async_pipe signal_pipe_, Kernel::KernelCore& kernel)
+        ConnectionState(boost::asio::ip::tcp::socket&& client_socket_, boost::asio::io_context& io_context, Kernel::KernelCore& kernel)
             : client_socket{std::move(client_socket_)}
-            , signal_pipe{std::move(signal_pipe_)}
+            , signal_pipe{io_context}
+            , signal_writer{io_context}
             , active_thread{kernel, nullptr}
-        {}
+        {
+            boost::asio::connect_pipe(signal_pipe, signal_writer);
+        }
 
         boost::asio::ip::tcp::socket client_socket;
-        async_pipe signal_pipe;
+        boost::asio::readable_pipe signal_pipe;
+        boost::asio::writable_pipe signal_writer;
         SignalInfo info;
         Kernel::KScopedAutoObject<Kernel::KThread> active_thread;
         std::array<u8, 4096> client_data;

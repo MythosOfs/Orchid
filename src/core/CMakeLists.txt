@@ -1241,7 +1241,7 @@ if (MSVC)
 endif()
 
 if (BOOST_NO_HEADERS)
-    target_link_libraries(core PUBLIC Boost::container Boost::heap Boost::asio Boost::process Boost::crc)
+    target_link_libraries(core PUBLIC Boost::container Boost::heap Boost::asio Boost::crc)
 else()
     target_link_libraries(core PUBLIC Boost::headers)
 endif()

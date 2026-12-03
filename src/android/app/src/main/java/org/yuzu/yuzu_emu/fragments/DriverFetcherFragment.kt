@@ -14,14 +14,16 @@ import androidx.core.view.isVisible
 import androidx.core.view.updatePadding
 import androidx.fragment.app.activityViewModels
 import androidx.recyclerview.widget.LinearLayoutManager
-import com.fasterxml.jackson.databind.JsonNode
-import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.transition.MaterialSharedAxis
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.jsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.yuzu.yuzu_emu.R
@@ -259,16 +261,14 @@ class DriverFetcherFragment : Fragment() {
                 useTagName: Boolean,
                 sortMode: SortMode
             ): ArrayList<Release> {
-                val mapper = jacksonObjectMapper()
-
                 try {
-                    val rootNode = mapper.readTree(jsonString)
+                    val rootNode = Json.parseToJsonElement(jsonString)
 
                     val releases = ArrayList<Release>()
 
                     var latestRelease: Release? = null
 
-                    if (rootNode.isArray) {
+                    if (rootNode is JsonArray) {
                         rootNode.forEach { node ->
                             val release = fromJson(node, useTagName)
 
@@ -296,28 +296,30 @@ class DriverFetcherFragment : Fragment() {
                 }
             }
 
-            private fun fromJson(node: JsonNode, useTagName: Boolean): Release {
+            private fun fromJson(element: JsonElement, useTagName: Boolean): Release {
                 try {
-                    val tagName = node.get("tag_name").toString().removeSurrounding("\"")
-                    val body = node.get("body").toString().removeSurrounding("\"")
-                    val prerelease = node.get("prerelease").toString().toBoolean()
-                    val titleName = node.get("name").toString().removeSurrounding("\"")
+                    val node = element.jsonObject
+                    val tagName = node.getValue("tag_name").toString().removeSurrounding("\"")
+                    val body = node.getValue("body").toString().removeSurrounding("\"")
+                    val prerelease = node.getValue("prerelease").toString().toBoolean()
+                    val titleName = node.getValue("name").toString().removeSurrounding("\"")
 
-                    val published = node.get("published_at").toString().removeSurrounding("\"")
+                    val published = node.getValue("published_at").toString().removeSurrounding("\"")
                     val instantTime: Instant? = Instant.parse(published)
                     val localTime = instantTime?.atZone(ZoneId.systemDefault())?.toLocalDateTime() ?: LocalDateTime.now()
 
                     val title = if (useTagName) tagName else titleName
 
-                    val assets = node.get("assets")
+                    val assets = node["assets"]
                     val artifacts = ArrayList<Artifact>()
-                    if (assets?.isArray == true) {
-                        assets.forEach { subNode ->
-                            val urlStr = subNode.get("browser_download_url").toString()
+                    if (assets is JsonArray) {
+                        assets.forEach { subElement ->
+                            val subNode = subElement.jsonObject
+                            val urlStr = subNode.getValue("browser_download_url").toString()
                                 .removeSurrounding("\"")
 
                             val url = URL(urlStr)
-                            val name = subNode.get("name").toString().removeSurrounding("\"")
+                            val name = subNode.getValue("name").toString().removeSurrounding("\"")
 
                             val artifact = Artifact(url, name)
                             artifacts.add(artifact)

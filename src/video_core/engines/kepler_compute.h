@@ -42,9 +42,6 @@ class RasterizerInterface;
 
 namespace Tegra::Engines {
 
-/// Draws left to trace after an upscale fallback (debug aid).
-extern std::atomic<u32> g_nx2_trace_draws_after_upscale;
-
 /**
  * This Engine is known as GK104_Compute. Documentation can be found in:
  * https://github.com/envytools/envytools/blob/master/rnndb/graph/gk104_compute.xml

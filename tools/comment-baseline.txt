@@ -2828,8 +2828,8 @@
 2 src/video_core/engines/engine_upload.h
 6 src/video_core/engines/fermi_2d.cpp
 13 src/video_core/engines/fermi_2d.h
-76 src/video_core/engines/kepler_compute.cpp
-23 src/video_core/engines/kepler_compute.h
+71 src/video_core/engines/kepler_compute.cpp
+22 src/video_core/engines/kepler_compute.h
 1 src/video_core/engines/kepler_memory.cpp
 9 src/video_core/engines/kepler_memory.h
 108 src/video_core/engines/maxwell_3d.cpp
@@ -3121,7 +3121,7 @@
 30 src/video_core/renderer_vulkan/vk_query_cache.cpp
 1 src/video_core/renderer_vulkan/vk_query_cache.h
 3 src/video_core/renderer_vulkan/vk_query_copy.h
-133 src/video_core/renderer_vulkan/vk_rasterizer.cpp
+119 src/video_core/renderer_vulkan/vk_rasterizer.cpp
 13 src/video_core/renderer_vulkan/vk_rasterizer.h
 8 src/video_core/renderer_vulkan/vk_render_pass_cache.cpp
 3 src/video_core/renderer_vulkan/vk_render_pass_cache.h
@@ -3184,7 +3184,7 @@
 1 src/video_core/texture_cache/samples_helper.h
 1 src/video_core/texture_cache/sparse_image.h
 1 src/video_core/texture_cache/texture_cache.cpp
-229 src/video_core/texture_cache/texture_cache.h
+220 src/video_core/texture_cache/texture_cache.h
 136 src/video_core/texture_cache/texture_cache_base.h
 5 src/video_core/texture_cache/types.h
 45 src/video_core/texture_cache/util.cpp
@@ -3225,7 +3225,6 @@
 1 src/video_core/vulkan_common/vulkan_surface.h
 26 src/video_core/vulkan_common/vulkan_wrapper.cpp
 130 src/video_core/vulkan_common/vulkan_wrapper.h
-7 src/video_core/yo_stats.h
 5 src/web_service/announce_room_json.cpp
 5 src/web_service/announce_room_json.h
 1 src/web_service/verify_login.cpp

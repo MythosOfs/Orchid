@@ -173,6 +173,12 @@ struct TestRuntime {
         }
     }
     void AccelerateImageUpload(TestImage&, const TestStagingMap&, auto, u32, u32) {}
+    void AccelerateImageUploadLayers(TestImage&, const TestStagingMap& map,
+                                     std::span<const VideoCommon::SwizzleParameters>,
+                                     std::span<const u32> layers) {
+        layer_uploads.emplace_back(map.bytes.size(), std::vector<u32>(layers.begin(), layers.end()));
+    }
+    std::vector<std::pair<size_t, std::vector<u32>>> layer_uploads;
     bool ShouldReinterpret(TestImage&, TestImage&) {
         return false;
     }
@@ -454,6 +460,37 @@ TEST_CASE("An image is linearly backed only by runs that follow its base on both
     CHECK_FALSE(backed_by({{gpu, device, page}, {gpu + 2 * page, device + page, page}}));
     CHECK_FALSE(backed_by({{gpu, device, page}}));
     CHECK_FALSE(backed_by({}));
+}
+
+TEST_CASE("Written layers of a large array upload in staging buffers of at most 32 MiB",
+          "[video_core][texture_cache]") {
+    using namespace Common::Literals;
+    using Access = VideoCommon::TextureCacheTestAccess;
+    using VideoCommon::ImageFlagBits;
+    Fixture f;
+    f.CreateChannels();
+    f.cache.BindToChannel(1);
+    auto info = MakeImageInfo();
+    info.size = {2048, 2048, 1};
+    info.resources.layers = 5;
+    info.layer_stride = VideoCommon::CalculateLayerStride(info);
+    info.maybe_unaligned_layer_stride = VideoCommon::CalculateLayerSize(info);
+    const u64 stride = info.layer_stride;
+    REQUIRE(stride == 16_MiB);
+    constexpr GPUVAddr gpu = 0x10000000;
+    constexpr DAddr cpu = 0x1000000;
+    f.memory.Map(gpu, cpu, 5 * stride, Tegra::PTEKind::PITCH, false);
+
+    const auto image = Access::Register(f.cache, info, gpu, cpu);
+    Access::SetFlag(f.cache, image, ImageFlagBits::AcceleratedUpload);
+    Access::ClearFlag(f.cache, image, ImageFlagBits::CpuModified);
+    Access::MarkLayersWritten(f.cache, image, cpu, 3 * stride);
+    Access::MarkLayersWritten(f.cache, image, cpu + 4 * stride, 0x10);
+    Access::Refresh(f.cache, image);
+
+    using Upload = std::pair<size_t, std::vector<u32>>;
+    CHECK(f.runtime.layer_uploads ==
+          std::vector<Upload>{{32_MiB, {0, 1}}, {32_MiB, {2, 4}}});
 }
 
 TEST_CASE("CPU writes mark the layers and ranges of the device run they hit",

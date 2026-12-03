@@ -1292,7 +1292,8 @@ void TextureCacheRuntime::PrepareImageUpload(const Image& image) {
         layer_bytes * VideoCommon::AstcDecodeBatchLayers(
                           layer_bytes, static_cast<u32>(image.info.resources.layers));
     RecycleTranscodes();
-    while (VideoCommon::AstcDecodeNeedsWait(PendingTranscodeBytes(), next_bytes)) {
+    while (!pending_transcodes.empty() &&
+           VideoCommon::AstcDecodeNeedsWait(PendingTranscodeBytes(), next_bytes)) {
         scheduler.Wait(pending_transcodes.front().tick);
         RecycleTranscodes();
     }

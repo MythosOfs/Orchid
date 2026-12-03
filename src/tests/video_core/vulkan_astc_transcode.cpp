@@ -6,6 +6,7 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -48,11 +49,27 @@ struct TranscodeSettings {
     }
 };
 
+bool HasValidationLayer(const vk::InstanceDispatch& dld) {
+    const auto layers = vk::EnumerateInstanceLayerProperties(dld);
+    return layers && std::ranges::any_of(*layers, [](const VkLayerProperties& layer) {
+               return std::strcmp(layer.layerName, "VK_LAYER_KHRONOS_validation") == 0;
+           });
+}
+
+VkBool32 CollectValidationError(VkDebugUtilsMessageSeverityFlagBitsEXT,
+                                VkDebugUtilsMessageTypeFlagsEXT,
+                                const VkDebugUtilsMessengerCallbackDataEXT* data, void* errors) {
+    static_cast<std::vector<std::string>*>(errors)->emplace_back(data->pMessage);
+    return VK_FALSE;
+}
+
 struct LavapipeTextures {
     TranscodeSettings settings;
     std::shared_ptr<Common::DynamicLibrary> library = OpenLibrary();
     vk::InstanceDispatch dld{};
     vk::Instance instance;
+    std::vector<std::string> validation_errors;
+    vk::DebugUtilsMessenger messenger;
     std::optional<Device> device;
     std::optional<MemoryAllocator> allocator;
     StateTracker state_tracker;
@@ -64,11 +81,30 @@ struct LavapipeTextures {
     std::optional<RenderPassCache> render_passes;
     std::optional<TextureCacheRuntime> runtime;
 
-    LavapipeTextures() {
+    explicit LavapipeTextures(bool validation = false) {
         if (!library->IsOpen()) {
             return;
         }
-        instance = CreateInstance(*library, dld, VK_API_VERSION_1_1);
+        if (validation) {
+            setenv("VK_KHRONOS_VALIDATION_VALIDATE_SYNC", "true", 1);
+        }
+        instance = CreateInstance(*library, dld, VK_API_VERSION_1_1,
+                                  Core::Frontend::WindowSystemType::Headless, validation);
+        unsetenv("VK_KHRONOS_VALIDATION_VALIDATE_SYNC");
+        if (validation) {
+            if (!HasValidationLayer(dld) || !dld.vkCreateDebugUtilsMessengerEXT) {
+                return;
+            }
+            messenger = instance.CreateDebugUtilsMessenger(VkDebugUtilsMessengerCreateInfoEXT{
+                .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
+                .pNext = nullptr,
+                .flags = 0,
+                .messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT,
+                .messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT,
+                .pfnUserCallback = CollectValidationError,
+                .pUserData = &validation_errors,
+            });
+        }
         for (const VkPhysicalDevice handle : instance.EnumeratePhysicalDevices()) {
             const vk::PhysicalDevice physical(handle, dld);
             if (physical.GetProperties().deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU) {
@@ -97,11 +133,11 @@ struct LavapipeTextures {
     }
 };
 
-ImageInfo AstcArray(u32 size, s32 levels, s32 layers) {
+ImageInfo AstcArray(u32 width, u32 height, s32 levels, s32 layers) {
     ImageInfo info{};
     info.format = VideoCore::Surface::PixelFormat::ASTC_2D_4X4_UNORM;
     info.type = VideoCommon::ImageType::e2D;
-    info.size = {size, size, 1};
+    info.size = {width, height, 1};
     info.resources = {.levels = levels, .layers = layers};
     info.block = {0, 4, 0};
     info.layer_stride = VideoCommon::CalculateLayerStride(info);
@@ -149,7 +185,10 @@ std::vector<VideoCommon::BufferImageCopy> Bc3Copies(const ImageInfo& info, u32 l
 std::vector<u8> Transcode(LavapipeTextures& gpu, const ImageInfo& info, u32 first_layer) {
     Image image(*gpu.runtime, info, 0x10000000, 0);
     REQUIRE(True(image.flags & VideoCommon::ImageFlagBits::AcceleratedUpload));
-    auto map = gpu.runtime->UploadStagingBuffer(image.guest_size_bytes);
+    auto map = gpu.runtime->UploadStagingBuffer(2 * image.guest_size_bytes);
+    std::fill_n(map.mapped_span.begin(), image.guest_size_bytes, u8{0});
+    map.offset += image.guest_size_bytes;
+    map.mapped_span = map.mapped_span.subspan(image.guest_size_bytes);
     FillVoidExtentBlocks(map.mapped_span.first(image.guest_size_bytes), first_layer,
                          info.layer_stride);
     const auto swizzles = VideoCommon::FullUploadSwizzles(info);
@@ -188,7 +227,7 @@ TEST_CASE("ASTC transcode: a large array decodes in batches with the same encode
         SKIP("lavapipe is not available");
     }
     constexpr s32 Layers = 14;
-    const ImageInfo array = AstcArray(1024, 2, Layers);
+    const ImageInfo array = AstcArray(1024, 1024, 2, Layers);
     const u64 layer_bytes = VideoCommon::AstcDecodeLayerBytes(1024, 1024, 2);
     REQUIRE(layer_bytes * Layers > VideoCommon::MaxAstcDecodeBatchBytes);
     const u32 batch = VideoCommon::AstcDecodeBatchLayers(layer_bytes, Layers);
@@ -199,10 +238,53 @@ TEST_CASE("ASTC transcode: a large array decodes in batches with the same encode
 
     const size_t encoded_layer = batched.size() / Layers;
     for (const u32 layer : {0U, batch - 1, batch, static_cast<u32>(Layers) - 1}) {
-        const std::vector<u8> single = Transcode(gpu, AstcArray(1024, 2, 1), layer);
+        const std::vector<u8> single = Transcode(gpu, AstcArray(1024, 1024, 2, 1), layer);
         REQUIRE(single.size() == encoded_layer);
         CHECK(std::equal(single.begin(), single.end(),
                          batched.begin() + static_cast<ptrdiff_t>(layer * encoded_layer)));
+    }
+}
+
+TEST_CASE("ASTC transcode: batched decoding passes Vulkan validation",
+          "[video_core][vulkan][astc_batches]") {
+    LavapipeTextures gpu(true);
+    if (!gpu.runtime) {
+        SKIP("lavapipe or the Vulkan validation layer is not available");
+    }
+    const ImageInfo array = AstcArray(1024, 1024, 2, 14);
+    REQUIRE(VideoCommon::AstcDecodeBatchLayers(VideoCommon::AstcDecodeLayerBytes(1024, 1024, 2),
+                                               14) == 12);
+    gpu.validation_errors.clear();
+    Transcode(gpu, array, 0);
+    gpu.scheduler->Finish();
+    CHECK(gpu.validation_errors == std::vector<std::string>{});
+}
+
+TEST_CASE("ASTC transcode: a free decode image is reused only for the same shape",
+          "[video_core][vulkan][astc_batches]") {
+    LavapipeTextures gpu;
+    if (!gpu.runtime) {
+        SKIP("lavapipe is not available");
+    }
+    const auto decode_image = [&gpu](const ImageInfo& info) {
+        Transcode(gpu, info, 0);
+        return *gpu.runtime->pending_transcodes.back().image;
+    };
+    const VkImage first = decode_image(AstcArray(64, 64, 2, 1));
+    SECTION("same shape") {
+        CHECK(decode_image(AstcArray(64, 64, 2, 1)) == first);
+    }
+    SECTION("other width") {
+        CHECK(decode_image(AstcArray(32, 64, 2, 1)) != first);
+    }
+    SECTION("other height") {
+        CHECK(decode_image(AstcArray(64, 32, 2, 1)) != first);
+    }
+    SECTION("other levels") {
+        CHECK(decode_image(AstcArray(64, 64, 1, 1)) != first);
+    }
+    SECTION("other layer count") {
+        CHECK(decode_image(AstcArray(64, 64, 2, 2)) != first);
     }
 }
 
@@ -213,7 +295,7 @@ TEST_CASE("ASTC transcode: an upload waits for decode scratch above the pending 
         SKIP("lavapipe is not available");
     }
     TextureCacheRuntime& runtime = *gpu.runtime;
-    const ImageInfo info = AstcArray(1024, 2, 1);
+    const ImageInfo info = AstcArray(1024, 1024, 2, 1);
     Image image(runtime, info, 0x10000000, 0);
     const u64 tick = gpu.scheduler->CurrentTick();
     const auto pend = [&](u32 layers) {
@@ -259,6 +341,7 @@ TEST_CASE("ASTC decode batches fit the budget unless one layer does not",
     CHECK(AstcDecodeBatchLayers(16, 90) == 90);
     CHECK(AstcDecodeBatchLayers(16, 0) == 0);
     CHECK(AstcDecodeBatchLayers(MaxAstcDecodeBatchBytes + 1, 4) == 1);
+    CHECK(AstcDecodeBatchLayers(1, 0xFFFFFFFF) == MaxAstcDecodeBatchBytes);
 }
 
 TEST_CASE("ASTC decode waits only past the pending budget", "[video_core][astc_batches]") {

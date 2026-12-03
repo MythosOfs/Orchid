@@ -11,6 +11,7 @@
 #include "shader_recompiler/frontend/maxwell/translate_program.h"
 #include "shader_recompiler/host_translate_info.h"
 #include "shader_recompiler/object_pool.h"
+#include "tests/video_core/shader_test_environment.h"
 
 namespace {
 namespace IR = Shader::IR;
@@ -30,7 +31,7 @@ constexpr u64 MakeLdl32(u32 reg, u32 addr_reg, u32 offset) {
     return MakeLocalInsn(0xef40000000000000ULL, reg, addr_reg, offset);
 }
 
-class LocalEnv final : public Shader::Environment {
+class LocalEnv final : public Tests::FakeEnvironment {
 public:
     LocalEnv(std::span<const u64> code_, u32 local_size_, bool native_)
         : code{code_}, local_size{local_size_}, native{native_} {
@@ -44,23 +45,8 @@ public:
         }
         return ExitInsn;
     }
-    u32 ReadCbufValue(u32, u32) override { return 0; }
-    Shader::TextureType ReadTextureType(u32) override { return Shader::TextureType::Color2D; }
-    Shader::TexturePixelFormat ReadTexturePixelFormat(u32) override {
-        return Shader::TexturePixelFormat::A8B8G8R8_UNORM;
-    }
-    bool IsTexturePixelFormatInteger(u32) override { return false; }
-    u32 ReadViewportTransformState() override { return 1; }
-    u32 TextureBoundBuffer() const override { return 0; }
     u32 LocalMemorySize() const override { return local_size; }
-    u32 SharedMemorySize() const override { return 0; }
-    std::array<u32, 3> WorkgroupSize() const override { return {1, 1, 1}; }
-    bool HasHLEMacroState() const override { return false; }
     bool IsNativeProgram() const override { return native; }
-    std::optional<Shader::ReplaceConstant> GetReplaceConstBuffer(u32, u32) override {
-        return std::nullopt;
-    }
-    void Dump(u64, u64) override {}
 
 private:
     std::span<const u64> code;

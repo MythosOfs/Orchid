@@ -10,6 +10,7 @@
 
 #include "shader_recompiler/frontend/ampere/geometry_exit.h"
 #include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
+#include "tests/video_core/shader_test_environment.h"
 
 namespace {
 using Shader::Ampere::AnalyzeGeometryExit;
@@ -338,7 +339,7 @@ TEST_CASE("Ampere geometry exit lowering branches body exits to the handler",
     REQUIRE(offsets[15] == offsets[14]);
     REQUIRE(offsets[15] + 1 == code.size());
 
-    const auto address_of = [](u32 index) { return 0x50U + index * 8 + ((index + 1) / 3) * 8; };
+    const auto address_of = [](u32 index) { return Tests::LoweredAddress(index); };
     const auto branch_target = [&](u32 index) {
         const s64 relative = static_cast<s64>((code[index] >> 20) & 0xffffff) << 40 >> 40;
         return s64{address_of(index)} + 8 + relative;
@@ -386,7 +387,7 @@ TEST_CASE("Kirby geometry calls return before the exit handler", "[video_core][a
     CHECK(lowered.instructions[offsets[13]] == 0xe32000000007000fULL);
     CHECK((lowered.instructions[offsets[14]] & 0xfff8000000000000ULL) == 0xfbe0000000000000ULL);
     CHECK(lowered.instructions.back() == 0xe30000000007000fULL);
-    const auto address = [](u32 i) { return 0x50U + i * 8 + ((i + 1) / 3) * 8; };
+    const auto address = [](u32 i) { return Tests::LoweredAddress(i); };
     for (const auto& [source, target] : {std::pair{11U, 13U}, std::pair{12U, 14U}}) {
         const u64 instruction = lowered.instructions[offsets[source]];
         const s64 relative = static_cast<s64>((instruction >> 20) & 0xffffff) << 40 >> 40;

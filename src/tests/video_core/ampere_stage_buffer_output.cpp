@@ -20,6 +20,7 @@
 #include "shader_recompiler/frontend/maxwell/translate_program.h"
 #include "shader_recompiler/host_translate_info.h"
 #include "video_core/renderer_vulkan/mesh_shader_limits.h"
+#include "tests/video_core/shader_test_environment.h"
 
 namespace {
 using Shader::Ampere::Instruction;
@@ -33,7 +34,7 @@ constexpr Instruction StoreFirst{{0x1eff7927, 0x0000241e, 0x0000b800, 0}};
 constexpr Instruction StoreRead{{0x1eff7927, 0x00002823, 0x0000b800, 0}};
 constexpr std::array<u32, 5> SportsHeader{0x000c0481, 0, 0, 0, 0xff000000};
 
-class StageEnvironment final : public Shader::Environment {
+class StageEnvironment final : public Tests::FakeEnvironment {
 public:
     StageEnvironment(Shader::Stage stage_, std::span<const u64> code_, u32 max_vertices)
         : code{code_} {
@@ -49,31 +50,16 @@ public:
         }
     }
     u64 ReadInstruction(u32 address) override {
-        for (u32 index = 0; index < code.size(); ++index) {
-            if (address == 0x50 + index * 8 + ((index + 1) / 3) * 8) {
-                return code[index];
-            }
+        if (const auto word = Tests::LoweredInstruction(code, address)) {
+            return *word;
         }
         FAIL("Read outside the lowered program at " << address);
         return 0;
     }
     u32 ReadCbufValue(u32 bank, u32 offset) override { return (bank << 16) | offset; }
-    Shader::TextureType ReadTextureType(u32) override { return Shader::TextureType::Color2D; }
-    Shader::TexturePixelFormat ReadTexturePixelFormat(u32) override {
-        return Shader::TexturePixelFormat::A8B8G8R8_UNORM;
-    }
-    bool IsTexturePixelFormatInteger(u32) override { return false; }
-    u32 ReadViewportTransformState() override { return 1; }
     u32 TextureBoundBuffer() const override { return 15; }
-    u32 LocalMemorySize() const override { return 0; }
-    u32 SharedMemorySize() const override { return 0; }
     std::array<u32, 3> WorkgroupSize() const override { return {32, 1, 1}; }
-    bool HasHLEMacroState() const override { return false; }
     bool IsNativeProgram() const override { return true; }
-    std::optional<Shader::ReplaceConstant> GetReplaceConstBuffer(u32, u32) override {
-        return std::nullopt;
-    }
-    void Dump(u64, u64) override {}
 
 private:
     std::span<const u64> code;

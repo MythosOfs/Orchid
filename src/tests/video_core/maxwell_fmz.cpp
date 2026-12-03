@@ -12,6 +12,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "shader_recompiler/frontend/maxwell/translate/impl/impl.h"
+#include "tests/video_core/shader_test_environment.h"
 
 namespace {
 namespace IR = Shader::IR;
@@ -20,25 +21,10 @@ using IR::Opcode;
 constexpr f32 Inf = std::numeric_limits<f32>::infinity();
 constexpr f32 NaN = std::numeric_limits<f32>::quiet_NaN();
 
-class FmzEnvironment final : public Shader::Environment {
+class FmzEnvironment final : public Tests::FakeEnvironment {
 public:
     u64 ReadInstruction(u32) override { throw std::logic_error("Unexpected instruction read"); }
     u32 ReadCbufValue(u32, u32) override { throw std::logic_error("Unexpected cbuf read"); }
-    Shader::TextureType ReadTextureType(u32) override { return Shader::TextureType::Color2D; }
-    Shader::TexturePixelFormat ReadTexturePixelFormat(u32) override {
-        return Shader::TexturePixelFormat::A8B8G8R8_UNORM;
-    }
-    bool IsTexturePixelFormatInteger(u32) override { return false; }
-    u32 ReadViewportTransformState() override { return 1; }
-    u32 TextureBoundBuffer() const override { return 0; }
-    u32 LocalMemorySize() const override { return 0; }
-    u32 SharedMemorySize() const override { return 0; }
-    std::array<u32, 3> WorkgroupSize() const override { return {1, 1, 1}; }
-    bool HasHLEMacroState() const override { return false; }
-    std::optional<Shader::ReplaceConstant> GetReplaceConstBuffer(u32, u32) override {
-        return std::nullopt;
-    }
-    void Dump(u64, u64) override {}
 };
 
 f64 HalfValue(u16 bits) {

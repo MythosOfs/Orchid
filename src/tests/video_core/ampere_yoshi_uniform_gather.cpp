@@ -8,6 +8,7 @@
 #include "shader_recompiler/frontend/ir/basic_block.h"
 #include "shader_recompiler/frontend/ir/modifiers.h"
 #include "shader_recompiler/frontend/maxwell/translate/impl/impl.h"
+#include "tests/video_core/shader_test_environment.h"
 
 namespace {
 using namespace Shader;
@@ -18,45 +19,9 @@ constexpr std::array Captured{
     Instruction{{0x25147f63, 0x30000a26, 0x081e0f1c, 0x000f4200}},
     Instruction{{0x2d0e7f63, 0x30000420, 0x0c1e0f3c, 0x000f4200}},
 };
-class GatherEnvironment final : public Environment {
+class GatherEnvironment final : public Tests::FakeEnvironment {
 public:
-    u64 ReadInstruction(u32) override {
-        return 0;
-    }
-    u32 ReadCbufValue(u32, u32) override {
-        return 0;
-    }
-    TextureType ReadTextureType(u32) override {
-        return TextureType::Color2D;
-    }
-    TexturePixelFormat ReadTexturePixelFormat(u32) override {
-        return TexturePixelFormat::A8B8G8R8_UNORM;
-    }
-    bool IsTexturePixelFormatInteger(u32) override {
-        return false;
-    }
-    u32 ReadViewportTransformState() override {
-        return 0;
-    }
-    u32 TextureBoundBuffer() const override {
-        return 0;
-    }
-    u32 LocalMemorySize() const override {
-        return 0;
-    }
-    u32 SharedMemorySize() const override {
-        return 0;
-    }
-    std::array<u32, 3> WorkgroupSize() const override {
-        return {1, 1, 1};
-    }
-    bool HasHLEMacroState() const override {
-        return false;
-    }
-    std::optional<ReplaceConstant> GetReplaceConstBuffer(u32, u32) override {
-        return {};
-    }
-    void Dump(u64, u64) override {}
+    u32 ReadViewportTransformState() override { return 0; }
 };
 
 

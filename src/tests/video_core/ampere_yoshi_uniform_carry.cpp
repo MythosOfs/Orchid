@@ -6,48 +6,13 @@
 #include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
 #include "shader_recompiler/frontend/ir/basic_block.h"
 #include "shader_recompiler/frontend/maxwell/translate/impl/impl.h"
+#include "tests/video_core/shader_test_environment.h"
 namespace {
 using namespace Shader;
 using Ampere::Instruction;
-class ProbeEnvironment final : public Environment {
+class ProbeEnvironment final : public Tests::FakeEnvironment {
 public:
-    u64 ReadInstruction(u32) override {
-        return 0;
-    }
-    u32 ReadCbufValue(u32, u32) override {
-        return 0;
-    }
-    TextureType ReadTextureType(u32) override {
-        return TextureType::Color2D;
-    }
-    TexturePixelFormat ReadTexturePixelFormat(u32) override {
-        return TexturePixelFormat::A8B8G8R8_UNORM;
-    }
-    bool IsTexturePixelFormatInteger(u32) override {
-        return false;
-    }
-    u32 ReadViewportTransformState() override {
-        return 0;
-    }
-    u32 TextureBoundBuffer() const override {
-        return 0;
-    }
-    u32 LocalMemorySize() const override {
-        return 0;
-    }
-    u32 SharedMemorySize() const override {
-        return 0;
-    }
-    std::array<u32, 3> WorkgroupSize() const override {
-        return {1, 1, 1};
-    }
-    bool HasHLEMacroState() const override {
-        return false;
-    }
-    std::optional<ReplaceConstant> GetReplaceConstBuffer(u32, u32) override {
-        return {};
-    }
-    void Dump(u64, u64) override {}
+    u32 ReadViewportTransformState() override { return 0; }
 };
 
 void Run(const IR::Block& block, std::array<u32, 256>& regs, std::array<bool, 7>& preds) {

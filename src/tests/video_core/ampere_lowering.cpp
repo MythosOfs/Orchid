@@ -10,6 +10,7 @@
 #include "shader_recompiler/frontend/ir/program.h"
 #include "shader_recompiler/frontend/maxwell/translate/translate.h"
 #include "shader_recompiler/ir_opt/passes.h"
+#include "tests/video_core/shader_test_environment.h"
 
 namespace {
 using Shader::Ampere::Instruction;
@@ -307,33 +308,19 @@ TEST_CASE("Hyrule Warriors TLD.LZ on a uniform mirror register lowers through a 
 }
 
 namespace {
-class LoweredEnvironment final : public Shader::Environment {
+class LoweredEnvironment final : public Tests::FakeEnvironment {
 public:
     explicit LoweredEnvironment(std::span<const u64> instructions_) : instructions{instructions_} {}
 
     u64 ReadInstruction(u32 address) override {
-        for (u32 i = 0; i < instructions.size(); ++i) {
-            if (address == 0x50 + i * 8 + ((i + 1) / 3) * 8) return instructions[i];
-        }
-        return 0;
+        return Tests::LoweredInstruction(instructions, address).value_or(0);
     }
     bool HasNativeInstructions() const override { return true; }
-    u32 ReadCbufValue(u32, u32) override { return 0; }
-    Shader::TextureType ReadTextureType(u32) override { return Shader::TextureType::Color2D; }
     Shader::TexturePixelFormat ReadTexturePixelFormat(u32) override {
         return Shader::TexturePixelFormat::R32_UINT;
     }
     bool IsTexturePixelFormatInteger(u32) override { return true; }
-    u32 TextureBoundBuffer() const override { return 0; }
-    u32 ReadViewportTransformState() override { return 1; }
-    u32 LocalMemorySize() const override { return 0; }
-    u32 SharedMemorySize() const override { return 0; }
     std::array<u32, 3> WorkgroupSize() const override { return {64, 1, 1}; }
-    bool HasHLEMacroState() const override { return false; }
-    std::optional<Shader::ReplaceConstant> GetReplaceConstBuffer(u32, u32) override {
-        return std::nullopt;
-    }
-    void Dump(u64, u64) override {}
 
 private:
     std::span<const u64> instructions;
@@ -389,7 +376,7 @@ TEST_CASE("Shadowed registers keep their values across instructions that borrow 
     program.blocks = {&block};
     program.post_order_blocks = {&block};
     const u32 last = static_cast<u32>(lowered.instructions.size() - 1);
-    Shader::Maxwell::Translate(env, &block, 0x50, 0x50 + last * 8 + ((last + 1) / 3) * 8);
+    Shader::Maxwell::Translate(env, &block, 0x50, Tests::LoweredAddress(last));
     Shader::Optimization::SsaRewritePass(program);
     Shader::Optimization::ConstantPropagationPass(env, program);
     std::vector<u32> stored;

@@ -24,6 +24,7 @@
 #include "shader_recompiler/ir_opt/passes.h"
 #include "shader_recompiler/object_pool.h"
 #include "tests/expect.h"
+#include "tests/video_core/shader_test_environment.h"
 
 namespace {
 using Shader::Ampere::Instruction;
@@ -34,60 +35,21 @@ constexpr Instruction Exit{{0x0000794d, 0, 0x03800000, 0}};
 // every third instruction), like the renderer's environment for native programs. A fragment
 // stage writing R0-R31 to its eight render targets keeps every register result alive; without
 // an output, dead code elimination would leave an empty program.
-class LoweredEnvironment final : public Shader::Environment {
+class LoweredEnvironment final : public Tests::FakeEnvironment {
 public:
     explicit LoweredEnvironment(std::span<const u64> code_) : code{code_} {
         stage = Shader::Stage::Fragment;
         sph.ps.omap.target = ~0U;
     }
     u64 ReadInstruction(u32 address) override {
-        for (u32 i = 0; i < code.size(); ++i) {
-            if (address == 0x50 + i * 8 + ((i + 1) / 3) * 8)
-                return code[i];
+        if (const auto word = Tests::LoweredInstruction(code, address)) {
+            return *word;
         }
         FAIL("Read outside the lowered program at " << address);
         return 0;
     }
-    bool HasNativeInstructions() const override {
-        return true;
-    }
-    bool IsNativeProgram() const override {
-        return true;
-    }
-    u32 ReadCbufValue(u32, u32) override {
-        return 0;
-    }
-    Shader::TextureType ReadTextureType(u32) override {
-        return Shader::TextureType::Color2D;
-    }
-    Shader::TexturePixelFormat ReadTexturePixelFormat(u32) override {
-        return Shader::TexturePixelFormat::A8B8G8R8_UNORM;
-    }
-    bool IsTexturePixelFormatInteger(u32) override {
-        return false;
-    }
-    u32 ReadViewportTransformState() override {
-        return 1;
-    }
-    u32 TextureBoundBuffer() const override {
-        return 0;
-    }
-    u32 LocalMemorySize() const override {
-        return 0;
-    }
-    u32 SharedMemorySize() const override {
-        return 0;
-    }
-    std::array<u32, 3> WorkgroupSize() const override {
-        return {1, 1, 1};
-    }
-    bool HasHLEMacroState() const override {
-        return false;
-    }
-    std::optional<Shader::ReplaceConstant> GetReplaceConstBuffer(u32, u32) override {
-        return std::nullopt;
-    }
-    void Dump(u64, u64) override {}
+    bool HasNativeInstructions() const override { return true; }
+    bool IsNativeProgram() const override { return true; }
 
 private:
     std::span<const u64> code;

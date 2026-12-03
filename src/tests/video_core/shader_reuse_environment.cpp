@@ -4,10 +4,11 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include "video_core/renderer_vulkan/vk_shader_reuse.h"
+#include "tests/video_core/shader_test_environment.h"
 
 namespace {
 // An environment that answers only what the recorder copies or forwards without asking.
-class MeshEnvironment final : public Shader::Environment {
+class MeshEnvironment final : public Tests::FakeEnvironment {
 public:
     MeshEnvironment() {
         stage = Shader::Stage::Mesh;
@@ -25,22 +26,12 @@ public:
         ++pointer_queries;
         return mapped;
     }
-    u64 ReadInstruction(u32) override { return 0; }
-    u32 ReadCbufValue(u32, u32) override { return 0; }
     Shader::TextureType ReadTextureType(u32) override { return {}; }
     Shader::TexturePixelFormat ReadTexturePixelFormat(u32) override { return {}; }
-    bool IsTexturePixelFormatInteger(u32) override { return false; }
     u32 ReadViewportTransformState() override { return 0; }
     u32 TextureBoundBuffer() const override { return 2; }
     u32 SurfaceBoundBuffer() const override { return 3; }
-    u32 LocalMemorySize() const override { return 0; }
-    u32 SharedMemorySize() const override { return 0; }
     std::array<u32, 3> WorkgroupSize() const override { return {}; }
-    bool HasHLEMacroState() const override { return false; }
-    std::optional<Shader::ReplaceConstant> GetReplaceConstBuffer(u32, u32) override {
-        return std::nullopt;
-    }
-    void Dump(u64, u64) override {}
 };
 } // Anonymous namespace
 

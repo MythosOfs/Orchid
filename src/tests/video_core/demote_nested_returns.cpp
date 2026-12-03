@@ -10,11 +10,12 @@
 #include "shader_recompiler/frontend/maxwell/structured_control_flow.h"
 #include "shader_recompiler/host_translate_info.h"
 #include "shader_recompiler/object_pool.h"
+#include "tests/video_core/shader_test_environment.h"
 
 namespace {
 namespace IR = Shader::IR;
 
-class FragmentEnvironment final : public Shader::Environment {
+class FragmentEnvironment final : public Tests::FakeEnvironment {
 public:
     explicit FragmentEnvironment(bool nested_return)
         : code{0xe33000000001000fULL,                 // @P1 KIL
@@ -26,47 +27,12 @@ public:
     }
 
     u64 ReadInstruction(u32 address) override {
-        for (size_t i = 0; i < code.size(); ++i) {
-            if (address == 0x50 + i * 8 + ((i + 1) / 3) * 8)
-                return code[i];
+        if (const auto word = Tests::LoweredInstruction(code, address)) {
+            return *word;
         }
         FAIL("Read outside fragment fixture");
         return 0;
     }
-    u32 ReadCbufValue(u32, u32) override {
-        return 0;
-    }
-    Shader::TextureType ReadTextureType(u32) override {
-        return Shader::TextureType::Color2D;
-    }
-    Shader::TexturePixelFormat ReadTexturePixelFormat(u32) override {
-        return Shader::TexturePixelFormat::A8B8G8R8_UNORM;
-    }
-    bool IsTexturePixelFormatInteger(u32) override {
-        return false;
-    }
-    u32 ReadViewportTransformState() override {
-        return 1;
-    }
-    u32 TextureBoundBuffer() const override {
-        return 0;
-    }
-    u32 LocalMemorySize() const override {
-        return 0;
-    }
-    u32 SharedMemorySize() const override {
-        return 0;
-    }
-    std::array<u32, 3> WorkgroupSize() const override {
-        return {1, 1, 1};
-    }
-    bool HasHLEMacroState() const override {
-        return false;
-    }
-    std::optional<Shader::ReplaceConstant> GetReplaceConstBuffer(u32, u32) override {
-        return std::nullopt;
-    }
-    void Dump(u64, u64) override {}
 
 private:
     std::array<u64, 4> code;

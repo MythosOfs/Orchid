@@ -8,36 +8,23 @@
 #include "shader_recompiler/frontend/ir/program.h"
 #include "shader_recompiler/host_translate_info.h"
 #include "shader_recompiler/ir_opt/passes.h"
+#include "tests/video_core/shader_test_environment.h"
 
 namespace {
 using namespace Shader;
 
 // Every bound descriptor reads as `descriptor_type`; an empty TIC entry, as seen while a scene is
 // being set up, reads as 1D.
-class DescriptorEnvironment final : public Environment {
+class DescriptorEnvironment final : public Tests::FakeEnvironment {
 public:
-    explicit DescriptorEnvironment(TextureType descriptor_type_)
+    explicit DescriptorEnvironment(Shader::TextureType descriptor_type_)
         : descriptor_type{descriptor_type_} {}
-    u64 ReadInstruction(u32) override { return 0; }
     u32 ReadCbufValue(u32, u32 offset) override { return offset; }
-    TextureType ReadTextureType(u32) override { return descriptor_type; }
-    TexturePixelFormat ReadTexturePixelFormat(u32) override {
-        return TexturePixelFormat::A8B8G8R8_UNORM;
-    }
-    bool IsTexturePixelFormatInteger(u32) override { return false; }
-    u32 ReadViewportTransformState() override { return 1; }
+    Shader::TextureType ReadTextureType(u32) override { return descriptor_type; }
     u32 TextureBoundBuffer() const override { return 2; }
-    u32 LocalMemorySize() const override { return 0; }
-    u32 SharedMemorySize() const override { return 0; }
-    std::array<u32, 3> WorkgroupSize() const override { return {1, 1, 1}; }
-    bool HasHLEMacroState() const override { return false; }
-    std::optional<ReplaceConstant> GetReplaceConstBuffer(u32, u32) override {
-        return std::nullopt;
-    }
-    void Dump(u64, u64) override {}
 
 private:
-    TextureType descriptor_type;
+    Shader::TextureType descriptor_type;
 };
 
 // Runs the texture pass over one size query on `query_handle` plus one sample (or storage image

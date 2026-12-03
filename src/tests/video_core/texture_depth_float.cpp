@@ -8,34 +8,24 @@
 #include "shader_recompiler/frontend/ir/program.h"
 #include "shader_recompiler/host_translate_info.h"
 #include "shader_recompiler/ir_opt/passes.h"
+#include "tests/video_core/shader_test_environment.h"
 
 namespace {
 using namespace Shader;
 
 // Every texture reads as an integer format, as an out-of-range TIC entry did in Ocarina of Time.
-class IntegerTextureEnvironment final : public Environment {
+class IntegerTextureEnvironment final : public Tests::FakeEnvironment {
 public:
-    u64 ReadInstruction(u32) override { return 0; }
     u32 ReadCbufValue(u32 index, u32 offset) override {
         REQUIRE(index == 2);
         REQUIRE(offset == 0x520);
         return 0x1234;
     }
-    TextureType ReadTextureType(u32) override { return TextureType::Color2D; }
-    TexturePixelFormat ReadTexturePixelFormat(u32) override {
-        return TexturePixelFormat::R16G16_UINT;
+    Shader::TexturePixelFormat ReadTexturePixelFormat(u32) override {
+        return Shader::TexturePixelFormat::R16G16_UINT;
     }
     bool IsTexturePixelFormatInteger(u32) override { return true; }
-    u32 ReadViewportTransformState() override { return 1; }
     u32 TextureBoundBuffer() const override { return 2; }
-    u32 LocalMemorySize() const override { return 0; }
-    u32 SharedMemorySize() const override { return 0; }
-    std::array<u32, 3> WorkgroupSize() const override { return {1, 1, 1}; }
-    bool HasHLEMacroState() const override { return false; }
-    std::optional<ReplaceConstant> GetReplaceConstBuffer(u32, u32) override {
-        return std::nullopt;
-    }
-    void Dump(u64, u64) override {}
 };
 } // Anonymous namespace
 

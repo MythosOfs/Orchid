@@ -10,6 +10,7 @@
 #include "shader_recompiler/frontend/maxwell/translate/translate.h"
 #include "shader_recompiler/host_translate_info.h"
 #include "shader_recompiler/ir_opt/passes.h"
+#include "tests/video_core/shader_test_environment.h"
 
 namespace {
 using Shader::Ampere::Instruction;
@@ -18,15 +19,15 @@ using Shader::Ampere::LowerToMaxwell;
 constexpr Instruction captured{{0x0400759f, 0x60000c00, 0x0010e000, 0x000fe200}};
 constexpr Instruction exit_instruction{{0x0000794d, 0, 0x03800000, 0}};
 
-class SurfaceEnvironment final : public Shader::Environment {
+class SurfaceEnvironment final : public Tests::FakeEnvironment {
 public:
     SurfaceEnvironment(std::span<const u64> instructions_, u32 binding_, u32 offset_,
                        Shader::TextureType type_ = Shader::TextureType::Color2D)
         : instructions{instructions_}, binding{binding_}, offset{offset_}, type{type_} {}
 
     u64 ReadInstruction(u32 address) override {
-        for (u32 i = 0; i < instructions.size(); ++i) {
-            if (address == 0x50 + i * 8 + ((i + 1) / 3) * 8) return instructions[i];
+        if (const auto word = Tests::LoweredInstruction(instructions, address)) {
+            return *word;
         }
         FAIL("Read outside lowered surface instructions");
         return 0;
@@ -49,15 +50,7 @@ public:
         return true;
     }
     u32 TextureBoundBuffer() const override { return binding; }
-    u32 ReadViewportTransformState() override { return 1; }
-    u32 LocalMemorySize() const override { return 0; }
-    u32 SharedMemorySize() const override { return 0; }
     std::array<u32, 3> WorkgroupSize() const override { return {64, 1, 1}; }
-    bool HasHLEMacroState() const override { return false; }
-    std::optional<Shader::ReplaceConstant> GetReplaceConstBuffer(u32, u32) override {
-        return std::nullopt;
-    }
-    void Dump(u64, u64) override {}
 
 private:
     std::span<const u64> instructions;
@@ -90,7 +83,7 @@ TEST_CASE("Ampere captured SURED lowers to a bound U32 image atomic add",
     program.blocks = {&block};
     program.post_order_blocks = {&block};
     const u32 last = static_cast<u32>(lowered.instructions.size() - 1);
-    Shader::Maxwell::Translate(env, &block, 0x50, 0x50 + last * 8 + ((last + 1) / 3) * 8);
+    Shader::Maxwell::Translate(env, &block, 0x50, Tests::LoweredAddress(last));
     Shader::Optimization::SsaRewritePass(program);
     Shader::Optimization::ConstantPropagationPass(env, program);
     Shader::HostTranslateInfo host_info;
@@ -182,7 +175,7 @@ TEST_CASE("Ampere captured Yoshi SURED OR preserves 3D coordinates and image ope
     program.blocks = {&block};
     program.post_order_blocks = {&block};
     const u32 last = static_cast<u32>(lowered.instructions.size() - 1);
-    Shader::Maxwell::Translate(env, &block, 0x50, 0x50 + last * 8 + ((last + 1) / 3) * 8);
+    Shader::Maxwell::Translate(env, &block, 0x50, Tests::LoweredAddress(last));
     Shader::Optimization::SsaRewritePass(program);
     Shader::Optimization::ConstantPropagationPass(env, program);
     Shader::HostTranslateInfo host_info;

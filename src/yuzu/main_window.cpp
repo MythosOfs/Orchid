@@ -4,14 +4,8 @@
 #include <chrono>
 #include "common/game_fps.h"
 
-// Static Qt on macOS doesn't use Vulkan
-// Other platforms do, and thus have conflicting VulkanMemoryAllocator symbols
 #include "core/launch_params.h"
 #include "core/loader/loose_directory.h"
-#if defined(QT_STATICPLUGIN) && !defined(__APPLE__)
-#undef VMA_IMPLEMENTATION
-#endif
-
 #include <boost/algorithm/string/split.hpp>
 #include "common/fs/fs_paths.h"
 #include "common/fs/path_util.h"
@@ -5768,9 +5762,4 @@ void VolumeButton::ResetMultiplier() {
 
 #ifdef main
 #undef main
-#endif
-
-#if !defined(QT_STATICPLUGIN) || defined(__APPLE__)
-#define VMA_IMPLEMENTATION 1
-#include "video_core/vulkan_common/vma.h"
 #endif

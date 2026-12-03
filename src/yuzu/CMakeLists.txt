@@ -350,6 +350,7 @@ endif()
 
 if (ENABLE_WEB_SERVICE)
     target_compile_definitions(yuzu PRIVATE ENABLE_WEB_SERVICE)
+    target_link_libraries(yuzu PRIVATE web_service)
 endif()
 
 if (YUZU_USE_QT_MULTIMEDIA)

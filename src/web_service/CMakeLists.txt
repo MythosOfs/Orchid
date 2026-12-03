@@ -11,7 +11,6 @@ add_library(web_service STATIC
     verify_user_jwt.h
     web_backend.cpp
     web_backend.h
-    web_result.h
 )
 
 create_target_directory_groups(web_service)

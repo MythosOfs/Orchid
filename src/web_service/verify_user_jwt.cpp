@@ -18,7 +18,7 @@
 #include "common/logging.h"
 #include "web_service/verify_user_jwt.h"
 #include "web_service/web_backend.h"
-#include "web_service/web_result.h"
+#include "common/web_result.h"
 
 namespace WebService {
 

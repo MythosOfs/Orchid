@@ -606,6 +606,3 @@ extern "C" void SDL_AppQuit(void *appstate, SDL_AppResult result) {
         Network::Shutdown();
     }
 }
-
-#define VMA_IMPLEMENTATION
-#include "video_core/vulkan_common/vma.h"

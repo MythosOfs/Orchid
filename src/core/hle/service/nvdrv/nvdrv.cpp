@@ -29,7 +29,7 @@
 #include "core/hle/service/nvdrv/nvmemp.h"
 #include "core/hle/service/nvnflinger/nvnflinger.h"
 #include "core/hle/service/server_manager.h"
-#include "frontend_common/firmware_manager.h"
+#include "core/hle/service/set/system_settings_server.h"
 #include "video_core/gpu.h"
 #include "video_core/nx2.h"
 
@@ -119,7 +119,7 @@ void LoopProcess(Core::System& system) {
     server_manager->RegisterNamedService("nvgem:c", std::make_shared<NVGEM_C>(system));
     server_manager->RegisterNamedService("nvgem:cd", std::make_shared<NVGEM_CD>(system));
     // +10.0.0
-    if (FirmwareManager::GetFirmwareVersion(system).first.major >= 10) {
+    if (Set::GetInstalledFirmwareVersion(system).major >= 10) {
         server_manager->RegisterNamedService("nvdbg:d", std::make_shared<NVDBG_D>(system));
     }
     ServerManager::RunServer(std::move(server_manager));

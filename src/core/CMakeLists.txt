@@ -1254,11 +1254,6 @@ target_link_libraries(core PRIVATE
 target_include_directories(core PRIVATE "${PROJECT_SOURCE_DIR}/externals/nxformat")
 target_link_libraries(core PUBLIC httplib::httplib zstd::zstd)
 
-if (ENABLE_WEB_SERVICE)
-    target_compile_definitions(core PUBLIC ENABLE_WEB_SERVICE)
-    target_link_libraries(core PUBLIC web_service)
-endif()
-
 if (HAS_NCE)
     enable_language(C ASM)
     set(CMAKE_ASM_FLAGS "${CFLAGS} -x assembler-with-cpp")

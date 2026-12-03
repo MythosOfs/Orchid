@@ -3091,7 +3091,7 @@
 1 src/web_service/verify_user_jwt.h
 11 src/web_service/web_backend.cpp
 38 src/web_service/web_backend.h
-1 src/web_service/web_result.h
+1 src/common/web_result.h
 1 src/yuzu/about_dialog.cpp
 5 src/yuzu/applets/qt_amiibo_settings.cpp
 3 src/yuzu/applets/qt_amiibo_settings.h
@@ -3177,7 +3177,7 @@
 15 src/yuzu/loading_screen.cpp
 14 src/yuzu/loading_screen.h
 44 src/yuzu/main.cpp
-240 src/yuzu/main_window.cpp
+238 src/yuzu/main_window.cpp
 74 src/yuzu/main_window.h
 13 src/yuzu/migration_worker.cpp
 12 src/yuzu/modern/game_details.cpp

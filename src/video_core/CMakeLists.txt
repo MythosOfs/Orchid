@@ -13,6 +13,10 @@ if(LIBVA_FOUND)
     list(APPEND FFmpeg_LIBRARIES ${LIBVA_LIBRARIES})
 endif()
 
+if(NOT MSVC)
+    set_source_files_properties(vulkan_common/vma.cpp PROPERTIES COMPILE_OPTIONS "-w")
+endif()
+
 add_library(video_core STATIC
     buffer_cache/buffer_base.h
     buffer_cache/buffer_cache_base.h
@@ -258,6 +262,7 @@ add_library(video_core STATIC
     vulkan_common/nsight_aftermath_tracker.cpp
     vulkan_common/aftermath_dump.h
     vulkan_common/nsight_aftermath_tracker.h
+    vulkan_common/vma.cpp
     vulkan_common/vma.h
     vulkan_common/vulkan.h
 
@@ -522,10 +527,6 @@ endif()
 
 if (ARCHITECTURE_x86_64)
     target_link_libraries(video_core PUBLIC xbyak::xbyak)
-endif()
-
-if (ARCHITECTURE_x86_64 OR ARCHITECTURE_arm64)
-    target_link_libraries(video_core PRIVATE dynarmic::dynarmic)
 endif()
 
 create_target_directory_groups(video_core)

@@ -32,6 +32,12 @@ namespace Service::Set {
 Result GetFirmwareVersionImpl(FirmwareVersionFormat& out_firmware, Core::System& system,
                               GetFirmwareVersionType type);
 
+inline FirmwareVersionFormat GetInstalledFirmwareVersion(Core::System& system) {
+    FirmwareVersionFormat firmware_data{};
+    GetFirmwareVersionImpl(firmware_data, system, GetFirmwareVersionType::Version2);
+    return firmware_data;
+}
+
 class ISystemSettingsServer final : public ServiceFramework<ISystemSettingsServer> {
 public:
     explicit ISystemSettingsServer(Core::System& system_);

@@ -45,6 +45,7 @@ add_executable(tests
     core/address_space.cpp
     core/kernel_finish_termination.cpp
     core/builtin_font_glyphs.cpp
+    core/builtin_news_markdown.cpp
     core/cheat_parser.cpp
     core/core_timing.cpp
     core/filesystem_buffer_bounds.cpp

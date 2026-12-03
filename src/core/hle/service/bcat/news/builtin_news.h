@@ -6,12 +6,15 @@
 #include "common/common_types.h"
 #include <mutex>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
 namespace Service::News {
 
 void EnsureBuiltinNewsLoaded();
+
+std::string SanitizeMarkdown(std::string_view markdown);
 
     std::vector<u8> BuildMsgpack(std::string_view title, std::string_view body,
                                  std::string_view topic_name,

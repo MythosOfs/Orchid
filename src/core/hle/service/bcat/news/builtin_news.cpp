@@ -11,9 +11,6 @@
 #include "common/fs/path_util.h"
 #include "common/logging.h"
 
-#include <boost/algorithm/string/replace.hpp>
-#include <boost/regex.hpp>
-#include <boost/regex/v5/regex_replace.hpp>
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
@@ -206,59 +203,52 @@ void WriteCachedJson(std::string_view json) {
     (void)Common::FS::WriteStringToFile(path, Common::FS::FileType::TextFile, json);
 }
 
-// idk but News App does not render Markdown or HTML, so remove some formatting.
-std::string SanitizeMarkdown(std::string_view markdown) {
+struct MarkdownMatch {
+    std::size_t end;
+    std::string_view replacement;
+};
+
+template <typename Matcher>
+std::string ReplaceMatches(std::string_view text, Matcher&& match) {
     std::string result;
-    result.reserve(markdown.size());
-
-    // our current structure for markdown is after "# Packages" remove everything.
-    std::string text{markdown};
-    if (auto pos = text.find("# Packages"); pos != std::string::npos) {
-        text = text.substr(0, pos);
+    result.reserve(text.size());
+    for (std::size_t pos = 0; pos < text.size();) {
+        if (const std::optional<MarkdownMatch> found = match(text, pos); found && found->end > pos) {
+            result += found->replacement;
+            pos = found->end;
+        } else {
+            result += text[pos++];
+        }
     }
+    return result;
+}
 
-    // Fix line endings
-    boost::replace_all(text, "\r", "");
+bool IsLineStart(std::string_view text, std::size_t pos) {
+    return pos == 0 || text[pos - 1] == '\n' || text[pos - 1] == '\f';
+}
 
-    // Remove backticks
-    boost::replace_all(text, "`", "");
+std::string ReplaceLinePrefix(std::string_view text, std::string_view prefix,
+                              std::string_view replacement) {
+    return ReplaceMatches(text, [&](std::string_view t, std::size_t pos) -> std::optional<MarkdownMatch> {
+        if (IsLineStart(t, pos) && t.substr(pos).starts_with(prefix)) {
+            return MarkdownMatch{pos + prefix.size(), replacement};
+        }
+        return std::nullopt;
+    });
+}
 
-    // Remove excessive newlines
-    static const boost::regex newlines(R"(\n\n\n+)");
-    text = boost::regex_replace(text, newlines, "\n\n");
-
-    // Remove markdown headers
-    static const boost::regex headers(R"(^#+ )");
-    text = boost::regex_replace(text, headers, "");
-
-    // Convert bullet points to something nicer
-    static const boost::regex list1(R"(^- )");
-    text = boost::regex_replace(text, list1, "• ");
-
-    static const boost::regex list2(R"(^  \* )");
-    text = boost::regex_replace(text, list2, "  • ");
-
-    // what
-    static const boost::regex list2_dash(R"(^ - )");
-    text = boost::regex_replace(text, list2_dash, "  • ");
-
-    // Convert bold/italic text into normal text
-    static const boost::regex bold(R"(\*\*(.*?)\*\*)");
-    text = boost::regex_replace(text, bold, "$1");
-
-    static const boost::regex italic(R"(\*(.*?)\*)");
-    text = boost::regex_replace(text, italic, "$1");
-
-    // Remove links and convert to normal text
-    static const boost::regex link(R"(\[([^\]]+)\]\([^)]*\))");
-    text = boost::regex_replace(text, link, "$1");
-
-    // Trim trailing whitespace/newlines
-    while (!text.empty() && (text.back() == '\n' || text.back() == ' ')) {
-        text.pop_back();
-    }
-
-    return text;
+std::string UnwrapDelimited(std::string_view text, std::string_view delimiter) {
+    return ReplaceMatches(text, [&](std::string_view t, std::size_t pos) -> std::optional<MarkdownMatch> {
+        if (!t.substr(pos).starts_with(delimiter)) {
+            return std::nullopt;
+        }
+        const std::size_t inner = pos + delimiter.size();
+        const std::size_t close = t.find(delimiter, inner);
+        if (close == std::string_view::npos) {
+            return std::nullopt;
+        }
+        return MarkdownMatch{close + delimiter.size(), t.substr(inner, close - inner)};
+    });
 }
 
 std::string FormatBody(std::string body, const std::string_view &title) {
@@ -340,6 +330,55 @@ void ImportReleases(const std::vector<Common::Net::Release> &releases) {
 }
 
 } // anonymous namespace
+
+std::string SanitizeMarkdown(std::string_view markdown) {
+    std::string text{markdown.substr(0, markdown.find("# Packages"))};
+    std::erase(text, '\r');
+    std::erase(text, '`');
+
+    text = ReplaceMatches(text, [](std::string_view t, std::size_t pos) -> std::optional<MarkdownMatch> {
+        const std::size_t run = t.find_first_not_of('\n', pos);
+        if ((run == std::string_view::npos ? t.size() : run) - pos >= 3) {
+            return MarkdownMatch{run == std::string_view::npos ? t.size() : run, "\n\n"};
+        }
+        return std::nullopt;
+    });
+    text = ReplaceMatches(text, [](std::string_view t, std::size_t pos) -> std::optional<MarkdownMatch> {
+        if (!IsLineStart(t, pos) || t[pos] != '#') {
+            return std::nullopt;
+        }
+        const std::size_t space = t.find_first_not_of('#', pos);
+        if (space == std::string_view::npos || t[space] != ' ') {
+            return std::nullopt;
+        }
+        return MarkdownMatch{space + 1, ""};
+    });
+    text = ReplaceLinePrefix(text, "- ", "• ");
+    text = ReplaceLinePrefix(text, "  * ", "  • ");
+    text = ReplaceLinePrefix(text, " - ", "  • ");
+    text = UnwrapDelimited(text, "**");
+    text = UnwrapDelimited(text, "*");
+    text = ReplaceMatches(text, [](std::string_view t, std::size_t pos) -> std::optional<MarkdownMatch> {
+        if (t[pos] != '[') {
+            return std::nullopt;
+        }
+        const std::size_t label_end = t.find(']', pos + 1);
+        if (label_end == std::string_view::npos || label_end == pos + 1 ||
+            label_end + 1 >= t.size() || t[label_end + 1] != '(') {
+            return std::nullopt;
+        }
+        const std::size_t url_end = t.find(')', label_end + 2);
+        if (url_end == std::string_view::npos) {
+            return std::nullopt;
+        }
+        return MarkdownMatch{url_end + 1, t.substr(pos + 1, label_end - pos - 1)};
+    });
+
+    while (!text.empty() && (text.back() == '\n' || text.back() == ' ')) {
+        text.pop_back();
+    }
+    return text;
+}
 
 std::vector<u8> BuildMsgpack(std::string_view title, std::string_view body,
                              std::string_view topic_name, u64 published_at,

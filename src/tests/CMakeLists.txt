@@ -283,6 +283,25 @@ target_link_libraries(tests PRIVATE common core frontend_common input_common vid
 target_include_directories(tests PRIVATE ${PROJECT_BINARY_DIR}/src/video_core/host_shaders/include)
 add_dependencies(tests host_shaders)
 
+set(PERMUTED_SHADER_DIR ${CMAKE_CURRENT_BINARY_DIR}/permuted_shaders)
+foreach(shader queries_prefix_scan_sum queries_prefix_scan_sum_nosubgroups)
+    set(source ${PROJECT_SOURCE_DIR}/src/video_core/host_shaders/${shader}.comp)
+    set(permuted ${PERMUTED_SHADER_DIR}/${shader}_permuted.comp)
+    set(header ${PERMUTED_SHADER_DIR}/${shader}_permuted_comp_spv.h)
+    string(TOUPPER ${shader}_PERMUTED_COMP_SPV variable)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${source})
+    file(READ ${source} text)
+    string(REPLACE "gl_LocalInvocationID.x" "(gl_LocalInvocationID.x ^ 1u)" text "${text}")
+    file(CONFIGURE OUTPUT ${permuted} CONTENT "${text}" @ONLY)
+    add_custom_command(
+        OUTPUT ${header}
+        COMMAND ${GLSLANGVALIDATOR} -V --variable-name ${variable} -o ${header} ${permuted}
+                --target-env spirv1.3
+        MAIN_DEPENDENCY ${permuted})
+    target_sources(tests PRIVATE ${header})
+endforeach()
+target_include_directories(tests PRIVATE ${PERMUTED_SHADER_DIR})
+
 if (ENABLE_QT)
     target_sources(tests PRIVATE qt_common/qt_config_ban_list.cpp
                                  qt_common/game_list_patch_cache.cpp

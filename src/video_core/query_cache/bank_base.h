@@ -7,6 +7,7 @@
 #include <deque>
 #include <utility>
 
+#include "common/assert.h"
 #include "common/common_types.h"
 
 namespace VideoCommon {

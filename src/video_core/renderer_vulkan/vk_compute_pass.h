@@ -145,8 +145,10 @@ public:
                                    DescriptorPool& descriptor_pool_,
                                    ComputePassDescriptorQueue& compute_pass_descriptor_queue_);
 
-    void Run(VkBuffer accumulation_buffer, VkBuffer dst_buffer, VkBuffer src_buffer,
-             size_t number_of_sums, size_t min_accumulation_limit, size_t max_accumulation_limit);
+    static constexpr size_t DISPATCH_SIZE = 2048U;
+
+    void Run(VkBuffer accumulation_buffer, VkBuffer dst_buffer, VkBuffer src_buffer, size_t first_sum,
+             size_t number_of_sums);
 
 private:
     Scheduler& scheduler;

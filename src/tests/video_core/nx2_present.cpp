@@ -159,32 +159,42 @@ std::vector<std::string> RunPresentWait(Service::Nx2PresentWait policy, bool pre
 
 }
 
+namespace {
+
+Service::Nx2PresentWait WaitForTitle(u64 program_id) {
+    return Service::ChooseNx2PresentWait(std::nullopt, [program_id] { return program_id; });
+}
+
+Service::Nx2PresentWait WaitWithOverride(const char* frames_ahead, int& program_id_reads) {
+    return Service::ChooseNx2PresentWait(Service::ParseNx2FramesAhead(frames_ahead), [&] {
+        ++program_id_reads;
+        return Settings::MarioKartWorldProgramId;
+    });
+}
+
+}
+
 TEST_CASE("Nx2 present wait runs the listed titles a frame ahead", "[nx2_video]") {
     using Service::Nx2PresentWait;
-    CHECK(Service::ChooseNx2PresentWait(nullptr, Settings::MarioKartWorldProgramId) ==
+    CHECK(WaitForTitle(Settings::MarioKartWorldProgramId) == Nx2PresentWait::PreviousFrameOnly);
+    CHECK(WaitForTitle(Settings::HyruleWarriorsAgeOfImprisonmentProgramId) ==
           Nx2PresentWait::PreviousFrameOnly);
-    CHECK(Service::ChooseNx2PresentWait(
-              nullptr, Settings::HyruleWarriorsAgeOfImprisonmentProgramId) ==
-          Nx2PresentWait::PreviousFrameOnly);
-    CHECK(Service::ChooseNx2PresentWait(nullptr, 0x0400FF500E34A001ULL) ==
-          Nx2PresentWait::PreviousFrameOnly);
-    CHECK(Service::ChooseNx2PresentWait(nullptr, 0x0400E95004038001ULL) ==
-          Nx2PresentWait::PreviousFrame);
-    CHECK(Service::ChooseNx2PresentWait(nullptr, 0x0100FF500E34A000ULL) ==
-          Nx2PresentWait::ThisFrameUnlessGpuWaits);
-    CHECK(Service::ChooseNx2PresentWait(nullptr, Settings::DonkeyKongBananzaProgramId) ==
+    CHECK(WaitForTitle(0x0400FF500E34A001ULL) == Nx2PresentWait::PreviousFrameOnly);
+    CHECK(WaitForTitle(0x0400E95004038001ULL) == Nx2PresentWait::PreviousFrame);
+    CHECK(WaitForTitle(0x0100FF500E34A000ULL) == Nx2PresentWait::ThisFrameUnlessGpuWaits);
+    CHECK(WaitForTitle(Settings::DonkeyKongBananzaProgramId) ==
           Nx2PresentWait::ThisFrameUnlessGpuWaits);
 }
 
 TEST_CASE("Nx2 present wait lets EDEN_NX2_FRAMES_AHEAD override the title", "[nx2_video]") {
     using Service::Nx2PresentWait;
-    CHECK(Service::ChooseNx2PresentWait("1", Settings::DonkeyKongBananzaProgramId) ==
-          Nx2PresentWait::PreviousFrame);
-    CHECK(Service::ChooseNx2PresentWait("1", Settings::MarioKartWorldProgramId) ==
-          Nx2PresentWait::PreviousFrame);
-    CHECK(Service::ChooseNx2PresentWait("0", Settings::HyruleWarriorsAgeOfImprisonmentProgramId) ==
-          Nx2PresentWait::ThisFrame);
-    CHECK(Service::ChooseNx2PresentWait("", 0x0400E95004038001ULL) == Nx2PresentWait::ThisFrame);
+    int program_id_reads = 0;
+    CHECK(WaitWithOverride("1", program_id_reads) == Nx2PresentWait::PreviousFrame);
+    CHECK(WaitWithOverride("0", program_id_reads) == Nx2PresentWait::ThisFrame);
+    CHECK(WaitWithOverride("", program_id_reads) == Nx2PresentWait::ThisFrame);
+    CHECK(program_id_reads == 0);
+    CHECK(WaitWithOverride(nullptr, program_id_reads) == Nx2PresentWait::PreviousFrameOnly);
+    CHECK(program_id_reads == 1);
 }
 
 TEST_CASE("Nx2 present wait orders the fence waits per policy", "[nx2_video]") {
@@ -206,6 +216,7 @@ TEST_CASE("Nx2 present picks its wait from the running title", "[nx2_video]") {
     REQUIRE(file);
     std::stringstream text;
     text << file.rdbuf();
-    CHECK(text.str().find("ChooseNx2PresentWait(frames_ahead, "
-                          "system.GetApplicationProcessProgramID())") != std::string::npos);
+    CHECK(text.str().find("ChooseNx2PresentWait(frames_ahead,\n"
+                          "                                 [this] { return "
+                          "system.GetApplicationProcessProgramID(); })") != std::string::npos);
 }

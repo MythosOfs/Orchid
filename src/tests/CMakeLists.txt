@@ -117,7 +117,7 @@ add_executable(tests
     video_core/vk_texel_buffer_range.cpp
     video_core/frag_color_components.cpp
     video_core/vk_query_result_poll.cpp
-    video_core/vk_query_cache.cpp
+    video_core/samples_streamer.cpp
     video_core/memory_tracker.cpp
     video_core/memory_manager.cpp
     video_core/buffer_cache_download.cpp

@@ -33,6 +33,9 @@ later items are in the item 24 report, not in the skip list.
   `0ad89df7dd`, MasonAlexandre/Lichii `01060f7163`, Mcm190's Eglantine `7fbe911614`.
   Reduction: the fork's three `if` chains became one policy function, so the title table and the wait
   order are tested without a running System (`[nx2_video]`, "Nx2 present wait …"), and a source guard pins the call site.
+  `EDEN_NX2_FRAMES_AHEAD` is parsed once into a policy (`ParseNx2FramesAhead`); the title's program ID
+  is read through a callback only when no override is set, and the per-wait debug log is gone (one
+  string format per present on the hot path).
 - **Texture-cache evictions without a GPU wait** (`memory_budget.h` `CollectorDownloadsDeletedImages`,
   `CollectorDeleteOrder`; `texture_cache.h` `RunGarbageCollector`). Deleting an image the GPU wrote
   first copies it back, which waits for the GPU. From the expected-memory threshold on, each such
@@ -48,7 +51,9 @@ later items are in the item 24 report, not in the skip list.
   - `0xf55`/`0xf56` (convergence-state save, set and restore around each quad shuffle): no-ops like
     BSSY/BSYNC. They write no register: listed in `no_destination`, skipped in the per-tap offset
     backward scan, allowed in the per-tap gather's control-flow proof.
-  - FSWZADD `.NDV` (bit 77): accepted and dropped; Maxwell FSWZADD has no NDV.
+  - FSWZADD `.NDV` (bit 77): copied to Maxwell FSWZADD bit 38, the NDV bit that
+    `floating_point_swizzled_add.cpp` decodes. The Maxwell translator does not implement NDV yet (it
+    logs it as stubbed), so the bit changes nothing today, but the lowered word stays faithful.
   - TEX `.NDV` (bit 77): copied to Maxwell TEX bit 35, which `texture_fetch.cpp` decodes as `ndv` and
     `FoldImageSampleImplicitLod` needs to rebuild the 3D sample's gradients. The array depth-compare
     TEX special path still requires NDV clear.
@@ -60,19 +65,43 @@ later items are in the item 24 report, not in the skip list.
   Rhys Denno's kelvenlaw/Eglantine `fca82eb4d6`, ported to Eglantine as zortos293/Eglantine
   `168924ad52`. The fork's width-function and bounded-control hunks have no counterpart here: main's
   control list at the `0x95f` cut-off already skips both markers.
-- **Samples query past a bank keeps its count** (`vk_query_cache.cpp`, `CloseCounter` calls
-  `CarryCurrentQuery`). A samples query that grows past `BANK_SIZE` slots without a reset or report
-  was reset, dropping its count. A title that reads the counter as a running total sees it fall and
-  the unsigned difference wraps to a huge count for a frame (suspected cause of Mario Kart World's
-  one-frame white haze). Now the running count is carried into the amend value, as `PresyncWrites`
-  carries it across a sync, and a new query starts, so the total keeps running and the old banks are
-  still released. EISA-IO/Lichii `1f10218dbb`. Reductions: on by default instead of the fork's
-  `EDEN_NX2_QUERY_FOLD=1` opt-in, since a reset that drops a running count is wrong for every title;
-  Orchid's one-bank threshold stays (the fork used four); `ReplicateCurrentQueryIfNeeded`'s
-  `pending_sync.empty()` check went with it, because `PresyncWrites`, its only caller before, already
-  returns early on an empty `pending_sync`, and the carry past a bank must replicate also without one.
-  Mario Kart World's haze check waits for item 170 (VRAM); the carry is covered by a source guard
-  (`[query_cache]`).
+- **Samples query past a bank keeps its count** (`query_cache/samples_streamer.h`, the
+  backend-neutral `SamplesStreamer<Backend>`; `vk_query_cache.cpp` keeps the Vulkan calls in
+  `SamplesBackend`). A samples query that grows past `BANK_SIZE` slots without a reset or report was
+  reset, dropping its count. A title that reads the counter as a running total sees it fall and the
+  unsigned difference wraps to a huge count for a frame (suspected cause of Mario Kart World's
+  one-frame white haze). EISA-IO/Lichii `1f10218dbb` (`FoldCurrentQuery`, behind
+  `EDEN_NX2_QUERY_FOLD=1`, four banks) carries the count only into the CPU amend value: a replica
+  goes to `pending_flush_queries` and its sync operation sets `amend_value`. The GPU-written report
+  (the prefix scan into `accumulation_buffer`) never sees the folded slots, so after 257 slots, a
+  fold and one more slot the guest reads 1 from the GPU write and 258 from the CPU report. Eden
+  (`vk_query_cache.cpp` at XERJ `1cd2ecd`) has no fold: `CloseCounter` (:212) only pauses, and the
+  only carry is at the end of `PresyncWrites` (:333-334, `ReplicateCurrentQueryIfNeeded` at :517
+  plus `amend_value = accumulation_value`), with the GPU accumulator cleared or scanned over the
+  whole sync window at once.
+
+  Orchid's model, on by default with the one-bank threshold: a *segment* is the life of one current
+  query, ended by a reset or a carry (the fold in `CloseCounter`, or the carry at the end of
+  `PresyncWrites`). Every report is `base + sum of its span`, where base is 0 after a reset and
+  otherwise the running total carried so far. The CPU side already works that way (report:
+  `value += amend; accumulation = value`; carry: `amend = accumulation`; reset: both 0). The GPU
+  side now matches: `pending_sync` holds reports and fold markers with the reset state at the time
+  they were made; `PresyncWrites` plans one segment per span start, copies each span into its own
+  aligned region and prefix-scans it on top of the GPU accumulator, which therefore holds the same
+  total as the CPU amend. The accumulator is cleared lazily when a segment after a reset comes up and
+  it is not already zero; a single-slot report from zero skips the scan. A report without a current
+  query copies the accumulator. Drivers that do not take GPU-written values (Qualcomm, ARM, Turnip)
+  keep the CPU-only path.
+
+  The prefix-scan shader had a race: every invocation read `accumulated_data` while the chunk's first
+  invocation wrote it; a `barrier()` after the read fixes it (the no-subgroup variant already had one).
+  Two gaps predate this change and stay: a report synced on the fence path is freed in
+  `CounterReport` while still listed in `pending_sync`, and `ResetCounter` clears the GPU accumulator
+  only when the next segment needs it. Tests (`[query_cache]`) drive the streamer with a fake backend
+  that models bank copies, the scan and the accumulator, and compare the CPU and the GPU report with
+  the number of samples counted since the last reset: the reviewer's counterexample, reports right
+  after a fold, after several folds, across a synced fold and after resets, 80 random sequences, and
+  that single-slot reports from zero share the resolve buffer without scan alignment padding.
 
 ## Consequences
 

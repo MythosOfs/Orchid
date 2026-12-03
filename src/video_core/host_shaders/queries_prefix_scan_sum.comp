@@ -84,6 +84,7 @@ uvec2 subgroupInclusiveAddUint64(uvec2 value) {
 void WriteResults(uvec2 results[LOCAL_RESULTS]) {
     const uint current_id = gl_LocalInvocationID.x;
     const uvec2 accum = accumulated_data;
+    barrier();
     for (uint i = 0; i < LOCAL_RESULTS; i++) {
         uvec2 base_data = current_id * LOCAL_RESULTS + i < min_accumulation_base ? accum : uvec2(0, 0);
         results[i] = AddUint64(results[i], base_data);

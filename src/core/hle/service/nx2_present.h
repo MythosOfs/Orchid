@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <optional>
 
 #include "common/common_types.h"
 #include "common/game_presets.h"
@@ -44,11 +45,20 @@ struct Nx2Fence {
     u32 value;
 };
 
-inline Nx2PresentWait ChooseNx2PresentWait(const char* frames_ahead, u64 program_id) {
-    if (frames_ahead != nullptr) {
-        return frames_ahead[0] == '1' ? Nx2PresentWait::PreviousFrame : Nx2PresentWait::ThisFrame;
+inline std::optional<Nx2PresentWait> ParseNx2FramesAhead(const char* frames_ahead) {
+    if (frames_ahead == nullptr) {
+        return std::nullopt;
     }
-    switch (program_id) {
+    return frames_ahead[0] == '1' ? Nx2PresentWait::PreviousFrame : Nx2PresentWait::ThisFrame;
+}
+
+template <typename ProgramId>
+Nx2PresentWait ChooseNx2PresentWait(std::optional<Nx2PresentWait> frames_ahead,
+                                    ProgramId&& program_id) {
+    if (frames_ahead) {
+        return *frames_ahead;
+    }
+    switch (program_id()) {
     case Settings::MarioKartWorldProgramId:
     case Settings::HyruleWarriorsAgeOfImprisonmentProgramId:
     case XenobladeDeSwitch2ProgramId:

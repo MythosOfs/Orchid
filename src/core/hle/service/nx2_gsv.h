@@ -1362,16 +1362,15 @@ private:
             LOG_INFO(Service, "nx2:vi2 229 present #{} token={:#x} slot={} image={}", m_presents,
                      u64{w[2]} | (u64{w[3]} << 32), w[4], w[5]);
         }
-        static const char* const frames_ahead = std::getenv("EDEN_NX2_FRAMES_AHEAD");
+        static const std::optional<Nx2PresentWait> frames_ahead =
+            ParseNx2FramesAhead(std::getenv("EDEN_NX2_FRAMES_AHEAD"));
         const auto entered = std::chrono::steady_clock::now();
         auto& syncpoints = system.Host1x().GetSyncpointManager();
         WaitForNx2Present(
-            ChooseNx2PresentWait(frames_ahead, system.GetApplicationProcessProgramID()),
+            ChooseNx2PresentWait(frames_ahead,
+                                 [this] { return system.GetApplicationProcessProgramID(); }),
             {~w[22], w[24]}, {m_previous_fence_id, m_previous_fence_value},
             [&](Nx2Fence fence, bool unless_gpu_waits) {
-                LOG_DEBUG(Service, "nx2:vi2 present #{} waits for ({}, {:#x}); now {:#x}",
-                          m_presents, fence.id, fence.value,
-                          fence.id < HostSyncpoints ? syncpoints.GetGuestSyncpointValue(fence.id) : 0U);
                 return WaitForFrame(fence.id, fence.value, unless_gpu_waits);
             },
             [&](Nx2Fence fence) {

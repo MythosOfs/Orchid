@@ -528,7 +528,7 @@ TEST_CASE("Ampere convergence-state markers lower to nothing", "[video_core][amp
     CHECK(lowered.instructions == reference.instructions);
 }
 
-TEST_CASE("Ampere FSWZADD.NDV keeps its swizzle", "[video_core][ampere]") {
+TEST_CASE("Ampere FSWZADD.NDV keeps its swizzle and its NDV bit", "[video_core][ampere]") {
     const std::array<Instruction, 2> code{{
         {{0x0c0c7822, 0x000000cc, 0x00002049, 0x001fc600}},
         EXIT,
@@ -540,6 +540,14 @@ TEST_CASE("Ampere FSWZADD.NDV keeps its swizzle", "[video_core][ampere]") {
     REQUIRE(swizzled != 0);
     CHECK(((swizzled >> 20) & 0xff) == 0x49);
     CHECK(((swizzled >> 28) & 0xff) == 0xcc);
+    CHECK(((swizzled >> 38) & 1) == 1);
+
+    auto without_ndv = code;
+    without_ndv[0].words[2] &= ~0x2000U;
+    const auto lowered_without_ndv = LowerToMaxwell(without_ndv);
+    INFO(lowered_without_ndv.error);
+    REQUIRE(static_cast<bool>(lowered_without_ndv));
+    CHECK(FindMaxwell(lowered_without_ndv, 0x50f8, 48) == (swizzled & ~(u64{1} << 38)));
 
     auto zero_b = code;
     zero_b[0].words[2] = 0x000020ff;

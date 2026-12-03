@@ -1070,8 +1070,9 @@ case 0x311: { // F2I.FTZ.U64.TRUNC, per nvdisasm: Maxwell's F2I gives 32 bits, s
                 return fail(index, "native swizzled add mode");
             // Maxwell's lane codes 1 and 2 are the other way round (1 = b-a, 2 = a-b).
             const u32 maxwell = ((swizzle & 0x55) << 1) | ((swizzle & 0xaa) >> 1);
+            const u64 ndv = u64{insn.Bits(77, 1)} << 38;
             emit(base(0x50f8000000000000ULL) | (u64{insn.Bits(24, 8)} << 8) |
-                 (u64{insn.Bits(64, 8)} << 20) | (u64{maxwell} << 28));
+                 (u64{insn.Bits(64, 8)} << 20) | (u64{maxwell} << 28) | ndv);
             break;
         }
         case 0xb6c: { // TXD 2D or ARRAY_2D, four channels; the two destination pairs anywhere.

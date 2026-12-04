@@ -149,7 +149,11 @@ foreach(c ${FFmpeg_FIND_COMPONENTS})
   if(FFmpeg_${c}_FOUND)
     list(APPEND FFmpeg_INCLUDE_DIR ${FFmpeg_INCLUDE_${c}})
     list(APPEND FFmpeg_LIBRARIES ${FFmpeg_LIBRARY_${c}})
+  endif()
+endforeach()
 
+foreach(c ${_FFmpeg_ALL_COMPONENTS})
+  if(FFmpeg_${c}_FOUND)
     add_library(FFmpeg::${c} IMPORTED UNKNOWN)
     set_target_properties(FFmpeg::${c} PROPERTIES
       IMPORTED_LOCATION ${FFmpeg_LIBRARY_${c}}

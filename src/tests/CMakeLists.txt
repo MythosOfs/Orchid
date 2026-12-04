@@ -328,6 +328,14 @@ add_test(NAME tests COMMAND tests)
 add_test(NAME service_auto_stub COMMAND tests "[service]")
 add_test(NAME kernel_finish_termination COMMAND tests "[finish_termination]")
 set_tests_properties(kernel_finish_termination PROPERTIES TIMEOUT 15)
+if (NOT YUZU_STATIC_ROOM AND NOT (YUZU_USE_BUNDLED_FFMPEG OR YUZU_USE_EXTERNAL_FFMPEG))
+    add_test(NAME find_ffmpeg_single_component
+        COMMAND ${CMAKE_CTEST_COMMAND} --build-and-test
+            ${CMAKE_CURRENT_SOURCE_DIR}/cmake/find_ffmpeg_component
+            ${CMAKE_CURRENT_BINARY_DIR}/find_ffmpeg_component
+            --build-generator ${CMAKE_GENERATOR}
+            --build-options -DORCHID_FIND_MODULE_DIR=${PROJECT_SOURCE_DIR}/CMakeModules/find)
+endif()
 foreach(keys_test eticket keyblob nax keys_file)
     add_test(NAME crypto_${keys_test} COMMAND tests "[${keys_test}]")
 endforeach()

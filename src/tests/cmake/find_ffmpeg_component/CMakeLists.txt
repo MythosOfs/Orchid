@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: Copyright 2026 Orchid Emulator Project
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+cmake_minimum_required(VERSION 3.22)
+project(find_ffmpeg_component C)
+
+list(PREPEND CMAKE_MODULE_PATH "${ORCHID_FIND_MODULE_DIR}")
+find_package(FFmpeg REQUIRED COMPONENTS avcodec)
+
+if (NOT FFmpeg_LIBRARIES STREQUAL FFmpeg_LIBRARY_avcodec)
+    message(FATAL_ERROR "FFmpeg_LIBRARIES has more than avcodec: ${FFmpeg_LIBRARIES}")
+endif()
+
+add_executable(find_ffmpeg_component main.c)
+target_link_libraries(find_ffmpeg_component PRIVATE FFmpeg::avcodec)

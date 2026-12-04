@@ -1,9 +1,5 @@
 # Tools
 
-## Third-Party
-
-- [CPMUtil Scripts](./cpm)
-
 ## Binaries
 
 - `maxwell-spirv`: Converts Maxwell shaders (dumped from `.ash` files) into SPIR-V code (emitted into STDOUT).

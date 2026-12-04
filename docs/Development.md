@@ -26,14 +26,14 @@ For more information on the license header script, run `.ci/license-header.sh -h
 
 ## Pull Requests
 
-Pull requests are only to be merged by core developers when properly tested and discussions conclude on Discord or other communication channels. Labels are recommended but not required. Example titles:
+Pull requests are only to be merged by core developers when properly tested and discussions conclude on Discord or other communication channels. Labels are recommended but not required. Example titles use the `namespace: description` format.
 
 ```txt
-[cmake] refactor: CPM over submodules
-[desktop] feat: implement firmware install from ZIP
-[hle] stub fw20 functions
-[core] test: raise maximum CPU cores to 6
-[cmake, core] Unbreak FreeBSD Building Process
+cmake: refactor CPM over submodules
+desktop: implement firmware install from ZIP
+hle: stub fw20 functions
+core: test raising the maximum CPU cores to 6
+cmake, core: fix FreeBSD builds
 ```
 
 - The level of namespacing is generally left to the committer's choice.
@@ -48,7 +48,7 @@ Pull requests are only to be merged by core developers when properly tested and 
 When adding new settings, use `tr("Setting:")` if the setting is meant to be a field, otherwise use `tr("Setting")` if the setting is meant to be a Yes/No or checkmark type of setting, see [this short style guide](https://learn.microsoft.com/en-us/style-guide/punctuation/colons#in-ui).
 
 - The majority of software must work with the default option selected for such setting. Unless the setting significantly degrades performance.
-- Keep debugging off by default in settings that fall outside the C++ check, such as numeric settings.
+- The C++ check covers `bool` debug settings. Keep numeric and other debug settings off by default too.
 - Provide reasonable bounds (for example, a setting controlling the amount of VRAM should never be 0).
 - The description of the setting must be short and concise, if the setting "does a lot of things" consider splitting the setting into multiple if possible.
 - Try to avoid excessive/redundant explainations "recommended for most users and games" can just be "(recommended)".

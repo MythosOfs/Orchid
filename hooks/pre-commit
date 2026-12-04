@@ -11,7 +11,8 @@ paths_to_check="src/ CMakeLists.txt"
 if ! git -c core.whitespace=tab-in-indent,trailing-space diff --cached --check -- $paths_to_check ; then
     cat<<EOF
 Error: This commit would contain trailing spaces or tabs, which is against this repo's policy.
-Please correct those issues before committing. (Use 'git diff --check' for more details)
+Please correct those issues before committing. For details, run:
+git -c core.whitespace=tab-in-indent,trailing-space diff --cached --check -- $paths_to_check
 If you know what you are doing, you can try 'git commit --no-verify' to bypass the check
 EOF
     exit 1

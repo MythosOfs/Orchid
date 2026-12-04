@@ -12,7 +12,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - env:
+      - name: Check PR title namespace
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
-        run: ./tools/check-agent.sh --pr-title "$PR_TITLE"
+        run: ./tools/check-agent.sh --pr-title="$PR_TITLE" --pr-number="$PR_NUMBER"
       - run: python3 -B tools/code-policy.py

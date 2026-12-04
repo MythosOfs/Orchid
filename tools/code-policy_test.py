@@ -33,18 +33,19 @@ def main():
         run(0, "git", "-C", temporary, "add", "src")
         run(0, *lint)
 
-        for rule, violation in (
-            ("branch hint", "if (true) [[likely]] {}"),
-            ("recursive mutex", "std /* gap */ :: recursive_mutex m;"),
-            ("recursive mutex", "std::recursive_timed_mutex m;"),
-            ("enabled debug default", 'Setting<bool> trace{linkage, true, "trace", Category::Debugging};'),
-            ("enabled debug default",
+        for rule, advice, violation in (
+            ("branch hint", "profile-guided optimization", "if (true) [[likely]] {}"),
+            ("recursive mutex", "recursive lock overhead", "std /* gap */ :: recursive_mutex m;"),
+            ("recursive mutex", "recursive lock overhead", "std::recursive_timed_mutex m;"),
+            ("enabled debug default", "Set the default to false",
+             'Setting<bool> trace{linkage, true, "trace", Category::Debugging};'),
+            ("enabled debug default", "Set the default to false",
              'SwitchableSetting<bool> trace(linkage, true, "trace", Category::RendererDebug);'),
         ):
             source.write_text(violation + "\n")
             diagnostic = run(1, *lint)
-            if rule not in diagnostic:
-                raise SystemExit(f"Expected {rule} diagnostic, got {diagnostic}")
+            if rule not in diagnostic or advice not in diagnostic:
+                raise SystemExit(f"Expected {rule} diagnostic with advice, got {diagnostic}")
             print(f"code-policy: exit 1, {diagnostic}")
             run(1, *lint, "--ratchet")
 
@@ -84,13 +85,57 @@ def main():
         run(0, *staged_hook)
         print("code-policy: pre-commit rejects the staged violation and accepts an unstaged one")
 
-        run(1, *lint, "--pr-title", "Fix build")
-        run(1, *lint, "--pr-title", "[cmake, ] Fix build")
-        run(1, *lint, "--pr-title", "[cmake]")
-        run(1, *lint, "--pr-title", "[cmake, core, ui, nx2] Fix build")
-        run(0, *lint, "--pr-title", "[cmake, core] Fix host build")
-        run(0, *lint, "--pr-title", "[cmake, core, ui] Fix host build")
-        run(0, *lint, "--pr-title", "[cmake] refactor: CPM")
+        alternate.write_text("")
+        source.write_text("\tint value;\n")
+        agent_check = root / "tools/check-agent.sh"
+        shutil.copy2(tools / agent_check.name, agent_check)
+        diagnostic = run(2, str(agent_check))
+        if "tab in indent" not in diagnostic:
+            raise SystemExit(diagnostic)
+        run(0, *add)
+        diagnostic = run(1, *staged_hook)
+        if "tab in indent" not in diagnostic or (
+            "git -c core.whitespace=tab-in-indent,trailing-space diff --cached --check" not in diagnostic
+        ):
+            raise SystemExit(diagnostic)
+        run(1, "git", "-C", temporary, "config", "--local", "--get", "core.whitespace")
+        source.write_text("    int value;\n")
+        run(0, *add)
+        run(0, *staged_hook)
+        print("code-policy: local and staged checks reject tab indentation without changing Git config")
+
+        for title in (
+            "Fix build",
+            ": Fix build",
+            "core : Fix build",
+            "core: ",
+            "core:Fix build",
+            "core:\nFix build",
+            "cmake, core, ui, nx2: Fix build",
+            "[cmake, ] Fix build",
+            "[cmake]",
+            "[cmake, core, ui, nx2] Fix build",
+        ):
+            run(1, str(agent_check), "--pr-title", title)
+        for title in (
+            "core: Fix build",
+            "tools/nx2: Fix cache_bench",
+            "nx2:vi2: Pace buffer releases",
+            "New design: Keep window sizes",
+            "qt_common, lichii: Share translations",
+            "cmake, core, ui: Fix host build",
+            "[cmake, core] Fix host build",
+            "[cmake, core, ui] Fix host build",
+            "[cmake] refactor: CPM",
+        ):
+            run(0, str(agent_check), "--pr-title", title)
+
+        legacy_title = "Cap room ENet datagrams at 1200 bytes"
+        run(0, str(agent_check), "--pr-title", legacy_title, "--pr-number", "2850")
+        run(1, str(agent_check), "--pr-title", legacy_title, "--pr-number", "2901")
+        run(1, str(agent_check), "--pr-title", legacy_title + "!", "--pr-number", "2850")
+        run(1, str(agent_check), "--pr-title", legacy_title)
+        print("code-policy: grandfathering requires the original PR number and unchanged title")
     print("code-policy: malformed PR titles exit 1, valid titles exit 0")
     print("code-policy: clean and legacy C++ fixtures exit 0")
 

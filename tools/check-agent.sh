@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 if [ "$#" -gt 0 ]; then
     exec python3 -B tools/code-policy.py "$@"
 fi
-git diff --check
+git -c core.whitespace=tab-in-indent,trailing-space diff --check
 ./hooks/pre-commit
 python3 tools/comments.py check
 python3 -B tools/code-policy.py

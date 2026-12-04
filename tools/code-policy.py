@@ -35,8 +35,14 @@ RULES = {
     ),
 }
 NAMESPACE_WORD = r"(?:\w[\w./#-]*|#[0-9]+)"
-NAMESPACE = rf"{NAMESPACE_WORD}(?:[ :]{NAMESPACE_WORD})*"
-BRACKET_NAMESPACE = r"[\w./:#-]+"
+FORK_SCAN_NAMESPACE = (
+    r"Fork scan (?:#[0-9]+(?: batch [0-9]+)?|after v[0-9]+\.[0-9]+\.[0-9]+)"
+)
+NAMESPACE = (
+    rf"(?:{NAMESPACE_WORD}(?::{NAMESPACE_WORD})*|{FORK_SCAN_NAMESPACE}"
+    r"|Boot inputs|Kirby Switch 2 Edition|Port fork fixes|buffer cache)"
+)
+BRACKET_NAMESPACE = r"[\w./:-]+"
 PR_TITLE = re.compile(
     rf"(?:{NAMESPACE}(?:, *{NAMESPACE}){{0,2}}: +"
     rf"|\[{BRACKET_NAMESPACE}(?:, *{BRACKET_NAMESPACE}){{0,2}}\] +)"

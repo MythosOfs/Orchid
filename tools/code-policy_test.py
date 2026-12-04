@@ -141,6 +141,8 @@ def main():
 
         hook = root / "pre-commit"
         shutil.copyfile(tools.parent / "hooks/pre-commit", hook)
+        (root / "tools/checks").mkdir()
+        shutil.copyfile(tools / "checks/code-policy.sh", root / "tools/checks/code-policy.sh")
         (root / "tools/comment-baseline.txt").touch()
         staged_hook = ("git", "-C", temporary, "-c", f"core.hooksPath={root}", "hook", "run", "pre-commit")
         hook.chmod(0o755)
@@ -175,6 +177,8 @@ def main():
 
         for title in (
             "Fix build",
+            "Fix the crash: in Kirby",
+            "Fork scan #oops: Port GPU queue fixes",
             ": Fix build",
             "core : Fix build",
             "core: ",
@@ -184,13 +188,13 @@ def main():
             "[cmake, ] Fix build",
             "[cmake]",
             "[cmake, core, ui, nx2] Fix build",
+            "[#1] Fix build",
         ):
             run(1, str(agent_check), "--pr-title", title)
         for title in (
             "core: Fix build",
             "tools/nx2: Fix cache_bench",
             "nx2:vi2: Pace buffer releases",
-            "New design: Keep window sizes",
             "Fork scan #175: Port GPU queue fixes",
             "qt_common, lichii: Share translations",
             "cmake, core, ui: Fix host build",

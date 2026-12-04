@@ -32,6 +32,8 @@ if [ -f tools/comments.py ]; then
     python3 tools/comments.py check --staged
 fi
 
-if [ -f tools/code-policy.py ]; then
-    python3 -B tools/code-policy.py --staged
-fi
+# Fast repository rules (no build): one script per rule.
+for check in tools/checks/*.sh; do
+    [ -e "$check" ] || continue
+    sh "$check"
+done

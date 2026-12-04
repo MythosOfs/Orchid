@@ -337,7 +337,9 @@ if (NOT YUZU_STATIC_ROOM AND NOT (YUZU_USE_BUNDLED_FFMPEG OR YUZU_USE_EXTERNAL_F
             ${CMAKE_CURRENT_SOURCE_DIR}/cmake/find_ffmpeg_component
             ${CMAKE_CURRENT_BINARY_DIR}/find_ffmpeg_component
             --build-generator ${CMAKE_GENERATOR}
-            --build-options -DORCHID_FIND_MODULE_DIR=${PROJECT_SOURCE_DIR}/CMakeModules/find)
+            --build-options -DORCHID_FIND_MODULE_DIR=${PROJECT_SOURCE_DIR}/CMakeModules/find
+                "-DFFMPEG_DIR=${FFMPEG_DIR}"
+                "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}")
 endif()
 foreach(keys_test eticket keyblob nax keys_file)
     add_test(NAME crypto_${keys_test} COMMAND tests "[${keys_test}]")

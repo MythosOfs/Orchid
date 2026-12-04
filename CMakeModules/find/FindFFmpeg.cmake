@@ -145,6 +145,8 @@ foreach(c ${_FFmpeg_ALL_COMPONENTS})
   find_ffmpeg(${c})
 endforeach()
 
+set(FFmpeg_INCLUDE_DIR "")
+set(FFmpeg_LIBRARIES "")
 foreach(c ${FFmpeg_FIND_COMPONENTS})
   if(FFmpeg_${c}_FOUND)
     list(APPEND FFmpeg_INCLUDE_DIR ${FFmpeg_INCLUDE_${c}})
@@ -153,7 +155,7 @@ foreach(c ${FFmpeg_FIND_COMPONENTS})
 endforeach()
 
 foreach(c ${_FFmpeg_ALL_COMPONENTS})
-  if(FFmpeg_${c}_FOUND)
+  if(FFmpeg_${c}_FOUND AND NOT TARGET FFmpeg::${c})
     add_library(FFmpeg::${c} IMPORTED UNKNOWN)
     set_target_properties(FFmpeg::${c} PROPERTIES
       IMPORTED_LOCATION ${FFmpeg_LIBRARY_${c}}

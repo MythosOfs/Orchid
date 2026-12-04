@@ -107,6 +107,11 @@ jobs:
             build/tests/bin/tests.exe "[$tag]" --reporter console --durations yes || exit 1
           done
 
+      - name: Run the GDB stop reply test with its CTest timeout
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: ctest --test-dir build/tests -R '^debugger_stop_reply$' --no-tests=error --output-on-failure
+
       - name: Run dynarmic tests
         shell: bash
         run: build/tests/bin/dynarmic_tests.exe --durations yes

@@ -53,6 +53,14 @@ void Block::AddBranch(Block* block) {
     block->imm_predecessors.push_back(this);
 }
 
+void Block::MoveSuccessorsTo(Block* block) {
+    for (Block* const successor : imm_successors) {
+        std::ranges::replace(successor->imm_predecessors, this, block);
+    }
+    block->imm_successors = std::move(imm_successors);
+    imm_successors.clear();
+}
+
 static std::string BlockToIndex(const std::map<const Block*, size_t>& block_to_index,
                                 Block* block) {
     if (const auto it{block_to_index.find(block)}; it != block_to_index.end()) {

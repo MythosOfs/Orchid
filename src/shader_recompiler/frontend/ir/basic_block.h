@@ -51,6 +51,7 @@ public:
 
     /// Adds a new branch to this basic block.
     void AddBranch(Block* block);
+    void MoveSuccessorsTo(Block* block);
 
     /// Gets a mutable reference to the instruction list for this basic block.
     [[nodiscard]] InstructionList& Instructions() noexcept {

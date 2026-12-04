@@ -23,6 +23,9 @@ TEST_CASE("Settings: stored renderer backends load as Vulkan or Null", "[setting
                                            StoredBackend{"-1", Settings::RendererBackend::Vulkan},
                                            StoredBackend{"99", Settings::RendererBackend::Vulkan},
                                            StoredBackend{"abc", Settings::RendererBackend::Vulkan},
+                                           StoredBackend{"4294967298", Settings::RendererBackend::Vulkan},
+                                           StoredBackend{"2junk", Settings::RendererBackend::Vulkan},
+                                           StoredBackend{"1junk", Settings::RendererBackend::Vulkan},
                                            StoredBackend{"", Settings::RendererBackend::Vulkan});
     CAPTURE(stored);
     const auto per_game = GENERATE(false, true);
@@ -41,4 +44,13 @@ TEST_CASE("Settings: stored renderer backends load as Vulkan or Null", "[setting
     if (per_game) {
         CHECK(backend.GetValue(true) == Settings::RendererBackend::Null);
     }
+}
+
+TEST_CASE("Settings: other enum settings keep clamping stored values", "[settings]") {
+    auto values = std::make_unique<Settings::Values>();
+    auto& vsync = values->vsync_mode;
+    vsync.LoadString("99");
+    CHECK(vsync.GetValue() == Settings::VSyncMode::FifoRelaxed);
+    vsync.LoadString("0");
+    CHECK(vsync.GetValue() == Settings::VSyncMode::Immediate);
 }

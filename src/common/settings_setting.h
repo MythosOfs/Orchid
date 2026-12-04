@@ -204,12 +204,8 @@ public:
                 this->SetValue(input == "true");
             } else if constexpr (std::is_same_v<Type, float>) {
                 this->SetValue(std::stof(input));
-            } else if constexpr (std::is_enum_v<Type>) {
-                const auto loaded = Type(std::stoll(input));
-                const auto known = EnumMetadata<Type>::Canonicalizations();
-                const bool is_known = std::ranges::any_of(
-                    known, [loaded](const auto& entry) { return entry.second == loaded; });
-                this->SetValue(is_known ? loaded : this->GetDefault());
+            } else if constexpr (std::is_same_v<Type, RendererBackend>) {
+                this->SetValue(ParseStoredRendererBackend(input).value_or(this->GetDefault()));
             } else {
                 this->SetValue(Type(std::stoll(input)));
             }

@@ -86,6 +86,16 @@ SWITCHABLE(ConfirmStop, true);
 
 Values values;
 
+std::optional<RendererBackend> ParseStoredRendererBackend(std::string_view stored) {
+    if (stored == "1") {
+        return RendererBackend::Vulkan;
+    }
+    if (stored == "2") {
+        return RendererBackend::Null;
+    }
+    return std::nullopt;
+}
+
 std::string GetTimeZoneString(TimeZone time_zone) {
     const auto time_zone_index = static_cast<std::size_t>(time_zone);
     ASSERT(time_zone_index < Common::TimeZone::GetTimeZoneStrings().size());

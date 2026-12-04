@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -151,6 +152,7 @@ template<>
 inline RendererBackend EnumMetadata<RendererBackend>::GetLast() {
     return RendererBackend::Null;
 }
+std::optional<RendererBackend> ParseStoredRendererBackend(std::string_view stored);
 ENUM(GpuAccuracy, Low, High);
 ENUM(DmaAccuracy, Default, Unsafe, Safe);
 ENUM(GpuFenceBehavior, Default, Immediate, Balanced, Accurate);

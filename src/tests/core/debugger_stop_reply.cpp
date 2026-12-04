@@ -19,17 +19,7 @@
 #include "core/hle/kernel/kernel.h"
 #include "tests/core/system_test_context.h"
 
-namespace {
-
 using boost::asio::ip::tcp;
-
-u16 FreeLoopbackPort() {
-    boost::asio::io_context io;
-    tcp::acceptor probe{io, tcp::endpoint{boost::asio::ip::address_v4::loopback(), 0}};
-    return probe.local_endpoint().port();
-}
-
-}
 
 TEST_CASE("An emulated stop reaches the connected GDB client as a stop reply",
           "[.][core][debugger_stop_reply]") {
@@ -68,8 +58,9 @@ TEST_CASE("An emulated stop reaches the connected GDB client as a stop reply",
     reservation.Commit();
     Kernel::KThread::Register(kernel, thread);
 
-    const u16 port = FreeLoopbackPort();
-    Core::Debugger debugger{system, port};
+    Core::Debugger debugger{system, 0};
+    const u16 port = debugger.Port();
+    REQUIRE(port != 0);
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
     boost::asio::io_context client_io;

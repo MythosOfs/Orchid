@@ -26,6 +26,8 @@ public:
     explicit Debugger(Core::System& system, u16 server_port);
     ~Debugger();
 
+    u16 Port() const;
+
     /**
      * Notify the debugger that the given thread is stopped
      * (due to a breakpoint, or due to stopping after a successful step).

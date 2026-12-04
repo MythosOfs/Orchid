@@ -122,22 +122,24 @@ public:
         return state->active_thread.GetPointerUnsafe();
     }
 
+    u16 Port() const {
+        return acceptor->local_endpoint().port();
+    }
+
 private:
     void InitializeServer(u16 port) {
         using boost::asio::ip::tcp;
 
         LOG_INFO(Debug_GDBStub, "Starting server on port {}...", port);
 
+        acceptor.emplace(io_context, tcp::endpoint{boost::asio::ip::address_v4::any(), port});
+
         // Run the connection thread.
-        connection_thread = std::jthread([&, port](std::stop_token stop_token) {
+        connection_thread = std::jthread([&](std::stop_token stop_token) {
             Common::SetCurrentThreadName("Debugger");
 
             try {
-                // Initialize the listening socket and accept a new client.
-                tcp::endpoint endpoint{boost::asio::ip::address_v4::any(), port};
-                tcp::acceptor acceptor{io_context, endpoint};
-
-                AsyncAccept(acceptor, [&](auto&& peer) { AcceptConnection(std::move(peer)); });
+                AsyncAccept(*acceptor, [&](auto&& peer) { AcceptConnection(std::move(peer)); });
 
                 while (!stop_token.stop_requested() && io_context.run()) {
                 }
@@ -338,6 +340,7 @@ private:
     std::unique_ptr<DebuggerFrontend> frontend;
 
     boost::asio::io_context io_context;
+    std::optional<boost::asio::ip::tcp::acceptor> acceptor;
     std::jthread connection_thread;
     std::mutex connection_lock;
 
@@ -373,6 +376,10 @@ Debugger::Debugger(Core::System& system, u16 port) {
 }
 
 Debugger::~Debugger() = default;
+
+u16 Debugger::Port() const {
+    return impl ? impl->Port() : 0;
+}
 
 bool Debugger::NotifyThreadStopped(Kernel::KThread* thread) {
     return impl && impl->SignalDebugger(SignalInfo{SignalType::Stopped, thread, nullptr});

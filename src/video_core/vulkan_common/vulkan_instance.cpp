@@ -165,4 +165,15 @@ vk::Instance CreateInstance(const Common::DynamicLibrary& library, vk::InstanceD
     return instance;
 }
 
+bool CanCreateInstance(const Common::DynamicLibrary& library) {
+    try {
+        vk::InstanceDispatch dld;
+        void(CreateInstance(library, dld, VK_API_VERSION_1_1));
+        return true;
+    } catch (const vk::Exception& exception) {
+        LOG_ERROR(Render_Vulkan, "Vulkan initialization failed: {}", exception.what());
+        return false;
+    }
+}
+
 } // namespace Vulkan

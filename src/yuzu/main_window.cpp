@@ -398,7 +398,6 @@ MainWindow::MainWindow(bool has_broken_vulkan)
 
     UISettings::RestoreWindowState(config);
 
-    LoadTranslation();
     FrontendCommon::GenerateSettings();
 
     setAcceptDrops(true);
@@ -478,9 +477,7 @@ MainWindow::MainWindow(bool has_broken_vulkan)
 
         QMessageBox::warning(this, tr("Broken Vulkan Installation Detected"),
                              tr("Vulkan initialization failed during boot."));
-        Settings::values.renderer_backend = Settings::RendererBackend::Null;
 
-        UpdateAPIText();
         renderer_status_button->setDisabled(true);
         renderer_status_button->setChecked(false);
     } else {
@@ -1810,6 +1807,17 @@ bool MainWindow::LoadROM(const QString& filename, Service::AM::FrontendAppletPar
     // Shutdown previous session if the emu thread is still active...
     if (QtCommon::emu_thread != nullptr)
         ShutdownGame();
+
+    if (UISettings::values.has_broken_vulkan &&
+        Settings::values.renderer_backend.GetValue() == Settings::RendererBackend::Vulkan) {
+        LOG_CRITICAL(Frontend, "Refusing a Vulkan game start: Vulkan failed the startup probe");
+        QMessageBox::critical(this, tr("Vulkan is not available"),
+                              tr("Vulkan failed to initialize when Orchid started, so games "
+                                 "cannot run with Vulkan. Update or repair the GPU driver and "
+                                 "restart Orchid, or choose the Null renderer under "
+                                 "Configure > Graphics."));
+        return false;
+    }
 
     if (!render_window->InitRenderTarget())
         return false;

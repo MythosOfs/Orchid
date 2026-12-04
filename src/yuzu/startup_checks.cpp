@@ -21,33 +21,30 @@
 #include <unistd.h>
 #endif
 
+#include <cstdlib>
+#include <optional>
 #include <fmt/core.h>
 #include "video_core/vulkan_common/vulkan_instance.h"
 #include "video_core/vulkan_common/vulkan_library.h"
 #include "yuzu/startup_checks.h"
 
-void CheckVulkan() {
-    // Just start the Vulkan loader, this will crash if something is wrong
-    try {
-        Vulkan::vk::InstanceDispatch dld;
-        const auto library = Vulkan::OpenLibrary();
-        const Vulkan::vk::Instance instance =
-            Vulkan::CreateInstance(*library, dld, VK_API_VERSION_1_1);
-
-    } catch (const Vulkan::vk::Exception& exception) {
-        fmt::print(stderr, "Failed to initialize Vulkan: {}\n", exception.what());
+bool CheckVulkan() {
+    const auto library = Vulkan::OpenLibrary();
+    if (!Vulkan::CanCreateInstance(*library)) {
+        fmt::print(stderr, "Failed to initialize Vulkan\n");
+        return false;
     }
+    return true;
 }
 
-bool CheckEnvVars(bool* is_child) {
+std::optional<int> CheckEnvVars(bool* is_child) {
 #ifdef _WIN32
     // Check environment variable to see if we are the child
     char variable_contents[8];
     const DWORD startup_check_var =
         GetEnvironmentVariableA(STARTUP_CHECK_ENV_VAR, variable_contents, 8);
     if (startup_check_var > 0 && std::strncmp(variable_contents, ENV_VAR_ENABLED_TEXT, 8) == 0) {
-        CheckVulkan();
-        return true;
+        return CheckVulkan() ? EXIT_SUCCESS : EXIT_FAILURE;
     }
 
     // Don't perform startup checks if we are a child process
@@ -55,21 +52,20 @@ bool CheckEnvVars(bool* is_child) {
     const DWORD is_child_len = GetEnvironmentVariableA(IS_CHILD_ENV_VAR, is_child_s, 8);
     if (is_child_len > 0 && std::strncmp(is_child_s, ENV_VAR_ENABLED_TEXT, 8) == 0) {
         *is_child = true;
-        return false;
+        return std::nullopt;
     } else if (!SetEnvironmentVariableA(IS_CHILD_ENV_VAR, ENV_VAR_ENABLED_TEXT)) {
         fmt::print(stderr, "SetEnvironmentVariableA failed to set {} with error {}\n",
                    IS_CHILD_ENV_VAR, GetLastError());
-        return true;
+        return EXIT_SUCCESS;
     }
 #else
     const char* startup_check_var = getenv(STARTUP_CHECK_ENV_VAR);
     if (startup_check_var != nullptr &&
         std::strncmp(startup_check_var, ENV_VAR_ENABLED_TEXT, 8) == 0) {
-        CheckVulkan();
-        return true;
+        return CheckVulkan() ? EXIT_SUCCESS : EXIT_FAILURE;
     }
 #endif
-    return false;
+    return std::nullopt;
 }
 
 bool StartupChecks(const char* arg0, bool* has_broken_vulkan, bool perform_vulkan_check) {

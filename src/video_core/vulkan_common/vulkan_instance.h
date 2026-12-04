@@ -27,4 +27,6 @@ namespace Vulkan {
     Core::Frontend::WindowSystemType window_type = Core::Frontend::WindowSystemType::Headless,
     bool enable_validation = false);
 
+[[nodiscard]] bool CanCreateInstance(const Common::DynamicLibrary& library);
+
 } // namespace Vulkan

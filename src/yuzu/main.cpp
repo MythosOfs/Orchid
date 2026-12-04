@@ -239,8 +239,8 @@ int main(int argc, char* argv[]) {
 
     bool has_broken_vulkan = false;
     bool is_child = false;
-    if (CheckEnvVars(&is_child)) {
-        return 0;
+    if (const auto probe_exit_code = CheckEnvVars(&is_child)) {
+        return *probe_exit_code;
     }
 
     if (StartupChecks(argv[0], &has_broken_vulkan,

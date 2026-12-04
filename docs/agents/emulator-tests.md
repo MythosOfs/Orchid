@@ -1,6 +1,6 @@
 # Emulator tests: harness, gameplay gate, performance, sound
 
-Detail for [AGENTS.md](../../AGENTS.md#emulator-tests-on-the-test-host-run-by-the-agent); every rule there applies here too.
+Detail for [AGENTS.md](../../AGENTS.md#emulator-tests-on-the-rdna4-test-host); every rule there applies here too.
 
 ## Harness facts every test brief relies on (`orchid` MCP)
 
@@ -52,10 +52,6 @@ Detail for [AGENTS.md](../../AGENTS.md#emulator-tests-on-the-test-host-run-by-th
   `queue_s=240` waits for the GPU test lock instead of failing while another agent tests (call
   again if it is still held); the
   error names the holder. A session unused for 15 minutes is stopped to free the lock.
-- More `boot` options: `settings={"use_docked_mode":"1"}` overrides `qt-config.ini` keys for one
-  run (no extra snapshot needed); `audio=True` records the sound (see "Sound checks" below).
-  `boot_ui` opens the frontend without a game; drive it with `click`, `hotkey`, `type_text`.
-  `seed_import` makes a snapshot from the maintainer's saves (and settings) or raw save files.
 - Judging a run: `health` (ok / stalled / device_lost / gpu_reset / exited; "alive" alone does not
   tell a hang from a running game), `summary` (frame times, log errors, and which error groups are
   new against the baseline of that game and route), `clip` (a few seconds as one sheet of frames,
@@ -87,17 +83,13 @@ Detail for [AGENTS.md](../../AGENTS.md#emulator-tests-on-the-test-host-run-by-th
   one). A running MCP server keeps the code it started with; changes reach a session only after
   its restart. After changing it: `uv run --script selftest.py` (no emulator needed), then
   `uv run --script livetest.py <binary> core` (real boot; more tests in its header).
-- Its `state/` cleans itself at every boot (`cleanup`): profile clones of runs after 2 days, whole
-  runs and bundles after 14 days. Screenshots, logs and frame times of a run stay until then.
-
 ## Gameplay gate: only before a release
 
 Before starting a release build, boot every game listed under "Project scope" in `README.md`
 once and play it briefly into real gameplay (not the title or main menu). Commits, pushes to
 `main` and pull requests need no gate: the full gate takes about an hour, too long for every
 change. A fix for a specific game is still verified in that game's real gameplay (its route
-from the table above, or by hand) before the commit. CI builds run only for a release, started by
-hand (`release-binaries`); pushes start none.
+from the table above, or by hand) before the commit.
 
 - Release freeze: before the gate, write the SHA under test to `~/Orchid/release-freeze`; delete
   the file after publication. While it exists, the local pre-push hook refuses pushes to `main`

@@ -9,7 +9,7 @@ argument-hint: "<files or directory under src/>"
 
 The policy and its four verdicts: [docs/adr/0001-no-code-comments.md](../../../docs/adr/0001-no-code-comments.md). The tool: `python3 tools/comments.py` (run it without arguments for its commands). The section is the paths given as arguments; with none, ask which section, since a wrong guess rewrites thousands of lines.
 
-1. **Inventory.** `python3 tools/comments.py list <files>` prints each comment block with its line and the code it sits on. Done when you have the block count and every block in front of you.
+1. **Inventory.** `python3 tools/comments.py list <files>` provides the blocks to classify.
 
 2. **Verdict per block.** Read the code around each block and give it exactly one verdict:
    - *tautology*: the code already says it (names, `} // namespace`, `///< size in bytes` on `size_bytes`);
@@ -22,7 +22,7 @@ The policy and its four verdicts: [docs/adr/0001-no-code-comments.md](../../../d
 
 4. **Decision records become ADRs.** Add them to the ADR in `docs/adr/` that covers the component, or a new `NNNN-<topic>.md` with Status, Context, Decision, Consequences and a decision log: one entry per former comment, named after the symbol it described, text kept verbatim except stale sentences and excuse parts (those point at their issue). Add new ADRs to `docs/adr/README.md`. Done when every decision-record block appears in an ADR.
 
-5. **Strip.** `python3 tools/comments.py strip <files>` deletes every comment except SPDX and tool directives, and refuses a file if its code tokens would change. Then `python3 tools/comments.py update` lowers the baseline. Done when `list` prints nothing for the section and `python3 tools/comments.py check` passes.
+5. **Strip.** `python3 tools/comments.py strip <files>` and `python3 tools/comments.py update`. Check the result with `./tools/check-agent.sh`.
 
 6. **Verify.** Build (`./tools/build-local.sh` with tests on) and run the unit tests the section has; a comment-only diff that changes the build is a strip bug. Done when the build and tests are green.
 

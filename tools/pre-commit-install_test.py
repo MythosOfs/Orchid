@@ -69,6 +69,18 @@ with tempfile.TemporaryDirectory(prefix="orchid-hook-install-") as tmp:
     install(subdir)
     expect(custom / ".git/hooks/pre-commit", None, "source tree nested in another repository")
 
+    hooks_path = checkout(directory, "hooks-path")
+    git(hooks_path, "config", "core.hooksPath", "hooks")
+    install(hooks_path)
+    expect(hooks_path / "hooks/pre-commit", stock.read_text(), "core.hooksPath on the tracked hooks")
+
+    linked_hook = checkout(directory, "linked-hook")
+    (linked_hook / ".git/hooks/pre-commit").symlink_to("../../hooks/pre-commit")
+    install(linked_hook)
+    expect(linked_hook / "hooks/pre-commit", stock.read_text(), "hook symlinked to the tracked hook")
+    if not (linked_hook / ".git/hooks/pre-commit").is_symlink():
+        raise SystemExit("hook symlinked to the tracked hook: the link was replaced")
+
     plain = directory / "plain"
     (plain / "hooks").mkdir(parents=True)
     (plain / "hooks/pre-commit").write_text(stock.read_text())

@@ -3,7 +3,8 @@
 
 # Installs .git/hooks/pre-commit as a stub that runs the tracked hooks/pre-commit.
 # A copy of an older stock hook (it carries the "against this repo's policy" message) is
-# replaced by the stub; any other existing hook is left alone. Linked worktrees and
+# replaced by the stub; any other existing hook is left alone, and so is the tracked hook itself
+# (core.hooksPath=hooks or a symlink to it; the stub would exec itself). Linked worktrees and
 # core.hooksPath resolve through `git rev-parse --git-path hooks`.
 # Script mode: cmake -DHOOK_SOURCE_DIR=<checkout> -P CMakeModules/InstallPreCommitHook.cmake
 
@@ -30,6 +31,12 @@ function(orchid_install_pre_commit_hook source_dir)
     get_filename_component(hooks_dir ${hooks_dir} ABSOLUTE BASE_DIR ${source_dir})
 
     set(hook ${hooks_dir}/pre-commit)
+    if(EXISTS ${hook})
+        file(REAL_PATH ${hook} real_hook)
+        if(real_hook STREQUAL "${real_source_dir}/hooks/pre-commit")
+            return()
+        endif()
+    endif()
     set(stub "#!/bin/sh\nexec \"$(git rev-parse --show-toplevel)/hooks/pre-commit\" \"$@\"\n")
     if(EXISTS ${hook})
         file(READ ${hook} installed)

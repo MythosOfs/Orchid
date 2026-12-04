@@ -71,6 +71,7 @@ forever) could no longer turn a test red, and it duplicated the loop body.
 - Both recovery tests run in well under a second of wall time, with the real
   watchdog thread, the real stream loop and the real recovery. The default-path
   cases cost at most a few polls (their shortened interval), still under a second.
+  A direct run of the test binary has no per-case bound; only `ctest` does.
 - Removing the `Watch()` call from the thread loop now fails both tests; a
   `stalled_checks` reset to a non-zero value fails the delayed-first-check
   section (start, advance 6 s, one tick still keeps one open, the second tick

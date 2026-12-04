@@ -8,7 +8,7 @@ unlocking it requires timing and physics validation.
 
 ## Acceptance and evidence
 
-Use one GPU workload at a time.
+Use one GPU workload at a time. Build this checkout with tools/build-local.sh.
 Record source SHA, binary SHA256, game identity/update, host CPU/GPU/driver,
 immutable save/config/cache seed, resolution, handheld/docked, accuracy, VSync,
 speed limit and frame generation. Use the same labelled gameplay checkpoint,

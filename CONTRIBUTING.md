@@ -25,10 +25,12 @@ Orchid is free, open-source, copyleft software, licensed under the terms of the 
 - Usage of any form of profanity or otherwise unsavory language is generally discouraged.
   - This is primarily because it rarely helps to actually understand what's going on.
   - Remember that your comments should be focused and actually address what's happening. With very few exceptions, expletives are actively detrimental at best.
+- New code must follow the same general style as the surrounding codebase. Exceptions may be granted in certain cases.
 - Maintainers reserve the right to change your patches and pull requests at will. We will try to avoid this.
   - You should generally respect all decisions made by the [code owners](docs/CODEOWNERS) in your particular subsystem.
   - However, if you feel they are overstepping or are incorrect, don't be afraid to stand your ground! Maintainers are not always correct.
 - While we do *not* adhere to the terms of a formal code of conduct, you will generally be expected to respect other developers, contributors, and community members.
+- You **must** have basic knowledge of [Git](https://git-scm.com/learn). Knowing how to manage your branches and follow proper fork policies is a necessity.
 
 ### Where do I start?
 
@@ -42,8 +44,10 @@ Submit a pull request to [MythosOfs/Orchid](https://github.com/MythosOfs/Orchid)
 
 1. Fork the Orchid repository to your GitHub account.
 2. Clone your fork and create a branch for your change based on Orchid's `main` branch.
-3. Commit your changes and push your branch to your fork.
-4. Open a pull request from your branch to `MythosOfs/Orchid`, selecting `main` as the base branch. Explain the problem, the change, and how you verified it, and link any related issue.
+3. Make a focused change, following the policies above and the [coding guidelines](docs/policies/Coding.md).
+4. Review and test your changes. For code changes, follow the [build documentation](docs/Build.md) for your platform and verify the affected behavior. For documentation changes, preview the Markdown and check the instructions and links.
+5. Commit your changes and push your branch to your fork.
+6. Open a pull request from your branch to `MythosOfs/Orchid`, selecting `main` as the base branch. Explain the problem, the change, and how you verified it, and link any related issue.
 
 Before opening a pull request, make sure your branch is up-to-date with Orchid's `nx2` branch. Follow the [AI policy](docs/policies/AI.md), including its requirements for human-written commit messages and pull request descriptions, disclosure, review, testing, and sign-off.
 

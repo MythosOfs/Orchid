@@ -18,11 +18,13 @@ only when its exact `Exec` passes `--check`; the maintainer must never have to c
    Categories=Game;Emulator;
    X-Orchid-Test=true
    ```
-   Quote paths that contain spaces.
+   The desktop launcher expands neither `~` nor `$HOME`: write the absolute home path in `Exec`. Set environment
+   switches only via `env VAR=value` before `orchid-test-run`. Quote paths with spaces in `"..."`.
+   Do not set `QT_QPA_PLATFORM` or `DISPLAY`; `orchid-test-run` does that.
 2. Check; all three must be green (from the repo root):
    ```sh
    desktop-file-validate ~/.local/share/applications/orchid-test-<label>.desktop
-   python3 tools/check_test_shortcut.py <file>
+   python3 tools/check_test_shortcut.py <file>   # parses Exec (no shell), rejects `~`, `$VAR` and a stray `%`, runs `orchid-test-run --check` -> "check ok"
    ldd <binary> | grep 'not found'    # must be empty (not needed for AppImages)
    ```
 3. `update-desktop-database ~/.local/share/applications`.

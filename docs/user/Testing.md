@@ -10,6 +10,20 @@ If a PR specifies it is for a given platform (i.e `linux`) then just test on Lin
 
 You may also build artifacts yourself, be aware that the resulting builds are NOT the same as those from CI, because of package versioning and build environment differences. One famous example is FFmpeg randomly breaking on many Arch distros due to packaging differences.
 
+## Quickstart
+
+Think of the source code as a "tree", with the "trunk" of that tree being our `master` branch, any other branches are PRs or separate development branches, only our stable releases pull from `master` - all other branches are considered unstable and aren't recommended to pull from unless you're testing multiple branches at once.
+
+Here's some terminology you may want to familiarize yourself with:
+
+- PR: Pull request, a change in the codebase; from which the author of said change (the programmer) requests a pull of that branch into master (make it so the new code makes it into a release basically).
+- Bisect: Bilinear method of searching regressions, some regressions may be sporadic and can't be bisected, but the overwhelming majority are.
+- WIP: Work-in-progress.
+- Regression: A new bug/glitch caused by new code, i.e "Zelda broke in android after commit xyz".
+- Master: The "root" branch, this is where all merged code goes to, traditionally called `main`, `trunk` or just `master`, it contains all the code that eventually make it to stable releases.
+- `HEAD`: Latest commit in a given branch, `HEAD` of `master` is the latest commit on branch `master`.
+- `origin`: The default "remote", basically the URL from where git is located at, for most of the time that location is https://git.eden-emu.dev/eden-emu/eden.
+
 ## Testing checklist
 
 For regressions/bugs from PRs or commits:
@@ -62,6 +76,20 @@ This approach helps maintain clarity and accountability in the testing process a
 If a master build for the PR' based master does not exist. It will be helpful to just test past and future builds nearby. That would help with gathering more information about the problem.
 
 **Always include [debugging info](../Debug.md) as needed**.
+
+## Bisecting
+
+One happy reminder, when testing, *know how to bisect!*
+
+Say you're trying to find an issue between 1st of Jan and 8th of Jan, you can search by dividing "in half" the time between each commit:
+- Check for 4th of Jan
+- If 4th of Jan is "working" then the issue must be in the future
+- So then check 6th of Jan
+- If 6th of Jan isn't working then the issue must be in the past
+- So then check 5th of Jan
+- If 5th of Jan worked, then the issue starts at 6th of Jan
+
+The faulty commit then, is 6th of Jan. This is called bisection https://git-scm.com/docs/git-bisect
 
 ## Notes
 

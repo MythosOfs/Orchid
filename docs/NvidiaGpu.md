@@ -141,6 +141,8 @@
 [XMAD](#XMAD)
 <!-- /TOC -->
 
+NOTE: Regenerate TOC with `cat docs/gpu/README.md | grep '#' | cut -d '#' -f 2 | tr -d ' ' | awk '{print "["$1"](#"$1")"}'`.
+
 The numbers (in binary) represent the opcodes; `-` signifies "don't care".
 
 # AL2P

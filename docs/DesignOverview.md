@@ -18,6 +18,10 @@ Entire Android frontend, written mostly in Kotlin and generally having asinine h
 
 Handles everything related to audio, this is where most of the filtering and processing occurs (CPU intensive task!).
 
+## src/common/
+
+The [common](../src/common) folder contains just your basic polyfills for whatever missing functionality. We heavily encourage new PRs to make use of one of the dependencies, or the standard C++ library. Minimizing the amount of things we reinvent the wheel for is always a good thing.
+
 ## src/core/
 
 The [core folder](../src/core) is the main heart of the emulator, while we don't officially support having other frontends out of the box (RetroArch, for example); any prospective developer can reuse this library (compiled as one by CMake) to stitch up their own RetroArch core, for example.

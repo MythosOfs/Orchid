@@ -34,6 +34,7 @@ desktop: implement firmware install from ZIP
 hle: stub fw20 functions
 core: test raising the maximum CPU cores to 6
 cmake, core: fix FreeBSD builds
+Fork scan #175: port GPU queue fixes
 ```
 
 - The level of namespacing is generally left to the committer's choice.

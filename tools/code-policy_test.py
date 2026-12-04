@@ -9,6 +9,75 @@ import sys
 import tempfile
 
 
+# Snapshot from gh pr list --repo MythosOfs/Orchid --state all -L 300.
+# Each row contains the PR number, expected status and original title.
+ORCHID_PR_TITLES = (
+    (1, 0, "core: detect Switch 2 titles launched from containers"),
+    (24, 0, "vulkan: preserve GPU crash diagnostics after timeline wait device loss"),
+    (25, 0, "kernel: reject wrapping 64-bit address arbiter reads"),
+    (29, 0, "qt: restore frame generation toggle"),
+    (32, 0, "buffer cache: size native compute buffers from mappings"),
+    (33, 0, "video_core: bound live texture descriptor reads"),
+    (35, 0, "ci: include AV1 decoding in Windows PGO builds"),
+    (37, 0, "common: saturate non-Windows event wait deadlines"),
+    (41, 0, "tests: compare workaround counts using size_t"),
+    (42, 0, "shader_recompiler: lower dual carry inputs in the primary path"),
+    (46, 0, "shader: lower wrapped constant-buffer high shifts"),
+    (49, 0, "tests: cover nested returns during demote reordering"),
+    (50, 0, "ui: clarify Ocarina 30 FPS preset patch support"),
+    (51, 0, "tests: make wide multiply reference portable to MSVC"),
+    (54, 1, "Add opt-in unmapped device read attribution"),
+    (56, 0, "tests: cover two-source F2IP lowering"),
+    (60, 0, "vulkan: diagnose failed image allocations"),
+    (65, 0, "video: add opt-in bounded host stall diagnostics"),
+    (66, 1, "Fix readback across separate cached buffers"),
+    (68, 0, "shader: support UP0-guarded uniform right shift"),
+    (70, 0, "shader: allow constant-buffer input in two-carry add"),
+    (73, 0, "shader: lower captured uniform LEA carry pair"),
+    (74, 0, "shader: preserve uniform carry state for captured UIADD3 pair"),
+    (105, 0, "vulkan: expand dynamic shuffle on AMD graphics stages"),
+    (108, 1, "android"),
+    (120, 0, "loader: show embedded NUP add-ons in both UI views"),
+    (121, 0, "audio: forward six-channel sysmix PCM to the host sink"),
+    (142, 0, "loader: resolve consolidated program1 loose dumps"),
+    (146, 0, "buffer_cache: release multi-range buffers that are no longer bound"),
+    (148, 1, "Fix Switch 2 Edition launches from loose folders and NUP archives"),
+    (157, 0, "common/fs: use \"orchid\" user directories, keep existing \"eden\" ones"),
+    (158, 0, "Windows: start from folders with non-ASCII characters, open host files read-only until written"),
+    (159, 0, "texture_cache: more room under the driver budget for Wonder, collect at once when memory runs out"),
+    (160, 0, "hid: vibration queries never fail for a bad handle; no reconnect loop for fallback controllers; rumble rate limit"),
+    (161, 0, "Fork scan after v0.10.0: seven ports, skip list, credits"),
+    (169, 0, "Kirby Switch 2 Edition: skip fog paths of one shader on NVIDIA/Vulkan (#164)"),
+    (172, 0, "hid: stop the endless controller reconnect when Star Fox resets its style set (#55)"),
+    (179, 0, "Kirby Switch 2 Edition: restore fog on NVIDIA Turing and newer"),
+    (180, 0, "game_settings, game_presets: keep Normal CPU clock for Donkey Kong Bananza and Star Fox"),
+    (182, 0, "buffer_cache: reuse storage bindings while GPU mappings are stable"),
+    (184, 0, "core: give a stopped game's guest RAM back to the host"),
+    (185, 0, "Fork scan #170: XDG paths, loose-NUP RomFS dump, parser and key hardening (replaces #196), time zone, rescale guard and further ports"),
+    (186, 0, "filesystem: reject a missing rename source before the cross-directory move"),
+    (193, 1, "Ban code comments in src/ with a ratchet; move nx2 decisions into ADRs"),
+    (194, 0, "video_core, nx2: native HDR output (HDR10/scRGB, Off/Auto/On)"),
+    (195, 0, "Yoshi: keep reactive flushing on so saves load (#181)"),
+    (196, 0, "Fork scan #170 batch 2: harden cheat, keys, tz, NPDM and NCZBLOCK parsing"),
+    (197, 0, "Fork scan #141 batch 2: portable IPSwitch \\e escape"),
+    (199, 0, "Fork scan #175: GPU front ring wait, Vulkan device enumeration, Tab binding"),
+    (200, 0, "Fork scan #149: header key diagnostics, settings dialog fit, GameCube adapter libusb exit"),
+    (202, 0, "Port fork fixes: utilities, settings, kernel shutdown, host memory, sampler, present, profile/input, container parsing"),
+    (203, 0, "Yoshi: all nine fixed-resolution patch variants as a built-in add-on"),
+    (204, 1, "Port shader compiler and NX2 HLE correctness fixes"),
+    (205, 0, "ampere: end geometry exit envelope capture at the handler EXIT (Kirby Air Riders HUD, #111)"),
+    (206, 0, "Boot inputs: port the NUP program selection, update control and rescan fixes"),
+    (207, 0, "vulkan: retire dropped builds and prioritize pipelines on first use"),
+    (208, 0, "nx2: identify Switch 2 commands from the SDK and reply like the console (#187, #188)"),
+    (209, 1, "Port texture lifetime, layout/clear and guest memory span fork fixes"),
+    (210, 0, "nx2: GPU session jobs need no GPU-order wait; drop the write-only semaphore page table (#189, #191)"),
+    (211, 0, "core_timing: keep the Switch 2 guest counter at 31.25 MHz under CPU Boost/Overclock"),
+    (212, 0, "Pokopia: drop the per-title full buffer download policy (#190, part 1)"),
+    (213, 1, "Port presentation, audio and texture upload fork fixes"),
+    (217, 0, "docs: route community ideas to GitHub Discussions"),
+)
+
+
 def run(expected, *command):
     result = subprocess.run(command, capture_output=True, text=True)
     if result.returncode != expected:
@@ -122,6 +191,7 @@ def main():
             "tools/nx2: Fix cache_bench",
             "nx2:vi2: Pace buffer releases",
             "New design: Keep window sizes",
+            "Fork scan #175: Port GPU queue fixes",
             "qt_common, lichii: Share translations",
             "cmake, core, ui: Fix host build",
             "[cmake, core] Fix host build",
@@ -130,12 +200,12 @@ def main():
         ):
             run(0, str(agent_check), "--pr-title", title)
 
-        legacy_title = "Cap room ENet datagrams at 1200 bytes"
-        run(0, str(agent_check), "--pr-title", legacy_title, "--pr-number", "2850")
-        run(1, str(agent_check), "--pr-title", legacy_title, "--pr-number", "2901")
-        run(1, str(agent_check), "--pr-title", legacy_title + "!", "--pr-number", "2850")
-        run(1, str(agent_check), "--pr-title", legacy_title)
-        print("code-policy: grandfathering requires the original PR number and unchanged title")
+        for number, expected, title in ORCHID_PR_TITLES:
+            try:
+                run(expected, str(agent_check), f"--pr-title={title}")
+            except SystemExit as error:
+                raise SystemExit(f"MythosOfs/Orchid PR #{number}: {error}") from error
+        print(f"code-policy: checked {len(ORCHID_PR_TITLES)} MythosOfs/Orchid PR titles")
     print("code-policy: malformed PR titles exit 1, valid titles exit 0")
     print("code-policy: clean and legacy C++ fixtures exit 0")
 

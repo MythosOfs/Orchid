@@ -14,6 +14,7 @@ def run(expected, *command):
     if result.returncode != expected:
         raise SystemExit(f"{command}: expected exit {expected}, got {result.returncode}\n"
                          f"{result.stdout}{result.stderr}")
+    return result.stdout.strip()
 
 
 def main():
@@ -32,11 +33,16 @@ def main():
         run(0, "git", "-C", temporary, "add", "src")
         run(0, *lint)
 
-        for violation in ("if (true) [[likely]] {}",
-                          "std /* gap */ :: recursive_mutex m;",
-                          'Setting<bool> trace{linkage, true, "trace", Category::Debugging};'):
+        for rule, violation in {
+            "branch hint": "if (true) [[likely]] {}",
+            "recursive mutex": "std /* gap */ :: recursive_mutex m;",
+            "enabled debug default": 'Setting<bool> trace{linkage, true, "trace", Category::Debugging};',
+        }.items():
             source.write_text(violation + "\n")
-            run(1, *lint)
+            diagnostic = run(1, *lint)
+            if rule not in diagnostic:
+                raise SystemExit(f"Expected {rule} diagnostic, got {diagnostic}")
+            print(f"code-policy: exit 1, {diagnostic}")
             run(1, *lint, "--ratchet")
 
         baseline.write_text("1\tbranch hint\tsrc/test.cpp\n")
@@ -53,9 +59,12 @@ def main():
         run(1, *lint, "--pr-title", "Fix build")
         run(1, *lint, "--pr-title", "[cmake, ] Fix build")
         run(1, *lint, "--pr-title", "[cmake]")
+        run(1, *lint, "--pr-title", "[cmake, core, ui, nx2] Fix build")
         run(0, *lint, "--pr-title", "[cmake, core] Fix host build")
+        run(0, *lint, "--pr-title", "[cmake, core, ui] Fix host build")
         run(0, *lint, "--pr-title", "[cmake] refactor: CPM")
-    print("code-policy: red fixtures rejected, clean and legacy fixtures accepted")
+    print("code-policy: malformed PR titles exit 1, valid titles exit 0")
+    print("code-policy: clean and legacy C++ fixtures exit 0")
 
 
 if __name__ == "__main__":

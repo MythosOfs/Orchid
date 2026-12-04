@@ -24,7 +24,7 @@ RULES = {
     ),
 }
 NAMESPACE = r"[\w./:-]+"
-PR_TITLE = re.compile(rf"\[{NAMESPACE}(?:, *{NAMESPACE})*\] +[^\x00-\x20][^\x00-\x1f]*")
+PR_TITLE = re.compile(rf"\[{NAMESPACE}(?:, *{NAMESPACE}){{0,2}}\] +[^\x00-\x20][^\x00-\x1f]*")
 
 
 def violations(path):
@@ -70,7 +70,7 @@ def main():
     if args.pr_title is None:
         return check(args.ratchet)
     if not PR_TITLE.fullmatch(args.pr_title):
-        print("PR title must start with [namespace] or [namespace, namespace] and a description.")
+        print("PR title must start with one to three namespaces in brackets and a description.")
         return 1
     return 0
 

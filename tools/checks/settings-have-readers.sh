@@ -19,7 +19,7 @@ web_applet_mode       # see cabinet_applet_mode
 '
 
 tmp=$(mktemp -d) || exit 1
-trap 'rm -rf "$tmp"' EXIT
+trap '[ ! -d "$tmp" ] || rm -r -- "$tmp"' EXIT
 
 git grep -hoE '(Switchable)?Setting<[^;]*>[[:space:]]+[A-Za-z_0-9]+[[:space:]]*\{' \
     -- src/common/settings.h src/qt_common/config/uisettings.h |

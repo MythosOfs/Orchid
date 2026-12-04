@@ -8,7 +8,7 @@ ALLOW="tools/cpm-fetch-all.sh"
 tools=$(git ls-files tools ':!tools/README.md' ':!tools/checks' ':!tools/cpm' ':!tools/*_test.*')
 names=$(mktemp)
 hits=$(mktemp)
-trap 'rm -f "$names" "$hits"' EXIT
+trap 'for f in "$names" "$hits"; do [ ! -e "$f" ] || rm -- "$f"; done' EXIT
 for f in $tools; do
     basename "$f"
     case "$f" in tools/*/*) echo "$f" | cut -d/ -f1-2 ;; esac

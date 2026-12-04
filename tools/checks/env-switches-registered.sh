@@ -5,7 +5,7 @@
 registry=docs/EnvSwitches.md
 used=$(mktemp)
 listed=$(mktemp)
-trap 'rm -f "$used" "$listed"' EXIT
+trap 'for f in "$used" "$listed"; do [ ! -e "$f" ] || rm -- "$f"; done' EXIT
 git grep -h -o -E 'L?"(EDEN|ORCHID)_[A-Z0-9_]+' -- src | sed -E 's/^L?"//' | sort -u > "$used"
 sed -n 's/^| `\([A-Z0-9_]*\)`.*/\1/p' "$registry" | sort -u > "$listed"
 missing=$(comm -23 "$used" "$listed")

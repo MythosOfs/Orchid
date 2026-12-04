@@ -201,6 +201,24 @@ previous commit the join and alias tests failed with 14 assertions (source
 deleted, copy reported, texel extents in blocks, cross-block alias accepted);
 HostCopyCompatible is new with the change.
 
+Review R2 of item 170 (2026-12-04): alias copies take the source's tick only
+after a complete copy. CopyImage returns whether it copied; it first runs the
+same check as JoinImages (CanCopyCompletely: HostCopiesComplete, then the
+runtime's CanCopyHostFormats) and records no command when it fails. The join
+alias branch and SynchronizeAliases set the tick, NoteAliasTick and
+GpuModified only when every copy went through, so the next sync tries again
+instead of marking stale data current. The check is all or nothing per pair: a
+pair with one level the trimmed side lacks copies none of its levels. Copying
+the others would advance nothing and repeat on every sync. A failed pair also
+repeats the successful copies of the same sync, because the image tick stays
+behind. Test: "an alias takes the tick of its source only after a complete
+copy" in texture_cache_lifetime.cpp (empty copy, partial copy, host-format
+veto); against R1 it failed with 16 assertions.
+AddImageAlias checks the trimmed case in one branch: different block extents
+refuse the alias, equal ones clear the compressed flags so copies use texels.
+The R1 form folded `!trimmed &&` into the block-size test and left six
+equivalent mutants.
+
 Still open from before issue 170: between untrimmed compressed aliases
 AddImageAlias still gives extents in blocks, so larger levels copy only a
 sixteenth of the level (1/64 for ASTC 8x8 decoded to RGBA8). Changing it

@@ -408,6 +408,10 @@ struct TextureCacheTestAccess {
         return cache.MarkPartialRemap(cache.slot_images[image_id], memory, address, size);
     }
 
+    static void Prepare(Cache& cache, ImageId image_id) {
+        cache.PrepareImage(image_id, false, false);
+    }
+
     static void Refresh(Cache& cache, ImageId image_id) {
         cache.RefreshContents(cache.slot_images[image_id], image_id);
     }
@@ -1332,6 +1336,70 @@ TEST_CASE("TextureCache: a join into a trimmed image keeps a GPU-written source 
     CHECK(Access::ModificationTick(f.cache, source) == source_tick);
     CHECK_FALSE(Access::HasFlag(f.cache, joined, ImageFlagBits::GpuModified));
     CHECK(Access::ModificationTick(f.cache, joined) != source_tick);
+}
+
+TEST_CASE("TextureCache: an alias takes the tick of its source only after a complete copy",
+          "[video_core][texture_cache][trimmed_copies]") {
+    using Access = VideoCommon::TextureCacheTestAccess;
+    using VideoCommon::ImageFlagBits;
+    struct CopyCounter : ContentObserver {
+        void Uploaded(TestImage&) override {}
+        void Copied() override {
+            ++copies;
+        }
+        int copies{};
+    } counter;
+    content_observer = &counter;
+    SCOPE_EXIT {
+        content_observer = nullptr;
+    };
+    struct Case {
+        const char* name;
+        s32 source_levels;
+        u32 level_offset;
+        bool host_formats_compatible;
+    };
+    const Case c = GENERATE(Case{"empty copy", 1, 1, true}, Case{"partial copy", 2, 1, true},
+                            Case{"host format veto", 1, 0, false});
+    INFO(c.name);
+    Fixture f;
+    f.CreateChannels();
+    f.cache.BindToChannel(1);
+    constexpr GPUVAddr gpu_addr = 0x400000;
+    f.memory.Map(gpu_addr, 0x100000, 0x10000, Tegra::PTEKind::PITCH, false);
+
+    auto source_info = MakeImageInfo();
+    source_info.size.height = 30;
+    source_info.resources.levels = c.source_levels;
+    const auto source = Access::FindOrInsert(f.cache, source_info, gpu_addr);
+    f.cache.MarkModification(source);
+
+    auto alias_info = MakeImageInfo();
+    alias_info.resources.levels = 3;
+    f.runtime.created_level_offset = c.level_offset;
+    f.runtime.host_formats_compatible = c.host_formats_compatible;
+    const auto alias = Access::FindOrInsert(f.cache, alias_info, gpu_addr);
+    f.runtime.created_level_offset = 0;
+    REQUIRE(alias != source);
+    REQUIRE(Access::HasFlag(f.cache, alias, ImageFlagBits::Alias));
+    const u64 alias_tick = Access::ModificationTick(f.cache, alias);
+    CHECK(alias_tick < Access::ModificationTick(f.cache, source));
+    CHECK(counter.copies == 0);
+
+    f.cache.MarkModification(source);
+    Access::Prepare(f.cache, alias);
+    CHECK(counter.copies == 0);
+    CHECK(Access::ModificationTick(f.cache, alias) == alias_tick);
+    CHECK_FALSE(Access::HasFlag(f.cache, alias, ImageFlagBits::GpuModified));
+
+    if (c.host_formats_compatible) {
+        return;
+    }
+    f.runtime.host_formats_compatible = true;
+    Access::Prepare(f.cache, alias);
+    CHECK(counter.copies == 1);
+    CHECK(Access::ModificationTick(f.cache, alias) == Access::ModificationTick(f.cache, source));
+    CHECK(Access::HasFlag(f.cache, alias, ImageFlagBits::GpuModified));
 }
 
 TEST_CASE("TextureCache: WriteDmaCopy marks destination images the copy actually covers",

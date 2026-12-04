@@ -247,7 +247,8 @@ TEST_CASE("AddImageAlias does not alias a trimmed image across block sizes",
     VideoCommon::ImageBase compressed(astc, 0x100000, 0x100000);
     VideoCommon::ImageBase texels(raw, 0x100000, 0x100000);
     const u32 offset = GENERATE(0U, 1U);
-    compressed.host_level_offset = offset;
+    const bool trim_texels = GENERATE(false, true);
+    (trim_texels ? texels : compressed).host_level_offset = offset;
     CHECK(VideoCommon::AddImageAlias(compressed, texels, VideoCommon::ImageId{1},
                                      VideoCommon::ImageId{2}) == (offset == 0));
 }

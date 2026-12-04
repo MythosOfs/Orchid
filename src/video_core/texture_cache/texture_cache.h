@@ -3429,8 +3429,9 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
                 continue;
             }
             const AliasedImage& aliased = new_image.aliased_images[alias_pointer->second];
-            CopyImage(new_image_id, aliased.id, aliased.copies);
-            new_image.modification_tick = overlap.modification_tick;
+            if (CopyImage(new_image_id, aliased.id, aliased.copies)) {
+                new_image.modification_tick = overlap.modification_tick;
+            }
             continue;
         }
         if (True(overlap.flags & ImageFlagBits::GpuModified) && SharesBacking(overlap, new_image)) {
@@ -3439,11 +3440,7 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
             const u32 up_scale = can_rescale ? resolution.up_scale : 1;
             const u32 down_shift = can_rescale ? resolution.down_shift : 0;
             auto copies = MakeShrinkImageCopies(new_info, overlap.info, base, up_scale, down_shift);
-            bool copyable = HostCopiesComplete(copies, overlap, new_image);
-            if constexpr (requires { runtime.CanCopyHostFormats(new_image, overlap); }) {
-                copyable = copyable && runtime.CanCopyHostFormats(new_image, overlap);
-            }
-            if (!copyable) {
+            if (!CanCopyCompletely(new_image, overlap, copies)) {
                 overlap.overlapping_images.push_back(new_image_id);
                 new_image.overlapping_images.push_back(copy_object.id);
                 continue;
@@ -4535,30 +4532,33 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
             ScaleDown(image);
         }
     }
-    image.modification_tick = most_recent_tick;
-    NoteAliasTick(image);
-    if (any_modified) {
-        image.flags |= ImageFlagBits::GpuModified;
-    }
     std::ranges::sort(aliased_images, [this](const AliasedImage* lhs, const AliasedImage* rhs) {
         const ImageBase& lhs_image = slot_images[lhs->id];
         const ImageBase& rhs_image = slot_images[rhs->id];
         return lhs_image.modification_tick < rhs_image.modification_tick;
     });
     const auto& resolution = Settings::values.resolution_info;
+    bool copied_all = true;
     for (const AliasedImage* const aliased : aliased_images) {
-        if (!resolution.active || !any_rescaled) {
-            CopyImage(image_id, aliased->id, aliased->copies);
-            continue;
+        if (resolution.active && any_rescaled) {
+            Image& aliased_image = slot_images[aliased->id];
+            if (can_rescale) {
+                ScaleUp(aliased_image);
+            } else {
+                ScaleDown(aliased_image);
+            }
         }
-        Image& aliased_image = slot_images[aliased->id];
-        if (!can_rescale) {
-            ScaleDown(aliased_image);
-            CopyImage(image_id, aliased->id, aliased->copies);
-            continue;
+        if (!CopyImage(image_id, aliased->id, aliased->copies)) {
+            copied_all = false;
         }
-        ScaleUp(aliased_image);
-        CopyImage(image_id, aliased->id, aliased->copies);
+    }
+    if (!copied_all) {
+        return;
+    }
+    image.modification_tick = most_recent_tick;
+    NoteAliasTick(image);
+    if (any_modified) {
+        image.flags |= ImageFlagBits::GpuModified;
     }
 }
 
@@ -4623,17 +4623,32 @@ void TextureCache<P>::PrepareImageView(ImageViewId image_view_id, bool is_modifi
 }
 
 template <class P>
-void TextureCache<P>::CopyImage(ImageId dst_id, ImageId src_id, std::vector<ImageCopy> copies) {
+bool TextureCache<P>::CanCopyCompletely(const Image& dst, const Image& src,
+                                        std::span<const ImageCopy> copies) {
+    if (!HostCopiesComplete(copies, src, dst)) {
+        return false;
+    }
+    if constexpr (requires { runtime.CanCopyHostFormats(dst, src); }) {
+        return runtime.CanCopyHostFormats(dst, src);
+    }
+    return true;
+}
+
+template <class P>
+bool TextureCache<P>::CopyImage(ImageId dst_id, ImageId src_id, std::vector<ImageCopy> copies) {
     Image& dst = slot_images[dst_id];
     Image& src = slot_images[src_id];
     if (True(dst.flags & ImageFlagBits::UnwrittenSparse) ||
         True(src.flags & ImageFlagBits::UnwrittenSparse)) {
-        return;
+        return true;
     }
     if (dst.info.astc_opaque != src.info.astc_opaque) {
         // BC1 and BC3 blocks differ in size, so the host can't copy between them; both hold the
         // same guest data, which is uploaded from guest memory instead.
-        return;
+        return true;
+    }
+    if (!CanCopyCompletely(dst, src, copies)) {
+        return false;
     }
     PrepareSparseTilesForWrite(dst);
     // As in BlitImage: land a parked deferred clear before the copy overwrites the image.
@@ -4659,15 +4674,18 @@ void TextureCache<P>::CopyImage(ImageId dst_id, ImageId src_id, std::vector<Imag
     if (src_format_type == dst_format_type) {
         if constexpr (HAS_EMULATED_COPIES) {
             if (!runtime.CanImageBeCopied(dst, src)) {
-                return runtime.EmulateCopyImage(dst, src, copies);
+                runtime.EmulateCopyImage(dst, src, copies);
+                return true;
             }
         }
-        return runtime.CopyImage(dst, src, copies);
+        runtime.CopyImage(dst, src, copies);
+        return true;
     }
     UNIMPLEMENTED_IF(dst.info.type != ImageType::e2D);
     UNIMPLEMENTED_IF(src.info.type != ImageType::e2D);
     if (runtime.ShouldReinterpret(dst, src)) {
-        return runtime.ReinterpretImage(dst, src, copies);
+        runtime.ReinterpretImage(dst, src, copies);
+        return true;
     }
     for (const ImageCopy& copy : MakeImageCopyLayers(copies)) {
         UNIMPLEMENTED_IF(copy.dst_subresource.num_layers != 1);
@@ -4721,6 +4739,7 @@ void TextureCache<P>::CopyImage(ImageId dst_id, ImageId src_id, std::vector<Imag
 
         runtime.ConvertImage(dst_framebuffer, dst_view, src_view);
     }
+    return true;
 }
 
 template <class P>

@@ -669,14 +669,14 @@ private:
         ir.SetGotoVariable(variable, stays);
         const IR::U32 slot{ir.Imm32(InactiveSharedOffset() + VoteSlot)};
         ir.Barrier();
-        const IR::Value before{ir.LoadShared(32, false, slot)};
+        static_cast<void>(ir.SharedAtomicExchange(slot, ir.Imm32(0)));
         ir.Barrier();
         const IR::U1 cond{ir.ConditionRef(stays)};
         static_cast<void>(ir.SharedAtomicIAdd(slot, ir.Imm32(1)));
         IR::IREmitter rest{*Split(block, std::prev(block->end()), cond, result)};
         rest.Barrier();
-        return rest.ConditionRef(
-            rest.INotEqual(IR::U32{rest.LoadShared(32, false, slot)}, IR::U32{before}));
+        const IR::U32 votes{rest.Inst<IR::U32>(IR::Opcode::LoadSharedU32, slot)};
+        return rest.ConditionRef(rest.INotEqual(votes, rest.Imm32(0)));
     }
 
     IR::Block* Guard(IR::Block* block, const IR::U1& active, bool freeze,

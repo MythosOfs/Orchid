@@ -57,9 +57,12 @@ exchange, so the other hosts do not use it.
     clears it for the leaving invocations and no longer leaves the loop.
   - Work in the body is predicated on `active`, and writes to registers, predicates and flags are
     frozen with `Select(active, new, old)`, so a finished invocation keeps the values it left with.
-  - The `Repeat` condition becomes a workgroup vote: barrier, read the vote word, barrier, every
-    invocation that stays adds 1 atomically, barrier, repeat when the word changed. Three
-    barriers per iteration, all in uniform flow. The vote word is the second 16 bytes of the slot.
+  - The `Repeat` condition becomes a workgroup vote: barrier, every invocation atomically exchanges
+    the vote word with 0, barrier, every invocation that stays adds 1 atomically, barrier, repeat
+    when the word is not 0. Three barriers per iteration, all in uniform flow. The vote word is the second
+    16 bytes of the slot. Workgroup shared memory starts undefined in SPIR-V, so the vote never
+    reads the word before its own reset. The reset is atomic in every invocation rather than a
+    store by one elected invocation: no writer to pick and no race between plain stores.
 - **Bail-outs**: the rewrite gives up when the region holds storage, global or local loads (their addresses
   cannot be clamped without the buffer size), side effects with results (atomics), subgroup
   operations whose result depends on which invocations run (votes, ballot, shuffles, quad
@@ -124,5 +127,11 @@ exchange, so the other hosts do not use it.
   modules (normal and forced-bail variants). The forced-bail variant of the replay
   (`max_compute_shared_memory_size = 0`) reports "stripped on bail 4" for the RADV profile and
   "kept on native bail 4" for the NVIDIA profile, with no divergent barrier in the stripped output.
+- Review R2 (2026-12-04): the R1 vote read the word before any store. The fixture interpreter
+  now returns a fresh poison value for every read of a word nothing wrote; with it the forced-loop
+  fixture at bound 4 (no invocation stays after the first iteration) failed against R1 and passes
+  with the reset. Replay of both caches: same counts as R1, all 34 modules pass `spirv-val`; in
+  `f233804d6422e54b` the vote word is reached by `OpAtomicExchange`, then `OpAtomicIAdd`, then
+  `OpLoad`, each behind a workgroup barrier.
 - Not yet checked on a GPU. A later run needs the maintainer's OK: Mario Kart World on RADV, the
   scenes from the hang reports, watching for the warning and for `VK_ERROR_DEVICE_LOST`.

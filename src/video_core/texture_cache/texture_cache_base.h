@@ -539,7 +539,10 @@ private:
     void PrepareImageView(ImageViewId image_view_id, bool is_modification, bool invalidate);
 
     /// Execute copies from one image to the other, even if they are incompatible
-    void CopyImage(ImageId dst_id, ImageId src_id, std::vector<ImageCopy> copies);
+    bool CopyImage(ImageId dst_id, ImageId src_id, std::vector<ImageCopy> copies);
+
+    [[nodiscard]] bool CanCopyCompletely(const Image& dst, const Image& src,
+                                         std::span<const ImageCopy> copies);
 
     /// Bind an image view as render target, downloading resources preemtively if needed
     void BindRenderTarget(ImageViewId* old_id, ImageViewId new_id);

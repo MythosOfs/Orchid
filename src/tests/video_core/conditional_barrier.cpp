@@ -255,7 +255,8 @@ struct Outcome {
 class Workgroup {
 public:
     explicit Workgroup(const IR::Program& program_)
-        : list{program_.syntax_list}, jump(list.size()), shared(program_.shared_memory_size / 4) {
+        : list{program_.syntax_list}, jump(list.size()), shared(program_.shared_memory_size / 4),
+          written(shared.size()) {
         std::vector<size_t> stack;
         std::vector<std::pair<size_t, size_t>> breaks;
         for (size_t index = 0; index < list.size(); ++index) {
@@ -351,8 +352,13 @@ private:
             outcome.faults.push_back(fmt::format("shared access at {}", offset));
             return scratch;
         }
-        (phase[offset / 4].*kind).insert(invocation.id);
-        return shared[offset / 4];
+        const u32 word{offset / 4};
+        (phase[word].*kind).insert(invocation.id);
+        if (!written[word]) {
+            shared[word] = poison++;
+            written[word] = kind != &Access::readers;
+        }
+        return shared[word];
     }
 
     void EndPhase() {
@@ -452,6 +458,12 @@ private:
             word += arg(1);
             break;
         }
+        case IR::Opcode::SharedAtomicExchange32: {
+            u32& word{Shared(invocation, arg(0), &Access::atomics)};
+            result[0] = word;
+            word = arg(1);
+            break;
+        }
         case IR::Opcode::LoadStorage32:
             break;
         case IR::Opcode::WriteStorage32:
@@ -524,6 +536,8 @@ private:
     };
 
     std::vector<u32> shared;
+    std::vector<bool> written;
+    u32 poison{0xbad00000U};
     std::map<u32, Access> phase;
     u32 scratch{};
     Outcome outcome;
@@ -1031,7 +1045,7 @@ TEST_CASE("Uniform barrier pass keeps shared loads of forced invocations out of 
 
 TEST_CASE("Uniform barrier pass runs a strided loop after a partial return in step",
           "[video_core][shader][barrier]") {
-    const u32 bound{GENERATE(5U, 8U)};
+    const u32 bound{GENERATE(4U, 5U, 8U)};
     Fixture f;
     BuildStridedLoopAfterPartialReturn(f, bound);
     REQUIRE_FALSE(Shader::Optimization::DivergentBarriers(f.program).empty());
@@ -1039,7 +1053,7 @@ TEST_CASE("Uniform barrier pass runs a strided loop after a partial return in st
     CHECK(Shader::Optimization::DivergentBarriers(f.program).empty());
     const Outcome outcome{Simulate(f.program)};
     CHECK(outcome.uniform);
-    CHECK(outcome.barriers == 8);
+    CHECK(outcome.barriers == (bound > Invocations / 2 ? 8 : 4));
     CHECK(outcome.faults == std::vector<std::string>{});
     CHECK(outcome.storage == StridedLoopStorage(bound));
 }

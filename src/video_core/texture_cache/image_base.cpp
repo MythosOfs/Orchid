@@ -193,12 +193,15 @@ bool AddImageAlias(ImageBase& lhs, ImageBase& rhs, ImageId lhs_id, ImageId rhs_i
         .width = DefaultBlockWidth(rhs_format),
         .height = DefaultBlockHeight(rhs_format),
     };
-    const bool trimmed = lhs.host_level_offset != 0 || rhs.host_level_offset != 0;
-    if (trimmed && (lhs_block.width != rhs_block.width || lhs_block.height != rhs_block.height)) {
-        return false;
+    bool is_lhs_compressed = lhs_block.width > 1 || lhs_block.height > 1;
+    bool is_rhs_compressed = rhs_block.width > 1 || rhs_block.height > 1;
+    if (lhs.host_level_offset != 0 || rhs.host_level_offset != 0) {
+        if (lhs_block != rhs_block) {
+            return false;
+        }
+        is_lhs_compressed = false;
+        is_rhs_compressed = false;
     }
-    const bool is_lhs_compressed = !trimmed && (lhs_block.width > 1 || lhs_block.height > 1);
-    const bool is_rhs_compressed = !trimmed && (rhs_block.width > 1 || rhs_block.height > 1);
     const s32 lhs_mips = lhs.info.resources.levels;
     const s32 rhs_mips = rhs.info.resources.levels;
     const s32 num_mips = (std::min)(lhs_mips - base->level, rhs_mips);

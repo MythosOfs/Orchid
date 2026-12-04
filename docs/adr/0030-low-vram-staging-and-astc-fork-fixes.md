@@ -1,4 +1,4 @@
-# 0029. Low-VRAM staging and ASTC decode fixes from the fork scan
+# 0030. Low-VRAM staging and ASTC decode fixes from the fork scan
 
 Status: accepted, 2026-12-03. Fork-scan item 24, batch A5.
 

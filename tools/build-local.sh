@@ -11,6 +11,15 @@ if [ "${1:-}" = --configure-only ]; then
     shift
 fi
 
+if [ -f "$build/CMakeCache.txt" ]; then
+    configured_source=$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$build/CMakeCache.txt")
+    if [ ! "$configured_source" -ef "$root" ]; then
+        printf 'Build directory %s belongs to %s. Choose a separate ORCHID_BUILD_DIR for %s.\n' \
+            "$build" "${configured_source:-an unknown source directory}" "$root" >&2
+        exit 1
+    fi
+fi
+
 for tool in cmake ninja ccache; do
     command -v "$tool" >/dev/null 2>&1 || {
         echo "Missing $tool. Install cmake, ninja and ccache first." >&2

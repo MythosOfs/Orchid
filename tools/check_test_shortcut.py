@@ -48,6 +48,10 @@ def build_check_command(exec_line):
     prefix, wrapper, rest = argv[:at], argv[at], argv[at + 1 :]
     if prefix and (prefix[0] != "env" or not all(re.fullmatch(r"[A-Za-z_]\w*=.*", a) for a in prefix[1:])):
         raise ValueError("only `env VAR=value` may precede the wrapper")
+    for assignment in prefix[1:]:
+        name = assignment.partition("=")[0]
+        if name in {"DISPLAY", "QT_QPA_PLATFORM"}:
+            raise ValueError(f"{name} is selected by {WRAPPER}; remove it from Exec")
     if not os.path.isabs(wrapper):
         raise ValueError(f"wrapper path is not absolute: {wrapper}")
     if len(rest) < 2 or not os.path.isabs(rest[1]):

@@ -48,6 +48,8 @@ with tempfile.TemporaryDirectory() as tmp:
     expect("%% reaches the wrapper as a single %", code == 0 and (args_logged() or [])[-1:] == ["Build 100%"])
 
     bad = {
+        "display override": f'env DISPLAY=:0 "{wrapper}" lbl "{binary}"',
+        "Qt platform override": f'env QT_QPA_PLATFORM=xcb "{wrapper}" lbl "{binary}"',
         "tilde": f"env X=1 ~/.local/bin/orchid-test-run lbl {binary}",
         "HOME unquoted": f"env X=1 $HOME/.local/bin/orchid-test-run lbl {binary}",
         "HOME double-quoted": f'env X=1 "{spaced}/"$HOME"/orchid-test-run" lbl {binary}',

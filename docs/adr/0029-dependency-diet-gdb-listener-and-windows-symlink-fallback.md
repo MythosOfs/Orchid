@@ -6,38 +6,45 @@ test `find_ffmpeg_component` (`src/tests/cmake/find_ffmpeg_component/CMakeLists.
 
 Evidence: reviews R1-R4 of item 180 (`dep-diet/review-r4.md`, probes under `review-r4-claude/`).
 
+
 ## 1. GDB acceptor is closed before `listening_port` is cleared
 
 ### Context
 
 `Debugger::Port()` tells a caller which port the stub listens on; `0` means "not listening".
-The server thread used to leave the acceptor alive until the thread lambda was destroyed, after
-`listening_port = 0`. When the thread ended on its own (an `accept` error such as `EMFILE`), `Port()`
-read `0` while the port was still bound, so the same port could not be bound again (R3: 3/3
-`EADDRINUSE`).
+On `f9ad9157dd` the acceptor was a member (`std::optional<tcp::acceptor> acceptor`) and `Port()`
+returned `acceptor->local_endpoint().port()`. When the server thread ended on its own (an `accept`
+error such as `EMFILE`), `Port()` kept reporting the port and the port stayed bound (R3: `Port()`
+nonzero and 3/3 `EADDRINUSE` on a new bind).
 
 ### Decision
 
 The thread lambda owns the acceptor. It moves it into a `listener` local in an inner block and
-leaves the block before `listening_port = 0`. Observing `Port() == 0` therefore guarantees the port
-is free. `ShutdownServer` (`request_stop`, `io_context.stop`, `join`) ends the same path.
+leaves the block before `listening_port = 0`; `listening_port` is a `std::atomic`. `Port() == 0`
+therefore means the listener is closed. `ShutdownServer` (`request_stop`, `io_context.stop`,
+`join`) ends the same path.
+
+The order is enforced by block scope, not by a test: no test can tell the acceptor closed before
+or after `listening_port = 0`. That is why it is recorded here. Mutation run
+`20261204-052545-1398296` (line 159) covers only the reset of `listening_port` (`listening_port = 5`
+killed, `listening_port == 0` invalid); it has no mutant for the close.
 
 ### Rejected alternatives
 
-- Clearing `listening_port` first and closing at lambda end: the test is red only for the few
-  microseconds between the two, so it cannot guard the order. The first mutation run
-  (`20261204-051259`) let "drop the close" survive; with the block the mutation is killed
-  (`20261204-052545-1398296`, line 159, 100 %).
-- Keeping the acceptor as a `Debugger` member: it would have to be closed from the server thread
-  and from the destructor, with a race on both.
+- Member acceptor (state of `f9ad9157dd`): `Port()` reads `local_endpoint()` on the caller thread
+  while the server thread would close the acceptor, a race between those two threads. The
+  destructor is not involved: it calls `ShutdownServer` (`join`) before members are destroyed.
+- Draft that cleared `listening_port` first and closed the acceptor when the lambda is destroyed
+  (never committed; mutation run `20261204-051259-1318296`, source hash `05252148…`): a test sees the
+  wrong state only between the two steps, so it cannot guard the order.
 
 ### Evidence
 
 Test "The debugger listens on loopback and releases its port when its server thread ends"
 (`src/tests/core/debugger_stop_reply.cpp`): `RLIMIT_NOFILE` = 0 forces `accept` to fail, the test
-waits for `Port() == 0` and binds the port again. R4: probe against both revisions (f9ad: 3/3
-`EADDRINUSE`; 25a0: 3/3 bind succeeds, `Port()` = 0); repo test 20/20 serial, 20/20 in four
-parallel processes.
+waits for `Port() == 0` and binds the port again. R4: probe against both revisions (f9ad: `Port()`
+nonzero, 3/3 `EADDRINUSE`; 25a0: 3/3 bind succeeds, `Port()` = 0); repo test 20/20 serial, 20/20
+in four parallel processes.
 
 Known limit: an accept error while a client is connected leaves the listener open (pre-existing).
 
@@ -45,22 +52,22 @@ Known limit: an accept error while a client is connected leaves the listener ope
 
 ### Context
 
-Production binds the stub to `address_v4::any()` (users attach a remote GDB). A test that does the
-same listens on every interface of the CI host and collides with other jobs.
+Production binds the stub to `address_v4::any()` and keeps doing so (R3-4: keep the bind address of
+the regular GDB server). A test that used the same constructor listened on all IPv4 interfaces
+(R2-6, R3-4); R4: a bind to `127.0.0.2:<port>` failed with errno 98 on f9ad.
 
 ### Decision
 
-`Debugger(system, port, loopback_only = false)`. Only tests pass `true`. The default and the
-production call keep `0.0.0.0`; behaviour for users is unchanged.
+`Debugger(system, port, loopback_only = false)`. Only tests pass `true`, so the test listener is
+not reachable from other interfaces. The default and the production call keep `0.0.0.0`.
 
 ### Rejected alternatives
 
-- Binding to loopback in production: breaks remote debugging.
-- A global setting or environment variable: a user-visible knob for a test need.
+- Binding to loopback in production: changes the bind address that R3-4 asks to keep.
 
 ### Evidence
 
-R4: constructor of the repo test binds `127.0.0.1`, a bind to `127.0.0.2:<port>` succeeds 3/3
+R4: the constructor of the repo test binds `127.0.0.1`, a bind to `127.0.0.2:<port>` succeeds 3/3
 (f9ad: 3/3 errno 98 with the listener on `0.0.0.0`); `strace` of the test shows only `127.0.0.1`
 listener binds; the default constructor still listens on `0.0.0.0`.
 Same kind of seam as [0023](0023-cubeb-recovery-clock-and-watchdog-test-seam.md).
@@ -69,10 +76,13 @@ Same kind of seam as [0023](0023-cubeb-recovery-clock-and-watchdog-test-seam.md)
 
 ### Context
 
-`IsSymlink` replaced Boost.Filesystem and reads the reparse tag via
-`GetFileInformationByHandleEx(FileAttributeTagInfo)`. Some filesystems and drivers (FAT/exFAT,
-network and virtual filesystems) reject that class with `ERROR_INVALID_PARAMETER` (87) or
-`ERROR_NOT_SUPPORTED` (50). Without that fact the fallback looks like dead code.
+`IsSymlink` replaced `boost::filesystem::is_symlink` (`origin/main:src/common/fs/symlink.cpp:53`)
+and reads the reparse tag via `GetFileInformationByHandleEx(FileAttributeTagInfo)`. Boost 1.92
+(`libs/filesystem/src/operations.cpp:1699-1705`) documents: on FAT/exFAT that request returns
+`ERROR_INVALID_PARAMETER` (87), "presumably" because these filesystems do not support reparse
+points; `ERROR_NOT_SUPPORTED` (50) is checked "for good measure"; both fall back to the legacy
+handle query. Without the fallback R2 reported 87 as an unknown status and the unlink dialog
+discarded it (R2-2). Without this fact the fallback looks like dead code.
 
 ### Decision
 
@@ -86,8 +96,9 @@ is reported through `ec`. The reparse buffer is a `std::array<BYTE, MAXIMUM_REPA
 
 - `std::vector` buffer: under memory pressure `bad_alloc` leaked the handle (R3: `opens=4 closes=1`).
   Fixed state: `opens=4 closes=4`.
-- A RAII handle wrapper: more code than removing the throwing allocation.
-- Treating 87/50 as "not a symlink": would hide real junctions on those volumes.
+- Reporting 87/50 as an error without the fallback: differs from the replaced Boost call, which
+  falls back, and R2 showed the caller then treats the path as unknown. For 50 and for drivers
+  not covered by the Boost comment, reparse points are not ruled out.
 
 ### Evidence
 
@@ -99,22 +110,21 @@ errors 0/87/50/5 close all handles; `fs_symlink` repo test passes normally and w
 
 ### Context
 
-The `find_ffmpeg_component` test asserts that the found library lies under `FFMPEG_DIR`, so a
-system FFmpeg cannot satisfy the test unnoticed. `FFMPEG_DIR` often carries a trailing separator,
-`//` or `./`; a plain string prefix test then failed on valid prefixes (R3).
+The `find_ffmpeg_component` test asserts that the found library lies under `FFMPEG_DIR`. R3: valid
+prefixes with a trailing separator, `//` or `./` failed with "is not under".
 
 ### Decision
 
-`cmake_path(IS_PREFIX FFMPEG_DIR <library> NORMALIZE ...)`. Normalization removes trailing and
-double separators and dot segments. It does not fold case and does not resolve symlinks: Linux paths
-are case-sensitive, and resolving symlinks would accept a library outside the prefix that only
-links into it.
+`cmake_path(IS_PREFIX FFMPEG_DIR <library> NORMALIZE ...)`. `NORMAL_PATH` collapses duplicate
+separators and `.`/`..` segments; it keeps a trailing separator (`/a/b/` stays `/a/b/`), which
+`IS_PREFIX` accepts (`/a/b/` is a prefix of `/a/b/lib/x.so`, not of `/a/bc/...`). It does not fold
+case and does not resolve symlinks.
 
 ### Rejected alternatives
 
-- `STRPREFIX`: fails the separator forms.
-- `REALPATH` on both sides: accepts out-of-prefix libraries reached through symlinks, which weakens the check.
-- Case-insensitive compare: would accept a different path on case-sensitive filesystems.
+- `REALPATH` on both sides: a valid prefix made of symlinks, like `ffroot` of the R4 matrix, would
+  fail: `file(REAL_PATH)` resolves `ffroot/lib/libavcodec.so` to
+  `/usr/lib/libavcodec.so.63.24.100` and `IS_PREFIX` gives OFF.
 
 ### Evidence
 

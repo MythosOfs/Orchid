@@ -7,6 +7,7 @@
 #include <fstream>
 #include <map>
 #include <optional>
+#include <set>
 #include <stop_token>
 #include <string>
 #include <vector>
@@ -84,6 +85,7 @@ Shader::HostTranslateInfo RadvLikeHostInfo() {
     host_info.support_viewport_index_layer = true;
     host_info.support_conditional_barrier = true;
     host_info.min_ssbo_alignment = 4;
+    host_info.max_compute_shared_memory_size = 65536;
     host_info.ApplyDescriptorLimitPolicy();
     return host_info;
 }
@@ -299,6 +301,7 @@ public:
             for (Invocation& invocation : invocations) {
                 stops.push_back(Resume(invocation));
             }
+            EndPhase();
             if (std::ranges::all_of(stops, [](const IR::Inst* stop) { return stop == nullptr; })) {
                 return std::move(outcome);
             }
@@ -339,12 +342,24 @@ private:
         }
     }
 
-    u32& Shared(u32 offset) {
+    u32& Shared(const Invocation& invocation, u32 offset, bool write) {
         if (offset / 4 >= shared.size()) {
             outcome.faults.push_back(fmt::format("shared access at {}", offset));
             return scratch;
         }
+        (write ? phase[offset / 4].writers : phase[offset / 4].readers).insert(invocation.id);
         return shared[offset / 4];
+    }
+
+    void EndPhase() {
+        for (const auto& [word, access] : phase) {
+            std::set<u32> users{access.readers};
+            users.insert(access.writers.begin(), access.writers.end());
+            if (!access.writers.empty() && users.size() > 1) {
+                outcome.faults.push_back(fmt::format("shared race at {}", word * 4));
+            }
+        }
+        phase.clear();
     }
 
     void Execute(Invocation& invocation, IR::Inst& inst) {
@@ -403,10 +418,10 @@ private:
             invocation.registers[arg(0)] = arg(1);
             break;
         case IR::Opcode::LoadSharedU32:
-            result[0] = Shared(arg(0));
+            result[0] = Shared(invocation, arg(0), false);
             break;
         case IR::Opcode::WriteSharedU32:
-            Shared(arg(0)) = arg(1);
+            Shared(invocation, arg(0), true) = arg(1);
             break;
         case IR::Opcode::LoadStorage32:
             break;
@@ -473,7 +488,13 @@ private:
 
     const IR::AbstractSyntaxList& list;
     std::vector<size_t> jump;
+    struct Access {
+        std::set<u32> readers;
+        std::set<u32> writers;
+    };
+
     std::vector<u32> shared;
+    std::map<u32, Access> phase;
     u32 scratch{};
     Outcome outcome;
 };
@@ -684,6 +705,42 @@ void BuildReturnAfterBarrierInDivergentIf(Fixture& f) {
     f.Return();
 }
 
+void BuildSharedWriteAfterBarrier(Fixture& f) {
+    IR::Block* const head{f.Place()};
+    IR::Block* const merge{f.New()};
+    IR::IREmitter ir{*head};
+    const IR::U32 lid{Lid(ir)};
+    ir.WriteShared(32, ir.IMul(lid, ir.Imm32(4)), ir.IAdd(ir.IMul(lid, ir.Imm32(10)), ir.Imm32(1)));
+    f.If(head, ir.ILessThan(lid, ir.Imm32(4), false), merge);
+    IR::Block* const body_block{f.Place()};
+    f.Link(head, body_block);
+    f.Link(head, merge);
+    f.Link(body_block, merge);
+    IR::IREmitter body{*body_block};
+    body.Barrier();
+    const IR::U32 own{body.LoadShared(32, false, body.IMul(lid, body.Imm32(4)))};
+    Store(body, body.IMul(lid, body.Imm32(4)), own);
+    body.WriteShared(32, body.IMul(body.IAdd(lid, body.Imm32(4)), body.Imm32(4)), lid);
+    f.EndIf(merge);
+    f.Place(merge);
+    f.Return();
+}
+
+void BuildSwizzleAddUnderBarrier(Fixture& f) {
+    IR::Block* const head{f.Place()};
+    IR::Block* const merge{f.New()};
+    IR::IREmitter ir{*head};
+    const IR::U32 lid{Lid(ir)};
+    f.If(head, ir.ILessThan(lid, ir.Imm32(4), false), merge);
+    IR::IREmitter body{*f.Place()};
+    body.Barrier();
+    const IR::F32 sum{body.FSwizzleAdd(body.Imm32(1.0f), body.Imm32(2.0f), body.Imm32(0xa5))};
+    Store(body, body.IMul(lid, body.Imm32(4)), body.BitCast<IR::U32>(sum));
+    f.EndIf(merge);
+    f.Place(merge);
+    f.Return();
+}
+
 void BuildBallotUnderBarrier(Fixture& f) {
     IR::Block* const head{f.Place()};
     IR::Block* const merge{f.New()};
@@ -815,6 +872,26 @@ TEST_CASE("Uniform barrier pass combines nested divergent conditions",
     const Storage expected{{12, 4}, {16, 5}, {20, 6}, {32, 50}, {36, 50},
                            {40, 50}, {44, 50}, {48, 50}, {52, 50}};
     CHECK(outcome.storage == expected);
+}
+
+TEST_CASE("Uniform barrier pass keeps shared loads of forced invocations out of other writes",
+          "[video_core][shader][barrier]") {
+    Fixture f;
+    BuildSharedWriteAfterBarrier(f);
+    REQUIRE(f.MakeUniform());
+    const Outcome outcome{Simulate(f.program)};
+    CHECK(outcome.uniform);
+    CHECK(outcome.faults == std::vector<std::string>{});
+    const Storage expected{{0, 1}, {4, 11}, {8, 21}, {12, 31}};
+    CHECK(outcome.storage == expected);
+}
+
+TEST_CASE("Uniform barrier pass forces ifs around lane-local swizzle adds",
+          "[video_core][shader][barrier]") {
+    Fixture f;
+    BuildSwizzleAddUnderBarrier(f);
+    REQUIRE(f.MakeUniform());
+    CHECK(Shader::Optimization::DivergentBarriers(f.program).empty());
 }
 
 TEST_CASE("Uniform barrier pass leaves uniform branches alone", "[video_core][shader][barrier]") {

@@ -406,8 +406,11 @@ void MakeBarriersUniform(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Block>&
     if (Optimization::DivergentBarriers(shadow).empty()) {
         return;
     }
+    const u32 shared_with_slot{((program.shared_memory_size + 15U) & ~15U) +
+                               Optimization::InactiveSharedBytes};
     const std::optional plan{Optimization::PlanUniformBarriers(shadow)};
-    if (!plan || !Optimization::UniformBarrierPass(program, block_pool, inst_pool, *plan)) {
+    if (!plan || shared_with_slot > host_info.max_compute_shared_memory_size ||
+        !Optimization::UniformBarrierPass(program, block_pool, inst_pool, *plan)) {
         LOG_WARNING(Shader, "Compute shader keeps a barrier in divergent control flow");
         return;
     }

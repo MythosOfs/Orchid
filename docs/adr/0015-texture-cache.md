@@ -179,7 +179,10 @@ builder (image_base.cpp, AddImageAlias) gives extents in blocks for compressed
 formats, so between two trimmed compressed aliases the last 4x4 level arrives as
 a 1x1 copy, which HostImageCopies now drops, and larger levels copy only a
 sixteenth of the level. Between untrimmed aliases those copies still reach
-Vulkan. A BC6H and an ASTC image with the same guest bytes per block take the
+Vulkan. For ASTC aliases decoded to RGBA8 the block-count extent (2x2 for a
+16x16 level of ASTC 8x8) is legal on the host but copies 1/64 of the level;
+between trimmed images HostImageCopies drops it instead. Both are wrong until
+the alias builder emits texel extents. A BC6H and an ASTC image with the same guest bytes per block take the
 direct vkCmdCopyImage path even when ASTC is decoded to RGBA8 on the host, whose
 texel size differs.
 

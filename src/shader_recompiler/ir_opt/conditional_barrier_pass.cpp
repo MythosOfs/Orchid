@@ -293,22 +293,18 @@ std::optional<Variable> WrittenVariable(const IR::Inst& inst) {
     }
 }
 
-u32 SharedLoadBytes(IR::Opcode opcode) {
+bool IsSharedLoad(IR::Opcode opcode) {
     switch (opcode) {
     case IR::Opcode::LoadSharedU8:
     case IR::Opcode::LoadSharedS8:
-        return 1;
     case IR::Opcode::LoadSharedU16:
     case IR::Opcode::LoadSharedS16:
-        return 2;
     case IR::Opcode::LoadSharedU32:
-        return 4;
     case IR::Opcode::LoadSharedU64:
-        return 8;
     case IR::Opcode::LoadSharedU128:
-        return 16;
+        return true;
     default:
-        return 0;
+        return false;
     }
 }
 
@@ -369,7 +365,6 @@ bool DependsOnActiveInvocations(IR::Opcode opcode) {
     case IR::Opcode::QuadBroadcast:
     case IR::Opcode::QuadSwap:
     case IR::Opcode::TensorMulAdd:
-    case IR::Opcode::FSwizzleAdd:
     case IR::Opcode::DPdxFine:
     case IR::Opcode::DPdyFine:
     case IR::Opcode::DPdxCoarse:
@@ -581,14 +576,21 @@ private:
         return frame.outer ? header.LogicalAnd(*frame.outer, stays) : stays;
     }
 
+    u32 InactiveSharedOffset() {
+        if (!inactive_shared_offset) {
+            inactive_shared_offset = (program.shared_memory_size + 15U) & ~15U;
+            program.shared_memory_size = *inactive_shared_offset + InactiveSharedBytes;
+        }
+        return *inactive_shared_offset;
+    }
+
     IR::Block* Guard(IR::Block* block, const IR::U1& active, IR::AbstractSyntaxList& result) {
         auto it{block->begin()};
         while (it != block->end()) {
             IR::Inst& inst{*it};
-            if (const u32 bytes{SharedLoadBytes(inst.GetOpcode())}; bytes != 0) {
+            if (IsSharedLoad(inst.GetOpcode())) {
                 IR::IREmitter ir{*block, it};
-                const u32 limit{(std::max)(program.shared_memory_size, bytes) - bytes};
-                inst.SetArg(0, ir.UMin(IR::U32{inst.Arg(0)}, ir.Imm32(limit)));
+                inst.SetArg(0, ir.Select(active, inst.Arg(0), ir.Imm32(InactiveSharedOffset())));
             }
             if (!NeedsGuard(inst)) {
                 ++it;
@@ -628,6 +630,7 @@ private:
     ObjectPool<IR::Block>& block_pool;
     ObjectPool<IR::Inst>& inst_pool;
     std::vector<Role> roles;
+    std::optional<u32> inactive_shared_offset;
 };
 }
 

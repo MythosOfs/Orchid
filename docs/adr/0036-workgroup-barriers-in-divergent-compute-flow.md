@@ -38,21 +38,24 @@ exchange, so the other hosts do not use it.
     the same uniform values as before, so later uniform loop bounds and conditions stay uniform.
     A wrong restore order lets returned invocations run a later barrier loop a different number of
     times; the fixture "restores uniform registers written before a partial return" checks this.
-  - Shared loads in predicated spans clamp their offset to `max(shared_size, bytes) - bytes`:
-    inactive invocations compute addresses from values the guest never produced.
-  - Accepted limit: an inactive invocation still performs its shared load, which can hit a word
-    another invocation writes in the same barrier phase. The guest has no such read, so in the
-    Vulkan memory model this is a race whose loaded value is undefined. The value only reaches
-    guarded side effects and variables the merge restores, so it is discarded. Guarding every
-    shared load as well would split a block per load; not done.
+  - Shared loads in predicated spans read `Select(active, offset, slot)`. The slot is 16 bytes
+    the rewrite appends behind the guest's shared memory (rounded up to 16), which no invocation
+    writes. An inactive invocation would otherwise load a guest address in the same barrier phase
+    another invocation writes it, a data race Vulkan forbids ("Applications must ensure that no
+    data races occur"), even though the value is discarded. Guarding the loads instead would
+    split a block per load. When the guest size plus the slot exceeds the host's
+    `maxComputeSharedMemorySize`, the shader keeps its divergent barrier. The Mario Kart World
+    programs use 48 KiB, so on drivers with a 48 KiB limit they stay as before.
 - **Bail-outs**: the shader stays as it was and the log says "Compute shader keeps a barrier in
   divergent control flow" when the region holds storage, global or local loads (their addresses
   cannot be clamped without the buffer size), side effects with results (atomics), subgroup
   operations whose result depends on which invocations run (votes, ballot, shuffles, quad
-  operations, swizzle-add, derivatives, cooperative matrix multiply), a barrier in a divergent
+  operations, derivatives, cooperative matrix multiply; swizzle-add reads only its own lane id
+  and is predicated like other arithmetic), a barrier in a divergent
   loop, a return nested in two divergent constructs or inside a loop, or `Unreachable`. Any
   `Return` or `Unreachable` inside a forced If also bails: the forced condition would send every
-  invocation into it, so all of them would return.
+  invocation into it, so all of them would return. This holds even for a return no invocation
+  can reach (`if (false) return;`); constant folding usually removes those first.
 - **Conservative loop rule**: a `Break` under a divergent If marks its loop divergent even when
   every invocation that enters runs the same number of iterations
   (`if (lid < 4) { loop { barrier; if (++i == 2) break; } }`). Such a barrier keeps its divergent
@@ -86,6 +89,12 @@ exchange, so the other hosts do not use it.
   failures.
 - Review findings (Codex, 2026-12-04): a return after the barrier in the forced If and a ballot
   under the barrier were rewritten wrongly; both fixtures failed before the bail-outs above.
+- The fixture interpreter records which invocations read and write each shared word between two
+  barriers and reports a race when a written word has more than one user. Second review: with
+  the earlier offset clamp, forced invocations 4-7 of "keeps shared loads of forced invocations
+  out of other writes" read words 4-7 while invocations 0-3 wrote them; the fixture reported four
+  races and passes with the slot. Replay after that change: same counts, the three rewritten
+  programs grow their shared array by 16 bytes, all 26 modules pass spirv-val.
 - `f233804d6422e54b` stays divergent: its loop counter starts at `LocalInvocationId.z`, steps by 4
   and ends at a constant-buffer bound, with two barriers inside. Trip counts agree only when the
   bound minus `z` rounds the same for `z = 0..3`. Making it uniform needs a workgroup-wide vote per

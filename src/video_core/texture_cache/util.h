@@ -144,6 +144,10 @@ void ConvertImage(std::span<const u8> input, const ImageInfo& info, std::span<u8
 
 [[nodiscard]] ImageInfo TrimmedLevelsInfo(const ImageInfo& info, s32 first_level);
 
+[[nodiscard]] boost::container::small_vector<ImageCopy, 16> HostImageCopies(
+    std::span<const ImageCopy> copies, const ImageInfo& src, u32 src_level_offset,
+    const ImageInfo& dst, u32 dst_level_offset);
+
 void SwizzleImage(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr, const ImageInfo& info,
                   std::span<const BufferImageCopy> copies, std::span<const u8> memory,
                   Common::ScratchBuffer<u8>& tmp_buffer);

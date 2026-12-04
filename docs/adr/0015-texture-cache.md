@@ -150,8 +150,38 @@ depends only on its tile count and the base block, so unswizzling that image per
 layer equals unswizzling guest levels >= host_level_offset. MapSizeBytes sizes
 the staging buffer the same way. Copies between images subtract each side's
 host_level_offset from the level and skip levels the host does not hold;
-reinterpreting copies on trimmed images are skipped. GPU writes into dropped
-levels are lost, which can show as lower detail only where a game samples them.
+reinterpreting copies on trimmed images are skipped.
+
+HostImageCopies (util.cpp) does that remap for the Vulkan CopyImage, whose
+barriers cover exactly the copies it keeps. When either side is trimmed it first
+checks each copy against the guest image on both sides with the vkCmdCopyImage
+rules: level inside the level count (not negative), layers inside the array,
+offsets not negative and aligned to the format's block, offset plus extent
+inside the level, and an extent that is a whole number of blocks or ends at the
+level edge. For a destination with other block dimensions the extent is scaled
+from source texels to destination blocks and checked in whole blocks, so a
+copy into a mip smaller than one block passes. A copy that fails is dropped and
+logged ("Dropped a copy outside a trimmed image"). It is not re-uploaded from
+guest memory: copy sources are GPU-written images, so guest memory is not
+authoritative for them. Copies between untrimmed images pass unchecked because
+rescaled images carry copies in scaled texels that exceed the guest size;
+trimmed images are never rescaled (rescaleable needs a single level). Item 170
+point 2, tests `[trimmed_copies]` in `src/tests/video_core/trimmed_image_copies.cpp`:
+the Mario Kart World BC6H array (8192x8192, 68 layers, 12 levels) with level
+offsets 2 and 3 against an independent level size table, legal edge copies down
+to 1x1, BC6H to R32G32B32A32_UINT, ASTC 8x8, sixteen invalid remaps, four
+copies Vulkan rejects at the smallest levels and the trimmed staging size. Not
+yet observed on a GPU. GPU writes into dropped levels are lost, which can show
+as lower detail only where a game samples them.
+
+Known gaps from before issue 170, found in review and left open: the alias copy
+builder (image_base.cpp, AddImageAlias) gives extents in blocks for compressed
+formats, so between two trimmed compressed aliases the last 4x4 level arrives as
+a 1x1 copy, which HostImageCopies now drops, and larger levels copy only a
+sixteenth of the level. Between untrimmed aliases those copies still reach
+Vulkan. A BC6H and an ASTC image with the same guest bytes per block take the
+direct vkCmdCopyImage path even when ASTC is decoded to RGBA8 on the host, whose
+texel size differs.
 
 The guest, unswizzled and converted size helpers and ImageInfo::layer_stride are
 u32. The BC6H array's 0x16ad80000 bytes truncate to 0x6ad80000 (logged as

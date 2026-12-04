@@ -2228,12 +2228,9 @@ void TextureCacheRuntime::CopyImage(Image& dst, Image& src,
     const VkImageAspectFlags aspect_mask = dst.AspectMask();
     ASSERT(aspect_mask == src.AspectMask());
 
-    for (VideoCommon::ImageCopy copy : copies) {
-        copy.src_subresource.base_level -= static_cast<s32>(src.host_level_offset);
-        copy.dst_subresource.base_level -= static_cast<s32>(dst.host_level_offset);
-        if (copy.src_subresource.base_level >= 0 && copy.dst_subresource.base_level >= 0) {
-            vk_copies.push_back(MakeImageCopy(copy, aspect_mask));
-        }
+    for (const VideoCommon::ImageCopy& copy : VideoCommon::HostImageCopies(
+             copies, src.info, src.host_level_offset, dst.info, dst.host_level_offset)) {
+        vk_copies.push_back(MakeImageCopy(copy, aspect_mask));
     }
     if (vk_copies.empty()) {
         return;

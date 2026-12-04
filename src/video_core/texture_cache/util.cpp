@@ -22,6 +22,7 @@
 #include "common/bit_util.h"
 #include "common/common_types.h"
 #include "common/div_ceil.h"
+#include "common/logging.h"
 #include "common/scratch_buffer.h"
 #include "common/settings.h"
 #include "video_core/compatible_formats.h"
@@ -1539,6 +1540,74 @@ ImageInfo TrimmedLevelsInfo(const ImageInfo& info, s32 first_level) {
     trimmed.resources.levels -= first_level;
     trimmed.layer_stride -= static_cast<u32>(FullUploadSwizzles(info)[first_level].buffer_offset);
     return trimmed;
+}
+
+[[nodiscard]] static bool CopyFitsAxis(s32 offset, u32 extent, u32 level, u32 block,
+                                       bool whole_blocks) {
+    if (offset < 0 || static_cast<u32>(offset) % block != 0) {
+        return false;
+    }
+    const u32 end = static_cast<u32>(offset) + extent;
+    if (whole_blocks) {
+        return Common::DivCeil(end, block) <= Common::DivCeil(level, block);
+    }
+    return end <= level && (extent % block == 0 || end == level);
+}
+
+[[nodiscard]] static bool CopyFitsLevel(const ImageInfo& info, const SubresourceLayers& layers,
+                                        const Offset3D& offset, const Extent3D& extent,
+                                        bool whole_blocks) {
+    if (layers.base_level < 0 || layers.base_level >= info.resources.levels ||
+        layers.base_layer < 0 || layers.num_layers < 1 ||
+        layers.base_layer + layers.num_layers > info.resources.layers) {
+        return false;
+    }
+    const Extent3D level = MipSize(info.size, static_cast<u32>(layers.base_level));
+    return CopyFitsAxis(offset.x, extent.width, level.width, DefaultBlockWidth(info.format),
+                        whole_blocks) &&
+           CopyFitsAxis(offset.y, extent.height, level.height, DefaultBlockHeight(info.format),
+                        whole_blocks);
+}
+
+[[nodiscard]] static bool CopyFitsBoth(const ImageInfo& src, const ImageInfo& dst,
+                                       const ImageCopy& copy) {
+    const u32 src_block_width = DefaultBlockWidth(src.format);
+    const u32 src_block_height = DefaultBlockHeight(src.format);
+    const u32 dst_block_width = DefaultBlockWidth(dst.format);
+    const u32 dst_block_height = DefaultBlockHeight(dst.format);
+    const bool scaled = src_block_width != dst_block_width || src_block_height != dst_block_height;
+    const Extent3D dst_extent =
+        scaled ? Extent3D{Common::DivCeil(copy.extent.width, src_block_width) * dst_block_width,
+                          Common::DivCeil(copy.extent.height, src_block_height) * dst_block_height,
+                          copy.extent.depth}
+               : copy.extent;
+    return CopyFitsLevel(src, copy.src_subresource, copy.src_offset, copy.extent, false) &&
+           CopyFitsLevel(dst, copy.dst_subresource, copy.dst_offset, dst_extent, scaled);
+}
+
+boost::container::small_vector<ImageCopy, 16> HostImageCopies(
+    std::span<const ImageCopy> copies, const ImageInfo& src, u32 src_level_offset,
+    const ImageInfo& dst, u32 dst_level_offset) {
+    const bool trimmed = src_level_offset != 0 || dst_level_offset != 0;
+    boost::container::small_vector<ImageCopy, 16> host_copies;
+    for (ImageCopy copy : copies) {
+        if (trimmed && !CopyFitsBoth(src, dst, copy)) {
+            LOG_WARNING(HW_GPU,
+                        "Dropped a copy outside a trimmed image: {} level {} layers {}+{} -> {} "
+                        "level {} layers {}+{}",
+                        src.format, copy.src_subresource.base_level,
+                        copy.src_subresource.base_layer, copy.src_subresource.num_layers,
+                        dst.format, copy.dst_subresource.base_level,
+                        copy.dst_subresource.base_layer, copy.dst_subresource.num_layers);
+            continue;
+        }
+        copy.src_subresource.base_level -= static_cast<s32>(src_level_offset);
+        copy.dst_subresource.base_level -= static_cast<s32>(dst_level_offset);
+        if (copy.src_subresource.base_level >= 0 && copy.dst_subresource.base_level >= 0) {
+            host_copies.push_back(copy);
+        }
+    }
+    return host_copies;
 }
 
 void SwizzleImage(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr, const ImageInfo& info,

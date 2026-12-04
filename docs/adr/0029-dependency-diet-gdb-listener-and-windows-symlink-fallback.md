@@ -34,9 +34,10 @@ killed, `listening_port == 0` invalid); it has no mutant for the close.
 - Member acceptor (state of `f9ad9157dd`): `Port()` reads `local_endpoint()` on the caller thread
   while the server thread would close the acceptor, a race between those two threads. The
   destructor is not involved: it calls `ShutdownServer` (`join`) before members are destroyed.
-- Draft that cleared `listening_port` first and closed the acceptor when the lambda is destroyed
-  (never committed; mutation run `20261204-051259-1318296`, source hash `05252148…`): a test sees the
-  wrong state only between the two steps, so it cannot guard the order.
+- Draft with an explicit `acceptor.close()` before `listening_port = 0` (never committed; run
+  `20261204-051259-1318296`, source hash `05252148…`): removing the call (line 156) survived,
+  because the lambda's destructor then closes the acceptor microseconds after the reset. The block
+  scope removes that call, so the close cannot be dropped.
 
 ### Evidence
 
@@ -110,8 +111,8 @@ errors 0/87/50/5 close all handles; `fs_symlink` repo test passes normally and w
 
 ### Context
 
-The `find_ffmpeg_component` test asserts that the found library lies under `FFMPEG_DIR`. R3: valid
-prefixes with a trailing separator, `//` or `./` failed with "is not under".
+The `find_ffmpeg_component` test asserts that the found library lies under `FFMPEG_DIR`. R3/R4: valid
+prefixes with a trailing separator, `//` or `/../` failed with "is not under".
 
 ### Decision
 

@@ -4,29 +4,12 @@ Detail for [AGENTS.md](../../AGENTS.md#emulator-tests-on-the-rdna4-test-host); e
 
 ## Harness facts every test brief relies on (`orchid` MCP)
 
-- A route belongs to the snapshot (save state) it was recorded on. `route_list` shows it, `boot`
-  takes it as `snapshot=...`, and `route_play` refuses a session booted from another one. From the
-  default `initial` (a fresh save) the same inputs end in tutorials and intros.
-
-  | Game | Snapshot | Route | Ends in |
-  |---|---|---|---|
-  | Mario Tennis Fever | `mtf-after-first-practice-20261107` | `mtf-stadium-match-v4` | Free Play match (waits for the player HUD) |
-  | Donkey Kong Bananza | imported save (see `gate_list`) | tunnel entry v4 (see `gate_list`) | mining tunnel, HUD checkpoint |
-  | Yoshi and the Mysterious Book | `yoshi-chapter-one-saved-20261106-2114` | `yoshi-wildwoods-entry-v2` | Wildwoods level, Yoshi controllable |
-  | Super Mario Bros. Wonder | `wonder-goal60-overworld-20261107` | `wonder-level-entry-v2` | inside a level, HUD checkpoint |
-  | Pokémon Pokopia | `pokopia-intro-language-set-20261107` | `pokopia-cave-v3` | first cave, character controllable |
-  | Hyrule Warriors: Age of Imprisonment | `hw-blur-mission-20261106` (2x; the gate overrides to 1x) | `hw-mission-v2` (long: `route_start`) | mission, objective text checkpoint |
-  | Star Fox | `starfox-tutorial-controls-loop-20261107` | `starfox-flight-v3` | flight tutorial, Arwing controllable |
-  | Kirby and the Forgotten Land | DLC save (see `snapshot_list`) | `kirby-stage-v2` | stage "Meteor Shower's Arrival" (no HUD at full health: checkpoint on the mission screen before, confirm on the screenshot) |
-  | Orbitals | `initial`, boot with `settings={"player_1_connected":"true"}` (co-op: needs a second controller) | `orbitals-gameplay-v2` | ship interior, both characters controllable |
-  | Xenoblade Chronicles: Definitive Edition | no save: New Game (see `snapshot_list`) | `xbde-battle-v2` | prologue battle |
-  | Xenoblade Chronicles 2 | no save: New Game (see `snapshot_list`) | `xb2-field-v2` | first battle, Rex controllable |
-  | Xenoblade Chronicles X: Definitive Edition | the maintainer's save (see `snapshot_list`) | `xbx-field-v2-a` | field, minimap HUD |
-
-  Snapshots and routes imported from the maintainer's saves are described by scene above; get
-  the concrete IDs from `snapshot_list` and `route_list`. All twelve are registered for the gate
-  (`gate_list`). Kirby Air Riders has no route on purpose: its races can hang the GPU (README:
-  do not play).
+- Get the current gate route, snapshot, settings, and readiness from `gate_list`. For another
+  route, get its snapshot and settings from `route_list` before booting. A fresh save can
+  lead the same inputs through tutorials and intros.
+- For Kirby and the Forgotten Land, confirm gameplay on the screenshot after the mission screen
+  checkpoint. The HUD disappears at full health. Orbitals needs a second controller for co-op.
+  Kirby Air Riders races can hang the GPU. Follow the [project scope](../../README.md#project-scope).
 
 - Routes should wait for screens, not for seconds: `wait_checkpoint(name, buttons=..)` waits until
   a recorded screen region appears (optionally pressing a button meanwhile) and is saved into the
@@ -89,7 +72,7 @@ Before starting a release build, boot every game listed under "Project scope" in
 once and play it briefly into real gameplay (not the title or main menu). Commits, pushes to
 `main` and pull requests need no gate: the full gate takes about an hour, too long for every
 change. A fix for a specific game is still verified in that game's real gameplay (its route
-from the table above, or by hand) before the commit.
+from `gate_list` or `route_list`, or by hand) before the commit.
 
 - Release freeze: before the gate, write the SHA under test to `~/Orchid/release-freeze`; delete
   the file after publication. While it exists, the local pre-push hook refuses pushes to `main`

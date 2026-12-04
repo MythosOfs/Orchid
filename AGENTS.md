@@ -4,13 +4,11 @@ Commit and push requested changes to `origin/main` when the required checks pass
 
 Run `./tools/check-agent.sh` for local repository checks. Keep non-obvious decisions and reverse-engineered facts in the matching [ADR](docs/adr/).
 
-Use `./tools/build-local.sh` for incremental development. See [Build.md](docs/Build.md) for shared dependencies and debug/performance configurations. Keep Release/PGO flags and packaging targets unless the task changes them. Compare hosted runner timings and cache statistics for CI performance claims. Let active release runs finish before applying build optimizations.
+Keep Release/PGO flags and packaging targets unless the task changes them. Compare hosted runner timings and cache statistics for CI performance claims. Let active release runs finish before applying build optimizations.
 
-For C++ symbols and call sites, use clangd after `orchid-lsp-setup`. Build and test structural rewrites.
+Production and test changes require a passing `orchid-agent-test` run before push. Target exercised production lines and report the checked files and line budget. Add coverage or demonstrate equivalence for surviving mutants. Keep mutation builds private and serialize access to each Ninja build directory.
 
-Production and test changes require a passing `orchid-agent-test` run before push. Use its help to select the build directory, Catch2 filter, diff base and relevant production lines. If the automatic pick misses exercised code, target the relevant lines explicitly. Add coverage or demonstrate equivalence for surviving mutants. Report the checked files and line budget. Keep mutation builds private and serialize access to each Ninja build directory.
-
-Read [ExpectTests.md](docs/ExpectTests.md) for golden tests. Explain intentional reference changes in the commit. If a review repeats a class of findings, turn earlier cases into fixtures, add an independent oracle and a parity check, prove each case fails before its fix, and record its origin and the evidence for each behavior change.
+If a review repeats a class of findings, turn earlier cases into fixtures, add an independent oracle and a parity check, prove each case fails before its fix, and record its origin and the evidence for each behavior change.
 
 ## Emulator tests on the RDNA4 test host
 

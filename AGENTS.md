@@ -1,14 +1,12 @@
-# Orchid repository instructions
+# Orchid
 
 Commit and push requested changes to `origin/main` when the required checks pass and the task permits it. Fetch and integrate the latest main before pushing. Limit commits to the task, preserve others' work and report branch protection or permission failures.
 
-Run `./tools/check-agent.sh` for local repository checks. Keep non-obvious decisions and reverse-engineered facts in the matching [ADR](docs/adr/).
+Run `./tools/check-agent.sh` for local checks. Source and tests are authoritative.
 
 Keep Release/PGO flags and packaging targets unless the task changes them. Compare hosted runner timings and cache statistics for CI performance claims. Let active release runs finish before applying build optimizations.
 
 Production and test changes require a passing `orchid-agent-test` run before push. Target exercised production lines and report the checked files and line budget. Add coverage or demonstrate equivalence for surviving mutants. Keep mutation builds private and serialize access to each Ninja build directory.
-
-If a review repeats a class of findings, turn earlier cases into fixtures, add an independent oracle and a parity check, prove each case fails before its fix, and record its origin and the evidence for each behavior change.
 
 ## Emulator tests on the RDNA4 test host
 
@@ -24,6 +22,6 @@ Use [housekeeping.md](docs/agents/housekeeping.md) for disk checks at task start
 
 ## OpenWiki
 
-Use OpenWiki when requested or to resolve a concrete architecture question. Retrieve just the relevant pages with the OpenWiki tools or [quickstart.md](openwiki/quickstart.md). Source and tests are authoritative. Refresh generated pages through the documented update process.
+Use OpenWiki when requested or to resolve a concrete architecture question. Retrieve just the relevant pages with the OpenWiki tools or [quickstart.md](openwiki/quickstart.md). Refresh generated pages through the documented update process.
 
 <!-- OPENWIKI:END -->

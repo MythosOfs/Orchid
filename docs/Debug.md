@@ -19,13 +19,6 @@ Once Graphics Debugging is enabled, run the problematic game again and continue.
 
 Debug logs can be found in `General -> Debug -> Open Log Location` on desktop, and `Share Debug Logs` on Android. This MUST be included in all bug reports, except for certain UI bugs -- but we still highly recommend them even for UI bugs.
 
-## Debugging (host code)
-
-Ignoring SIGSEGV when debugging in host:
-
-- **gdb**: `handle SIGSEGV nostop pass`.
-- **lldb**: `pro hand -p true -s false -n false SIGSEGV`.
-
 ## Debugging (guest code)
 
 ### gdb

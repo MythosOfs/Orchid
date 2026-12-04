@@ -1,7 +1,5 @@
 # Tools
 
-Tools for Eden and other subprojects. When adding new scripts please use `#!/bin/sh -e` or `#!/usr/bin/env <interpreter>` (for `.py`, `.rb`, or `.perl`). Keep scripts POSIX compliant (i.e not require hard `bash` to run, just plain old `sh`).
-
 ## Third-Party
 
 - [CPMUtil Scripts](./cpm)
@@ -16,7 +14,6 @@ Tools for Eden and other subprojects. When adding new scripts please use `#!/bin
 
 - `generate_converters.py`: Generates converters for given formats of textures (C++ helper).
 - `svc_generator.py`: Generates the files `src/core/hle/kernel/svc.cpp` and `src/core/hle/kernel/svc.h` based off prototypes.
-- `shellcheck.sh`: Ensure POSIX compliance (and syntax sanity) for all tools in this directory and subdirectories.
 - `llvmpipe-run.sh`: Sets environment variables needed to run any command (or Eden) with llvmpipe.
 - `optimize-assets.sh`: Optimizes PNG assets with OptiPng.
 - `update-cpm.sh`: Updates CPM.cmake to the latest version.
@@ -25,12 +22,7 @@ Tools for Eden and other subprojects. When adding new scripts please use `#!/bin
     * Requires: `png2icns` (libicns), ImageMagick, [`svgo`](https://github.com/svg/svgo)
 - `dtrace-tool.sh`
 - `lanczos-gen.pl`: Generates constants for the Lanczos filter.
-- `clang-format.sh`: Runs `clang-format` on the entire codebase.
-    * Requires: clang
 - `find-unused-strings.sh`: Find any unused strings in the Android app (XML -> Kotlin).
-- `cpp-lint.sh`: Homemade dumb C++ linter.
-- `fuzzsettings.cpp`: Fuzz settings files.
-
 ## Android
 
 It's recommended to run these scripts after almost any Android change, as they are relatively fast and important both for APK bloat and CI.

@@ -164,45 +164,6 @@ Releases are on the [releases page](https://github.com/MythosOfs/Orchid/releases
 Linux: `chmod +x` the AppImage and run it; it needs glibc 2.39 or newer. Windows: extract the zip
 and run `orchid.exe`.
 
-## Build the newest commit yourself
-
-For repeated local Linux testing, use the [faster development build](docs/Build.md#faster-local-linux-test-builds)
-with `./tools/build-local.sh` after installing the dependencies and `ccache`.
-
-Linux. Install the dependencies once:
-
-```sh
-# Arch / CachyOS
-sudo pacman -Syu --needed base-devel boost catch2 cmake enet ffmpeg fmt git glslang libzip lz4 \
-  ninja nlohmann-json openssl opus qt6-base qt6-multimedia qt6-wayland sdl3 zlib zstd \
-  zip unzip vulkan-headers vulkan-utility-libraries libusb spirv-tools spirv-headers
-```
-
-Ubuntu 26.04, Debian 13 and other distributions: see [docs/Deps.md](docs/Deps.md).
-
-Clone `main`, configure and build:
-
-```sh
-git clone https://github.com/MythosOfs/Orchid.git
-cd Orchid
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DYUZU_TESTS=OFF \
-  -DVulkanHeaders_FORCE_BUNDLED=ON -DVulkanUtilityLibraries_FORCE_BUNDLED=ON
-cmake --build build
-./build/bin/orchid
-```
-
-Later, to move to the newest commit (only changed files get rebuilt):
-
-```sh
-git pull
-cmake --build build
-```
-
-The first configure downloads further dependencies into `.cache/cpm`; the two Vulkan flags use the
-bundled headers, as the release builds do, so a newer system Vulkan package cannot break the build. A self-built binary has no
-update checker; `git pull` is the update. Windows (MSVC) and macOS builds are described in the
-[build guide](docs/Build.md).
-
 ## Documentation
 
 - [User handbook](docs/user/README.md)

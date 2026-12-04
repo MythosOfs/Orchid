@@ -58,8 +58,6 @@ Keep host input and PGO/layer failures isolated from game graphics changes.
 Deduplicate fork candidates by commit and equivalent implementation before
 selecting candidates relevant to these failures.
 
-Each production fix needs a failing regression case where feasible, relevant
-`orchid-agent-test` checks, the local build from `tools/build-local.sh`, and an
-isolated affected-game run with inspected screenshots. Windows/NVIDIA and Deck
+Each production fix needs relevant `orchid-agent-test` checks and an isolated affected-game run with inspected screenshots. Windows/NVIDIA and Deck
 reports require matching-environment validation before claiming resolution.
 No emulator fix or game validation has been completed by this initial ledger.

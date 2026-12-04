@@ -5,7 +5,7 @@ description: Task routing across all module and workflow pages.
 tags: [orchid, development]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T21:54:46.723Z
+    at: 2026-12-04T06:49:38.659Z
 sources:
   - id: openwiki-source-23775c3de52f3ab95a13cb8b
     resource: repo://README.md
@@ -19,7 +19,7 @@ sources:
     resource: repo://src/yuzu_cmd/yuzu.cpp
   - id: openwiki-source-849abc74091a24580c4169e4
     resource: repo://src/yuzu/main_window.cpp
-generated: { by: "codex", at: "2026-11-26T21:54:46.723Z" }
+generated: { by: "codex", at: "2026-12-04T06:49:38.659Z" }
 ---
 
 # Orchid quickstart
@@ -42,7 +42,7 @@ Orchid is an experimental Switch 2 emulator. The [project README](../README.md#p
 | Trace a Qt or SDL frontend event | [Qt and SDL frontends](architecture/frontends.md) |
 | Follow global, per-game or runtime settings | [Configuration and per-title settings](architecture/configuration.md) |
 | Select the test harness, route or offline debugging tool | [Orchid harness and development tools](development/harness-and-tools.md) |
-| Build locally, inspect PGO or prepare a release | [Build, PGO and release](development/build-and-test.md) |
+| Inspect PGO or prepare a release | [Build, PGO and release](development/build-and-test.md) |
 
 The [source build graph](../src/CMakeLists.txt#L273) places shared emulation subsystems under `src/` and enables the Qt and command-line frontends through separate options. Each frontend supplies a window to the shared core load path. Follow the emulation page for those callers before changing a behavior that both frontends use.
 
@@ -52,7 +52,7 @@ From the repository root, run `openwiki --update` with the standalone OpenWiki C
 
 ## Start from an entry point
 
-A desktop boot crosses the frontend, Process/Loader and Core::System boundaries before the CPU execution loop owns the running thread. Qt hands session control to an EmuThread after loading, while the core registers the initialized process with the applet manager. Use the table to narrow the next source lookup by the boundary where the behavior first diverges. [`main_window.cpp`](../src/yuzu/main_window.cpp#L2196) [`core.cpp`](../src/core/core.cpp#L404) [`core.cpp`](../src/core/core.cpp#L446) [`cpu_manager.cpp`](../src/core/cpu_manager.cpp#L73)
+A desktop boot crosses the frontend, Process/Loader and Core::System boundaries before the CPU execution loop owns the running thread. Qt hands session control to an EmuThread after loading, while the core registers the initialized process with the applet manager. Use the table to narrow the next source lookup by the boundary where the behavior first diverges. [`main_window.cpp`](../src/yuzu/main_window.cpp#L2220) [`core.cpp`](../src/core/core.cpp#L404) [`core.cpp`](../src/core/core.cpp#L446) [`cpu_manager.cpp`](../src/core/cpu_manager.cpp#L73)
 
 ## Related pages
 

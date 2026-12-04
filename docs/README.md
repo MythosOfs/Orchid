@@ -4,12 +4,10 @@ Are you just a casual user? Take a look at our [User Handbook](./user) then!
 
 If you want to register/signup as a contributor, take a gander at [CONTRIBUTING.md](../CONTRIBUTING.md).
 
-This contains documentation created by developers, build instructions, guidelines, instructions/layouts for [cool stuff we made](./CPMUtil.md), and more.
-
-- **[General Build Instructions](./Build.md)**
+- **[Platform and Release Builds](./Build.md)**
 - **[CMake Options](./Options.md)**
 - **[Cross Compiling](./CrossCompile.md)**
-- **[Development Guidelines](./Development.md)**
+- **[Licensing and Pull Requests](./Development.md)**
 - **[Dependencies](./Deps.md)**
 - **[Debug Guidelines](./Debug.md)**
   - **[RenderDoc](./Debug.md#renderdoc)**
@@ -29,7 +27,6 @@ This contains documentation created by developers, build instructions, guideline
 Policies and information on development.
 
 - **[AI and LLM Usage](./policies/AI.md)**
-- **[Coding guidelines](./policies/Coding.md)**
 - **[Contributing](../CONTRIBUTING.md)**
 
 ## Externals

@@ -30,7 +30,6 @@ Mario Tennis Fever first, plus the shader, kernel and graphics work other games 
   <a href="#performance-and-compatibility">Performance</a> |
   <a href="#showcase">Showcase</a> |
   <a href="#download">Download</a> |
-  <a href="#build-the-newest-commit-yourself">Build it yourself</a> |
   <a href="#documentation">Documentation</a> |
   <a href="#license">License</a>
 </p>
@@ -81,7 +80,7 @@ into `main` (formerly `mario-tennis-fever`), including the experimental `mario-t
 
 Commits land often, but they do not start a build. Release builds are started by hand
 (Actions > release-binaries > Run workflow), so the newest release can be several commits behind
-its branch. To run the newest commit, [build it yourself](#build-the-newest-commit-yourself).
+its branch.
 
 ## What Orchid adds
 

@@ -408,7 +408,7 @@ TEST_CASE("ASTC transcode: a decode image that does not fit is retried smaller, 
     }
 }
 
-TEST_CASE("A try-allocation returns empty only when out of device or host memory",
+TEST_CASE("A try-allocation throws unless it succeeds or runs out of device or host memory",
           "[video_core][vulkan][astc_batches]") {
     CHECK_NOTHROW(CheckUnlessOutOfMemory(VK_SUCCESS));
     CHECK_NOTHROW(CheckUnlessOutOfMemory(VK_ERROR_OUT_OF_DEVICE_MEMORY));
@@ -417,7 +417,7 @@ TEST_CASE("A try-allocation returns empty only when out of device or host memory
 }
 
 TEST_CASE("An ordinary image stays backed when it fits and goes sparse only out of device memory",
-          "[video_core][vulkan][astc_batches]") {
+          "[video_core][vulkan][astc_batches][sparse_fallback]") {
     constexpr VkDeviceSize Limit = 512_MiB;
     LavapipeTextures gpu(false, "512");
     if (!gpu.runtime) {
@@ -446,9 +446,19 @@ TEST_CASE("An ordinary image stays backed when it fits and goes sparse only out 
 
     const std::vector<vk::Buffer> fillers = gpu.FillHeap(Limit);
     CHECK_FALSE(static_cast<bool>(gpu.allocator->TryCreateImage(ci, false)));
-    const vk::Image sparse = gpu.allocator->CreateImage(ci);
-    REQUIRE(static_cast<bool>(sparse));
-    CHECK(sparse.IsUnbacked());
+    if (gpu.device->CanUseUnbackedSparseImages() &&
+        gpu.device->IsSparseResidencyImageSupported(VK_IMAGE_TYPE_2D)) {
+        const vk::Image sparse = gpu.allocator->CreateImage(ci);
+        REQUIRE(static_cast<bool>(sparse));
+        CHECK(sparse.IsUnbacked());
+        return;
+    }
+    try {
+        static_cast<void>(gpu.allocator->CreateImage(ci));
+        FAIL("an image that does not fit was created without a sparse fallback");
+    } catch (const vk::Exception& e) {
+        CHECK(e.GetResult() == VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    }
 }
 
 TEST_CASE("ASTC transcode: an output buffer that needs the OOM wait still gets every batch",

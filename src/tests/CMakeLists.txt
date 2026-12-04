@@ -365,6 +365,10 @@ target_link_libraries(stall_diagnostics_session PRIVATE common ${PLATFORM_LIBRAR
 add_test(NAME stall_diagnostics_enabled COMMAND ${CMAKE_COMMAND} -E env
     EDEN_NX2_STALL_DIAGNOSTICS=1 $<TARGET_FILE:stall_diagnostics_session> enabled)
 
+# The sparse-unbacked switch is read once per process, so the disabled policy needs its own run.
+add_test(NAME astc_allocator_sparse_disabled COMMAND ${CMAKE_COMMAND} -E env
+    EDEN_NX2_SPARSE_UNBACKED=0 $<TARGET_FILE:tests> "[sparse_fallback]")
+
 # Standalone: the frame telemetry and handle trace streams read their switches once per process.
 add_executable(debug_stream_contract debug_stream_contract.cpp)
 target_link_libraries(debug_stream_contract PRIVATE common ${PLATFORM_LIBRARIES} Threads::Threads)

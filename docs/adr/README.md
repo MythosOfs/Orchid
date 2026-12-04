@@ -30,3 +30,4 @@ Decisions and facts the code cannot show. Code in `src/` carries no comments ([0
 | [0026](0026-pokopia-and-bananza-rendering-fork-fixes.md) | Pokopia and Bananza rendering fixes from the fork scan (sparse joins, clears, downloads, storage pointers, passthrough outputs) |
 | [0027](0027-gpu-and-emulator-hang-fork-fixes.md) | GPU and emulator hang fixes from the fork scan (CAS ceiling, single-return helpers, RADV mesh SGPRs, geometry rebind, split writes around calls, bounded host waits, font fallback) |
 | [0028](0028-hyrule-warriors-and-xenoblade-perf-fork-fixes.md) | Hyrule Warriors and Xenoblade performance fixes from the fork scan (present wait per title, evictions without GPU waits, gloom decal lowering, samples query carry) |
+| [0029](0029-dependency-diet-gdb-listener-and-windows-symlink-fallback.md) | Dependency diet (item 180): GDB listener close order, loopback test seam, Windows reparse-tag fallback and stack buffer, normalized FFmpeg prefix check |

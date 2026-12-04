@@ -8,7 +8,7 @@ Eden is primarily designed to run on amd64 (x86_64--Intel/AMD 64-bit) and aarch6
 
 ## amd64
 
-AMD64, aka x86_64, is the most tested and supported architecture for desktop targets. Android is entirely unsupported.
+AMD64, aka x86_64, is the most tested and supported architecture.
 
 ### Caveats
 
@@ -20,13 +20,13 @@ Intel Macs are believed to be supported, but no CI is provided for them. Perform
 
 ## aarch64
 
-ARM64, aka aarch64, is the only supported architecture for Android, with limited experimental support available on Linux, Windows, and macOS.
+ARM64, aka aarch64, has limited experimental support on Linux, Windows, and macOS.
 
 ### Caveats
 
-NCE (Native Code Execution) is currently only available on Android and (experimentally) Linux. Support for macOS is in the works, but Windows is extremely unlikely to ever happen (if you want it--submit patches!). Generally, if NCE is available, you should pretty much always use it due to the massive performance hit JIT has.
+NCE (Native Code Execution) is currently only available (experimentally) on Linux. Support for macOS is in the works, but Windows is extremely unlikely to ever happen (if you want it--submit patches!). Generally, if NCE is available, you should pretty much always use it due to the massive performance hit JIT has.
 
-When NCE is enabled, do note that the GPU will almost always be the limiting factor. This is especially the case for Android, as well as desktops that lack dedicated GPUs; Adreno, Mali, PowerVR, etc. GPUs are generally significantly weaker relative to their respective CPUs.
+When NCE is enabled, do note that the GPU will almost always be the limiting factor. This is especially the case for desktops that lack dedicated GPUs.
 
 Windows/arm64 is *very* experimental and is unlikely to work at all. Support and testing is in the works.
 
@@ -38,8 +38,6 @@ RISC-V, aka riscv64, is sparsely tested, but preliminary tests from developers h
 
 Windows/riscv64 doesn't exist, and may never (until corporate greed no longer consumes Microsoft).
 
-Android/riscv64 is interesting. While support for it may be added if and when RISC-V phones/handhelds ever go mainstream, arm64 devices will always be preferred due to NCE.
-
 Only Fedora/riscv64 has been tested, but in theory, every riscv64 distribution that has *at least* the standard build tools, Qt, FFmpeg, and SDL3 should work.
 
 ## Other
@@ -50,7 +48,7 @@ IA-64 (Itanium) support is completely unknown. Existing amd64 packages will not 
 
 # Platforms
 
-The vast majority of Eden's testing is done on Windows, Linux, and Android. However, first-class support is also provided for:
+The vast majority of Eden's testing is done on Windows and Linux. However, first-class support is also provided for:
 
 - FreeBSD (amd64, aarch64)
 - HaikuOS (amd64)
@@ -78,46 +76,6 @@ Neither AMD/NVIDIA drivers work nearly as well as Linux's RADV drivers. Compatib
 ### Windows on ARM
 
 If you're using Snapdragon X or 8CX, install the [Vulkan translation layer](https://apps.microsoft.com/detail/9nqpsl29bfff?hl=en-us&gl=USE) only if the stock drivers don't work. And of course always keep your system up-to-date.
-
-## Android
-
-A cooler is always recommended. Phone SoCs tend to get very hot, especially those manufactured with the Samsung process or those lacking in power.
-
-Adreno 6xx and 7xx GPUs with Turnip drivers will always have the best compatibility. "Stock" (system) drivers will have better performance on Adreno, but compatibility will suffer. Better support for stock drivers (including Adreno 8xx) is in the works.
-
-Android 16 is always recommended, as it brought major improvements to Vulkan requirements and compatibility, *plus* significant performance gains. Some users reported an over 50% performance gain on some Pixel phones after updating.
-
-Mali, PowerVR, Xclipse, and other GPU vendors generally lack in performance and compatibility. Notably:
-- No PowerVR GPUs *except* the DXT-48-1536 are known to work with Eden at all.
-- No Xclipse GPUs *except* the very latest (e.g. Xclipse 950) are known to work with Eden at all.
-- Mali has especially bad performance, though the Mali-G715 (Tensor G4) and Immortalis-G925 are known to generally run surprisingly well, especially on Android 16.
-- The status of all other GPU vendors is unknown. As long as they support Vulkan, they theoretically can run Eden.
-- Note that these GPUs generally don't play well with driver injection. If you choose to inject custom drivers via a rooted system (Panfrost, RADV, etc), you may see good results.
-
-Qualcomm Snapdragon SoCs are generally the most well supported.
-- Google Tensor chips have pretty terrible performance, but even the G1 has been proven to be able to run some games well on the Pixel 6 Pro.
-  * The Tensor G4 is the best-supported at the time. How the G5 currently fares is unknown, but on paper, it should do about as well as a Snapdragon 8 Gen 2 with stock drivers.
-- Samsung Exynos chips made before 2022 are not supported.
-- MediaTek Dimensity chips are extremely weak and most before mid-2023 don't work at all.
-  * This means that most budget phones won't work, as they tend to use old MediaTek SoCs.
-  * Generally, if your phone doesn't cost *at least* as much as a Switch itself, it will not *emulate* the Switch very well.
-- Snapdragon 865 and other old-ish SoCs may benefit from the Legacy build. These will reduce performance but *should* drastically improve compatibility.
-- If you're not sure how powerful your SoC is, check [NanoReview](https://nanoreview.net/en/soc-compare) - e.g. [Tensor G5](https://archive.is/ylC4Z).
-  * A good base to compare to is the Snapdragon 865--e.g. [Tensor vs SD865](https://archive.is/M1P58)
-  * Some benchmarks may be misleading due to thermal throttling OR RAM requirements.
-    - For example, a Pixel 6a (Tensor G1) performs about 1/3 as well as an 865 due to its lack of RAM and poor thermals.
-  * Remember--always use a cooler if you can, and you MUST have *at least* 8GB of RAM!
-- If you're not sure what SoC you have, check [GSMArena](https://www.gsmarena.com) - e.g. [Pixel 9 Pro](https://archive.ph/91VhA)
-
-Custom ROMs are recommended, *as long as* you know what you're doing.
-- For most devices, [LineageOS](https://lineageos.org/) is preferred.
-- [CalyxOS](https://calyxos.org/) is available as well.
-- For Google Pixel devices ONLY... and [soon another OEM](https://archive.ph/cPpMd)... [GrapheneOS](https://grapheneos.org/) is highly recommended.
-  * As of October 5, 2025, the Pixel 10 line is unsupported, however, [it will be](https://archive.is/viAUl) in the very near future!
-  * Keep checking the [FAQ page](https://grapheneos.org/faq#supported-devices) for news.
-- Custom ROMs will likely be exclusively recommended in the future due to Google's upcoming [draconian](https://archive.is/hGIjZ), [anti-privacy, anti-user](https://archive.is/mc1CJ) verification requirements.
-
-Eden is currently unavailable on F-Droid or the Play Store. Check back occasionally.
 
 ## macOS
 

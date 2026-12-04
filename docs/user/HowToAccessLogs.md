@@ -33,13 +33,3 @@ Use this when you need to review the logs to determine an issue or provide them 
 2. Navigate to *File > Open Orchid Folders > Log Folder*, a Dolphin file explorer window will appear.
 3. Your log files are now here for your review or upload.
 </aside>
-
-### Android
-
-*Logs are stored in the application data, so you wouldn't be able to access the files directly without a rooted device.*
-
-<aside>
-
-1. Open the Orchid application on your device.
-2. Navigate to *Settings > Share Debug Logs.* You can either save it to your device or send it through some other manner supported by your device.
-</aside>

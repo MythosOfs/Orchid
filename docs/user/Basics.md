@@ -32,7 +32,6 @@ If your GPU doesn't support or is just behind by a minor version, see Mesa envir
 Orchid stores its files in a folder named `orchid`:
 
 - **Windows**: `%AppData%\orchid` (`C:\Users\<USER>\AppData\Roaming\orchid`), with the configuration in `config` and the caches in `cache` inside it.
-- **Android**: Data is stored internally.
 - **Linux, macOS, FreeBSD, Solaris, OpenBSD**: `$XDG_DATA_HOME/orchid` (default `~/.local/share/orchid`: NAND, saves, keys, logs, mods), `$XDG_CONFIG_HOME/orchid` (default `~/.config/orchid`: settings) and `$XDG_CACHE_HOME/orchid` (default `~/.cache/orchid`: shader caches).
 
 If a `user` directory is present in the current working directory (on Windows: next to the `.exe`), that will override all global configuration directories and the emulator will use the `user` directory instead.
@@ -59,8 +58,6 @@ set "__GL_THREADED_OPTIMIZATIONS=1"
 set "SOME_OTHER_VAR=1"
 eden.exe
 ```
-
-Android doesn't have a convenient way to set environment variables.
 
 For other platforms, the recommended method is using a shell script:
 

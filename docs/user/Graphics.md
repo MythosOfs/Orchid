@@ -13,8 +13,7 @@ It needs Vulkan.
 - **Off**: the game is always told the display is SDR.
 - **Auto**: HDR while Windows HDR ("Use HDR") is on for the monitor that shows the game. Other
   hosts cannot tell, so Auto means SDR there.
-- **On**: HDR whenever the display driver offers an HDR swapchain format. Android always
-  presents SDR.
+- **On**: HDR whenever the display driver offers an HDR swapchain format.
 
 On Linux use On: Orchid has no way yet to ask the compositor whether the monitor runs in HDR.
 Mesa offers an HDR format on Wayland compositors with colour management and none on X11 or

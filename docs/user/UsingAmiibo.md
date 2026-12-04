@@ -4,10 +4,6 @@ Use this guide when you want to load Amiibo into your games for use with the Ede
 
 **[See here](https://evilperson1337.notion.site/Using-Amiibo-with-Eden-2b057c2edaf681b1b28ec6be600c6d3e) for an illustrated guide.**
 
-## Android
-
-TBD
-
 ## Desktop
 
 ### Pre-Requisites

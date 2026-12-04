@@ -8,7 +8,7 @@ When reporting issues or finding bugs, we often need backtraces, debug logs, or 
 
 If your bug is related to a graphical issue -- e.g. mismatched colors, vertex explosions, flickering, etc. -- then you are required to include graphical debugging logs in your issue reports.
 
-Graphics Debugging is found in General -> Debug on desktop, and Advanced Settings -> Debug on Android. Android users are all set; however, desktop users may need to install the Vulkan Validation Layers:
+Graphics Debugging is found in General -> Debug. You may need to install the Vulkan Validation Layers:
 
 - Windows: Install the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home)
 - Linux, BSD, etc: Install `vulkan-validation-layers`, `vulkan-layers`, or similar from your package manager. It should be located in e.g. `/usr/lib64/libVkLayer_khronos_validation.so`
@@ -17,7 +17,7 @@ Once Graphics Debugging is enabled, run the problematic game again and continue.
 
 ### Debug Logs
 
-Debug logs can be found in `General -> Debug -> Open Log Location` on desktop, and `Share Debug Logs` on Android. This MUST be included in all bug reports, except for certain UI bugs -- but we still highly recommend them even for UI bugs.
+Debug logs can be found in `General -> Debug -> Open Log Location`. This MUST be included in all bug reports, except for certain UI bugs -- but we still highly recommend them even for UI bugs.
 
 ## Debugging (host code)
 

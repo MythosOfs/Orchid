@@ -3,8 +3,7 @@
 # A file counts as called when its basename (or, for a file in a tool directory such as
 # tools/maxwell-ir/, the directory path) appears in another tracked file. Not checked:
 # tools/README.md, tools/checks, tools/cpm (third-party, own README) and *_test.* files.
-# ALLOW: tools that nothing else calls on purpose. The two Android helpers lost their only caller
-# (.forgejo) and go away with the Android removal; cpm-fetch-all.sh belongs to the dependency audit.
+# ALLOW: tools that nothing else calls on purpose; cpm-fetch-all.sh belongs to the dependency audit.
 ALLOW="tools/cpm-fetch-all.sh"
 tools=$(git ls-files tools ':!tools/README.md' ':!tools/checks' ':!tools/cpm' ':!tools/*_test.*')
 names=$(mktemp)

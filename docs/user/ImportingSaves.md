@@ -24,7 +24,3 @@ Use this guide when you want to manually import save files for use in the Eden e
     </aside>
 7. Close the file explorer as it is no longer needed.
 8. Launch the game in Eden and verify that the save data appears through whatever method the game implements.
-
-## Android
-
-TBD

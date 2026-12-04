@@ -2669,8 +2669,6 @@
 39 src/video_core/gpu_logging/gpu_logging.h
 1 src/video_core/gpu_logging/gpu_state_capture.cpp
 4 src/video_core/gpu_logging/gpu_state_capture.h
-3 src/video_core/gpu_logging/qualcomm_debug.cpp
-3 src/video_core/gpu_logging/qualcomm_debug.h
 28 src/video_core/gpu_split.cpp
 50 src/video_core/gpu_split.h
 23 src/video_core/gpu_thread.cpp

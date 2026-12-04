@@ -6,7 +6,7 @@ Even before an issue occurs, it is best practice to keep the same settings and d
 
 Try not to test PRs which are for documentation or extremely trivial changes (like a PR that changes the app icon), unless you really want to; generally avoid any PRs marked `[docs]`.
 
-If a PR specifies it is for a given platform (i.e `linux`) then just test on Linux. If it says `NCE` then test on Android and Linux ARM64 (Raspberry Pi and such). macOS fixes may also affect Asahi, test that if you can too.
+If a PR specifies it is for a given platform (i.e `linux`) then just test on Linux. If it says `NCE` then test on Linux ARM64 (Raspberry Pi and such). macOS fixes may also affect Asahi, test that if you can too.
 
 You may also build artifacts yourself, be aware that the resulting builds are NOT the same as those from CI, because of package versioning and build environment differences. One famous example is FFmpeg randomly breaking on many Arch distros due to packaging differences.
 
@@ -19,7 +19,7 @@ Here's some terminology you may want to familiarize yourself with:
 - PR: Pull request, a change in the codebase; from which the author of said change (the programmer) requests a pull of that branch into master (make it so the new code makes it into a release basically).
 - Bisect: Bilinear method of searching regressions, some regressions may be sporadic and can't be bisected, but the overwhelming majority are.
 - WIP: Work-in-progress.
-- Regression: A new bug/glitch caused by new code, i.e "Zelda broke in android after commit xyz".
+- Regression: A new bug/glitch caused by new code, i.e "Zelda broke on Linux after commit xyz".
 - Master: The "root" branch, this is where all merged code goes to, traditionally called `main`, `trunk` or just `master`, it contains all the code that eventually make it to stable releases.
 - `HEAD`: Latest commit in a given branch, `HEAD` of `master` is the latest commit on branch `master`.
 - `origin`: The default "remote", basically the URL from where git is located at, for most of the time that location is https://git.eden-emu.dev/eden-emu/eden.

@@ -882,6 +882,123 @@ void BuildBallotUnderBarrier(Fixture& f) {
     f.Return();
 }
 
+void BuildBarrierOnSharedValueAfterPartialReturn(Fixture& f) {
+    IR::Block* const head{f.Place()};
+    IR::Block* const after_exit{f.New()};
+    IR::Block* const merge{f.New()};
+    IR::IREmitter ir{*head};
+    const IR::U32 lid{Lid(ir)};
+    ir.WriteShared(32, ir.IMul(lid, ir.Imm32(4)), ir.Imm32(1));
+    ir.Barrier();
+    f.If(head, ir.IGreaterThanEqual(lid, ir.Imm32(6), false), after_exit);
+    f.Link(head, f.Place());
+    f.Link(head, after_exit);
+    f.Return();
+    f.EndIf(after_exit);
+    f.Place(after_exit);
+    IR::IREmitter tail{*after_exit};
+    const IR::U32 loaded{tail.LoadShared(32, false, tail.Imm32(0))};
+    f.If(after_exit, tail.IEqual(loaded, tail.Imm32(1)), merge);
+    IR::Block* const body_block{f.Place()};
+    f.Link(after_exit, body_block);
+    f.Link(after_exit, merge);
+    f.Link(body_block, merge);
+    IR::IREmitter body{*body_block};
+    body.Barrier();
+    Store(body, body.IMul(lid, body.Imm32(4)), body.IAdd(lid, body.Imm32(1)));
+    f.EndIf(merge);
+    f.Place(merge);
+    f.Return();
+}
+
+constexpr u64 S2rTidX = 0xf0c8000002170000ULL;
+constexpr u64 IsetpLaneNotZero = 0x366a038000070007ULL;
+constexpr u64 ExitIfP0 = 0xe30000000000000fULL;
+constexpr u64 BarSync = 0xf0a81b8000070000ULL;
+constexpr u64 S2rTidXToR1 = 0xf0c8000002170001ULL;
+constexpr u64 Exit = 0xe30000000007000fULL;
+constexpr u32 LeadingBarrierAddress = 8;
+
+class PartialReturnEnv final : public Shader::Environment {
+public:
+    explicit PartialReturnEnv(u32 leading_read_to_replace_ = 0)
+        : leading_read_to_replace{leading_read_to_replace_} {
+        stage = Shader::Stage::Compute;
+    }
+    u64 ReadInstruction(u32 address) override {
+        static constexpr std::array code{BarSync,  S2rTidX, IsetpLaneNotZero,
+                                         ExitIfP0, BarSync, Exit};
+        for (u32 i = 0; i < code.size(); ++i) {
+            if (address != 8U + i * 8U + (i / 3U) * 8U) {
+                continue;
+            }
+            if (address == LeadingBarrierAddress && ++leading_reads == leading_read_to_replace) {
+                return S2rTidXToR1;
+            }
+            return code[i];
+        }
+        return Exit;
+    }
+    u32 ReadCbufValue(u32, u32) override {
+        return 0;
+    }
+    Shader::TextureType ReadTextureType(u32) override {
+        return Shader::TextureType::Color2D;
+    }
+    Shader::TexturePixelFormat ReadTexturePixelFormat(u32) override {
+        return Shader::TexturePixelFormat::A8B8G8R8_UNORM;
+    }
+    bool IsTexturePixelFormatInteger(u32) override {
+        return false;
+    }
+    u32 ReadViewportTransformState() override {
+        return 1;
+    }
+    u32 TextureBoundBuffer() const override {
+        return 0;
+    }
+    u32 LocalMemorySize() const override {
+        return 0;
+    }
+    u32 SharedMemorySize() const override {
+        return 4;
+    }
+    std::array<u32, 3> WorkgroupSize() const override {
+        return {Invocations, 1, 1};
+    }
+    bool HasHLEMacroState() const override {
+        return false;
+    }
+    std::optional<Shader::ReplaceConstant> GetReplaceConstBuffer(u32, u32) override {
+        return std::nullopt;
+    }
+    void Dump(u64, u64) override {}
+
+    u32 leading_reads{};
+
+private:
+    u32 leading_read_to_replace;
+};
+
+struct Translated {
+    Shader::ObjectPool<IR::Inst> insts;
+    Shader::ObjectPool<IR::Block> blocks;
+    Shader::ObjectPool<Shader::Maxwell::Flow::Block> flow_blocks;
+    IR::Program program;
+
+    Translated(PartialReturnEnv& env, const Shader::HostTranslateInfo& host_info) {
+        Shader::Maxwell::Flow::CFG cfg{env, flow_blocks, Shader::Maxwell::Location{8}};
+        program = Shader::Maxwell::TranslateProgram(insts, blocks, env, cfg, host_info);
+    }
+};
+
+Shader::HostTranslateInfo HostWithSharedLimit(u32 limit) {
+    Shader::HostTranslateInfo host_info{RadvLikeHostInfo()};
+    host_info.max_compute_shared_memory_size = limit;
+    return host_info;
+}
+
+constexpr u32 PartialReturnSharedWithSlot = 16 + Shader::Optimization::InactiveSharedBytes;
 }
 
 TEST_CASE("Replay a pipeline cache through the barrier analysis", "[.barrier_replay]") {
@@ -1117,5 +1234,58 @@ TEST_CASE("Uniform barrier pass rejects shapes it cannot keep in step",
     }
     SECTION("subgroup ballot that would see the forced invocations") {
         check(BuildBallotUnderBarrier);
+    }
+}
+
+TEST_CASE("Uniform barrier pass forces conditions on shared loads after a partial return",
+          "[video_core][shader][barrier]") {
+    Fixture f;
+    BuildBarrierOnSharedValueAfterPartialReturn(f);
+    REQUIRE(f.MakeUniform());
+    CHECK(Shader::Optimization::DivergentBarriers(f.program).empty());
+    const Outcome outcome{Simulate(f.program)};
+    CHECK(outcome.uniform);
+    CHECK(outcome.faults == std::vector<std::string>{});
+    const Storage expected{{0, 1}, {4, 2}, {8, 3}, {12, 4}, {16, 5}, {20, 6}};
+    CHECK(outcome.storage == expected);
+}
+
+TEST_CASE("Translator keeps a barrier after a partial return in step or bails per host",
+          "[video_core][shader][barrier]") {
+    SECTION("shared memory and the inactive slot fit exactly") {
+        PartialReturnEnv env;
+        Translated t{env, HostWithSharedLimit(PartialReturnSharedWithSlot)};
+        CHECK(Shader::Optimization::DivergentBarriers(t.program).empty());
+        CHECK(CountBarriers(t.program) != 0);
+        CHECK(t.program.info.removed_divergent_barriers == 0);
+        CHECK_FALSE(t.program.info.keeps_divergent_barriers);
+    }
+    SECTION("one byte short of the slot strips the divergent barrier") {
+        PartialReturnEnv env;
+        Translated t{env, HostWithSharedLimit(PartialReturnSharedWithSlot - 1)};
+        CHECK(Shader::Optimization::DivergentBarriers(t.program).empty());
+        CHECK(CountBarriers(t.program) == 1);
+        CHECK(t.program.info.removed_divergent_barriers == 1);
+        CHECK_FALSE(t.program.info.keeps_divergent_barriers);
+    }
+    SECTION("a host with native divergent barriers keeps it") {
+        PartialReturnEnv env;
+        Shader::HostTranslateInfo host_info{HostWithSharedLimit(PartialReturnSharedWithSlot - 1)};
+        host_info.native_divergent_barriers = true;
+        Translated t{env, host_info};
+        CHECK(Shader::Optimization::DivergentBarriers(t.program).size() == 1);
+        CHECK(t.program.info.removed_divergent_barriers == 0);
+        CHECK(t.program.info.keeps_divergent_barriers);
+    }
+    SECTION("a shadow with another barrier count falls back to the conditional barrier pass") {
+        PartialReturnEnv counting;
+        Translated{counting, HostWithSharedLimit(PartialReturnSharedWithSlot - 1)};
+        PartialReturnEnv env{counting.leading_reads};
+        Translated t{env, HostWithSharedLimit(PartialReturnSharedWithSlot - 1)};
+        CHECK(env.leading_reads == counting.leading_reads);
+        CHECK(Shader::Optimization::DivergentBarriers(t.program).empty());
+        CHECK(CountBarriers(t.program) == 1);
+        CHECK(t.program.info.removed_divergent_barriers == 1);
+        CHECK_FALSE(t.program.info.keeps_divergent_barriers);
     }
 }

@@ -221,17 +221,20 @@ TEST_CASE("AddImageAlias gives copies between trimmed ASTC aliases in texels",
                                        VideoCommon::ImageId{2}));
 
     const auto& copies = trimmed.aliased_images.back().copies;
-    REQUIRE(copies.size() == 4);
-    for (s32 level = 0; level < 4; ++level) {
-        CHECK(copies[level].extent.width == LevelSide(64, level));
-        CHECK(copies[level].extent.height == LevelSide(64, level));
+    REQUIRE(copies.size() == 2);
+    for (s32 index = 0; index < 2; ++index) {
+        CHECK(copies[index].dst_subresource.base_level == index + 2);
+        CHECK(copies[index].extent.width == LevelSide(64, index + 2));
+        CHECK(copies[index].extent.height == LevelSide(64, index + 2));
     }
+    CHECK(VideoCommon::HostCopiesComplete(copies, whole, trimmed));
     const auto host = VideoCommon::HostImageCopies(copies, info, 0, info, 2);
     REQUIRE(host.size() == 2);
     CHECK(host[0].dst_subresource.base_level == 0);
     CHECK(host[0].extent.width == 16);
     CHECK(host[1].extent.width == 8);
-    CHECK(whole.aliased_images.back().copies[3].extent.width == 8);
+    REQUIRE(whole.aliased_images.back().copies.size() == 2);
+    CHECK(whole.aliased_images.back().copies[1].extent.width == 8);
 }
 
 TEST_CASE("AddImageAlias does not alias a trimmed image across block sizes",

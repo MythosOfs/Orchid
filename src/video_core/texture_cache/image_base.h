@@ -69,6 +69,8 @@ struct ImageViewInfo;
 struct AliasedImage {
     std::vector<ImageCopy> copies;
     ImageId id;
+    u64 copied_tick{};
+    bool copied_completely{};
 };
 
 struct NullImageParams {};

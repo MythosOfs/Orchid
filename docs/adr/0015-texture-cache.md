@@ -201,19 +201,56 @@ previous commit the join and alias tests failed with 14 assertions (source
 deleted, copy reported, texel extents in blocks, cross-block alias accepted);
 HostCopyCompatible is new with the change.
 
-Review R2 of item 170 (2026-12-04): alias copies take the source's tick only
-after a complete copy. CopyImage returns whether it copied; it first runs the
-same check as JoinImages (CanCopyCompletely: HostCopiesComplete, then the
-runtime's CanCopyHostFormats) and records no command when it fails. The join
-alias branch and SynchronizeAliases set the tick, NoteAliasTick and
-GpuModified only when every copy went through, so the next sync tries again
-instead of marking stale data current. The check is all or nothing per pair: a
-pair with one level the trimmed side lacks copies none of its levels. Copying
-the others would advance nothing and repeat on every sync. A failed pair also
-repeats the successful copies of the same sync, because the image tick stays
-behind. Test: "an alias takes the tick of its source only after a complete
-copy" in texture_cache_lifetime.cpp (empty copy, partial copy, host-format
-veto); against R1 it failed with 16 assertions.
+Review R3 of item 170 (2026-12-04) replaced the all-or-nothing rule of R2 with
+a per-pair state, checked against a reference model:
+
+- AddImageAlias emits a copy only for levels both host images hold (guest level
+  at or above each side's host_level_offset). A level one side trims on purpose
+  is not a gap, so HostCopiesComplete stays strict and two images trimmed alike
+  (the ASTC fixture: 4 levels, both from level 2) get 2 complete copies instead
+  of 4 of which 2 always failed. Images without a shared host level are not
+  aliased.
+- CopyImage still records nothing for an incomplete pair and returns false
+  (CanCopyCompletely, as in R2). With the builder filter an incomplete alias
+  pair is a host-format veto or a bytes-per-block mismatch, which has no region
+  the host could copy; alias extents are the smaller level on both sides, so
+  CopyFitsBoth does not drop single regions. Recording such pairs anyway left
+  the model test green and was dropped.
+- Each AliasedImage keeps copied_tick and copied_completely: the source tick it
+  last copied and whether that copy was complete. SynchronizeAliases copies only
+  sources newer than both the image and copied_tick, oldest first. The image
+  takes the newest tick of its complete pairs, capped below the oldest
+  incomplete pair that is newer than the image, so a vetoed or partial source
+  keeps the image visibly behind it. GpuModified comes from complete pairs.
+  A later sync without new writes finds every pair copied and records nothing.
+- The join alias branch does the same per pair: a complete pair sets the tick
+  and GpuModified (GpuModified was missing before, also at 7f7d40fb99), an
+  incomplete one caps the new image's tick below its source after the loop.
+  The join leaves copied_tick at zero: the first sync tries the vetoed pair
+  once more, records nothing and stores it.
+
+Limits: the tick is per image, so after a capped sync the image's own content
+from complete pairs looks older than it is; images linked only to the capped
+image and not to the newer source will not copy it. A join that deletes a non-alias overlap
+and also meets a stale alias caps the new image below the alias, so the
+deleted overlap's newer content is marked older. An image capped this way walks
+its aliases on every sync until it or a source is written again.
+
+Test: "TextureCache: alias syncs keep every trimmed level current or older than
+its source" in texture_cache_lifetime.cpp models content version, tick and
+GpuModified per image and level (five targeted sequences, 300 random seeds).
+After every sync each present level holds the newest version or no copyable
+image holds that version and some holder is newer; changed content needs
+GpuModified; the tick is not below the lower of the newest version held and
+the oldest image with other content minus one; a repeated sync copies nothing.
+The model's images carry real layer strides: TrimmedLevelsInfo subtracts the
+trimmed levels from layer_stride and wraps at zero (a 4 GiB upload read), which
+only a hand-built ImageInfo reaches, since TIC images always set the stride and
+render targets have one level. With real strides, images of different level
+counts are bad overlaps (IsLayerStrideCompatible), not aliases, so each random
+seed uses one level count. Red on 1f6273f82a (R3 findings)
+and on 7f7d40fb99 (R1/R2 findings); each part of the fix reverted alone turns
+it red (logs in the item 170 cpu-guards folder).
 AddImageAlias checks the trimmed case in one branch: different block extents
 refuse the alias, equal ones clear the compressed flags so copies use texels.
 The R1 form folded `!trimmed &&` into the block-size test and left six

@@ -3412,6 +3412,7 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
         }
     }
 
+    u64 stale_alias_tick = (std::numeric_limits<u64>::max)();
     for (const auto& copy_object : join_copies_to_do) {
         Image& overlap = slot_images[copy_object.id];
         if (copy_object.is_alias) {
@@ -3429,8 +3430,13 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
                 continue;
             }
             const AliasedImage& aliased = new_image.aliased_images[alias_pointer->second];
-            if (CopyImage(new_image_id, aliased.id, aliased.copies)) {
-                new_image.modification_tick = overlap.modification_tick;
+            if (!CopyImage(new_image_id, aliased.id, aliased.copies)) {
+                stale_alias_tick = (std::min)(stale_alias_tick, overlap.modification_tick);
+                continue;
+            }
+            new_image.modification_tick = overlap.modification_tick;
+            if (True(overlap.flags & ImageFlagBits::GpuModified)) {
+                new_image.flags |= ImageFlagBits::GpuModified;
             }
             continue;
         }
@@ -3460,6 +3466,7 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
         UnregisterImage(copy_object.id);
         DeleteImage(copy_object.id);
     }
+    new_image.modification_tick = (std::min)(new_image.modification_tick, stale_alias_tick - 1);
 
     NoteAliasTick(new_image);
     for (const AliasedImage& alias : new_image.aliased_images) {
@@ -4501,17 +4508,23 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
     if (image.modification_tick >= image.alias_modification_tick) {
         return;
     }
-    boost::container::small_vector<const AliasedImage*, 8> aliased_images;
+    boost::container::small_vector<AliasedImage*, 8> aliased_images;
     bool any_rescaled = True(image.flags & ImageFlagBits::Rescaled);
-    bool any_modified = True(image.flags & ImageFlagBits::GpuModified);
-    u64 most_recent_tick = image.modification_tick;
-    for (const AliasedImage& aliased : image.aliased_images) {
+    u64 synced_tick = image.modification_tick;
+    u64 stale_tick = (std::numeric_limits<u64>::max)();
+    for (AliasedImage& aliased : image.aliased_images) {
         ImageBase& aliased_image = slot_images[aliased.id];
-        if (image.modification_tick < aliased_image.modification_tick) {
-            most_recent_tick = (std::max)(most_recent_tick, aliased_image.modification_tick);
+        const u64 tick = aliased_image.modification_tick;
+        if (tick <= image.modification_tick) {
+            continue;
+        }
+        if (aliased.copied_tick < tick) {
             aliased_images.push_back(&aliased);
             any_rescaled |= True(aliased_image.flags & ImageFlagBits::Rescaled);
-            any_modified |= True(aliased_image.flags & ImageFlagBits::GpuModified);
+        } else if (aliased.copied_completely) {
+            synced_tick = (std::max)(synced_tick, tick);
+        } else {
+            stale_tick = (std::min)(stale_tick, tick);
         }
     }
     if (aliased_images.empty()) {
@@ -4538,28 +4551,29 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
         return lhs_image.modification_tick < rhs_image.modification_tick;
     });
     const auto& resolution = Settings::values.resolution_info;
-    bool copied_all = true;
-    for (const AliasedImage* const aliased : aliased_images) {
+    for (AliasedImage* const aliased : aliased_images) {
+        Image& aliased_image = slot_images[aliased->id];
         if (resolution.active && any_rescaled) {
-            Image& aliased_image = slot_images[aliased->id];
             if (can_rescale) {
                 ScaleUp(aliased_image);
             } else {
                 ScaleDown(aliased_image);
             }
         }
-        if (!CopyImage(image_id, aliased->id, aliased->copies)) {
-            copied_all = false;
+        const u64 tick = aliased_image.modification_tick;
+        aliased->copied_tick = tick;
+        aliased->copied_completely = CopyImage(image_id, aliased->id, aliased->copies);
+        if (!aliased->copied_completely) {
+            stale_tick = (std::min)(stale_tick, tick);
+            continue;
+        }
+        synced_tick = (std::max)(synced_tick, tick);
+        if (True(aliased_image.flags & ImageFlagBits::GpuModified)) {
+            image.flags |= ImageFlagBits::GpuModified;
         }
     }
-    if (!copied_all) {
-        return;
-    }
-    image.modification_tick = most_recent_tick;
+    image.modification_tick = (std::min)(synced_tick, stale_tick - 1);
     NoteAliasTick(image);
-    if (any_modified) {
-        image.flags |= ImageFlagBits::GpuModified;
-    }
 }
 
 template <class P>

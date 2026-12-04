@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -72,6 +73,7 @@ struct TestImage : VideoCommon::ImageBase {
         : ImageBase(info, gpu_addr, cpu_addr) {
         flags |= runtime.created_image_flags;
         host_level_offset = runtime.created_level_offset;
+        host_format = runtime.created_host_format;
         if (host_level_offset != 0) {
             flags |= VideoCommon::ImageFlagBits::TrimmedLevels;
         }
@@ -92,6 +94,7 @@ struct TestImage : VideoCommon::ImageBase {
     template <class Copies>
     void UploadMemory(TestStagingMap& map, const Copies& copies) {
         content.assign(map.mapped_span.begin(), map.mapped_span.end());
+        level_version.fill(0);
         uploaded_copies.assign(std::begin(copies), std::end(copies));
         if (content_observer) {
             content_observer->Uploaded(*this);
@@ -120,6 +123,8 @@ struct TestImage : VideoCommon::ImageBase {
         return 1;
     }
     std::vector<u8> content;
+    std::array<u64, 4> level_version{};
+    u32 host_format{};
     std::vector<VideoCommon::BufferImageCopy> uploaded_copies;
     u64 allocation_tick{};
     u32 tile_binds{};
@@ -130,9 +135,11 @@ struct TestImage : VideoCommon::ImageBase {
 struct TestRuntime {
     VideoCommon::ImageFlagBits created_image_flags{};
     u32 created_level_offset{};
+    u32 created_host_format{};
     bool host_formats_compatible{true};
-    bool CanCopyHostFormats(const TestImage&, const TestImage&) const {
-        return host_formats_compatible;
+    size_t copied_regions{};
+    bool CanCopyHostFormats(const TestImage& dst, const TestImage& src) const {
+        return host_formats_compatible && dst.host_format == src.host_format;
     }
     TestStagingMap DownloadStagingBuffer(size_t size, bool deferred = false) {
         constexpr size_t overrun_reserve = size_t{1} << 20;
@@ -167,7 +174,17 @@ struct TestRuntime {
         return true;
     }
     template <class Copies>
-    void CopyImage(TestImage& dst, TestImage& src, const Copies& copies) {
+    void CopyImage(TestImage& dst, TestImage& src, const Copies& guest_copies) {
+        if (!CanCopyHostFormats(dst, src)) {
+            return;
+        }
+        const auto copies = VideoCommon::HostImageCopies(
+            guest_copies, src.info, src.host_level_offset, dst.info, dst.host_level_offset);
+        for (const auto& copy : copies) {
+            dst.level_version[copy.dst_subresource.base_level + dst.host_level_offset] =
+                src.level_version[copy.src_subresource.base_level + src.host_level_offset];
+        }
+        copied_regions += copies.size();
         constexpr size_t texel = 4;
         const auto row_bytes = [](const TestImage& image) { return image.info.size.width * texel; };
         const auto layer_bytes = [&](const TestImage& image) {
@@ -1338,68 +1355,250 @@ TEST_CASE("TextureCache: a join into a trimmed image keeps a GPU-written source 
     CHECK(Access::ModificationTick(f.cache, joined) != source_tick);
 }
 
-TEST_CASE("TextureCache: an alias takes the tick of its source only after a complete copy",
-          "[video_core][texture_cache][trimmed_copies]") {
+struct AliasModel {
     using Access = VideoCommon::TextureCacheTestAccess;
-    using VideoCommon::ImageFlagBits;
-    struct CopyCounter : ContentObserver {
-        void Uploaded(TestImage&) override {}
-        void Copied() override {
-            ++copies;
-        }
-        int copies{};
-    } counter;
-    content_observer = &counter;
-    SCOPE_EXIT {
-        content_observer = nullptr;
-    };
-    struct Case {
-        const char* name;
-        s32 source_levels;
+    using ImageId = VideoCommon::ImageId;
+
+    struct Spec {
+        s32 levels;
         u32 level_offset;
-        bool host_formats_compatible;
+        u32 host_format;
     };
-    const Case c = GENERATE(Case{"empty copy", 1, 1, true}, Case{"partial copy", 2, 1, true},
-                            Case{"host format veto", 1, 0, false});
-    INFO(c.name);
+
+    static constexpr std::array<u32, 3> heights{64, 62, 60};
+    static constexpr u64 stride = 0x10000;
+
+    AliasModel(Fixture& f_, u64 slot, std::vector<Spec> specs_)
+        : f{f_}, gpu_addr{0x400000 + slot * stride}, specs{std::move(specs_)} {
+        f.memory.Map(gpu_addr, 0x100000 + slot * stride, stride, Tegra::PTEKind::PITCH, false);
+    }
+
+    bool Present(size_t image, s32 level) const {
+        return level >= static_cast<s32>(specs[image].level_offset) && level < specs[image].levels;
+    }
+
+    TestImage& Image(size_t image) {
+        return Access::GetImage(f.cache, ids[image]);
+    }
+
+    u64 Tick(size_t image) {
+        return Access::ModificationTick(f.cache, ids[image]);
+    }
+
+    void Create() {
+        const size_t image = ids.size();
+        auto info = MakeImageInfo();
+        info.size.height = heights[image];
+        info.resources.levels = specs[image].levels;
+        info.layer_stride = VideoCommon::CalculateLayerStride(info);
+        info.maybe_unaligned_layer_stride = VideoCommon::CalculateLayerSize(info);
+        f.runtime.created_level_offset = specs[image].level_offset;
+        f.runtime.created_host_format = specs[image].host_format;
+        log +=
+            fmt::format("create {} ({} levels, from level {}, host format {}); ", image,
+                        specs[image].levels, specs[image].level_offset, specs[image].host_format);
+        ids.push_back(Access::FindOrInsert(f.cache, info, gpu_addr));
+        f.runtime.created_level_offset = 0;
+        f.runtime.created_host_format = 0;
+        for (size_t other = 0; other < image; ++other) {
+            REQUIRE(ids[other] != ids[image]);
+            const auto& aliases = Image(image).aliased_images;
+            const bool linked =
+                std::ranges::any_of(aliases, [&](const VideoCommon::AliasedImage& alias) {
+                    return alias.id == ids[other];
+                });
+            bool shares_level = false;
+            for (s32 level = 0; level < 4; ++level) {
+                shares_level |= Present(image, level) && Present(other, level);
+            }
+            if (linked != shares_level) {
+                Fail(fmt::format("image {} {} image {}", image,
+                                 linked ? "aliases unshared" : "does not alias shared", other));
+            }
+        }
+        Verify(image, {});
+    }
+
+    void Write(size_t image) {
+        Sync(image);
+        f.cache.MarkModification(ids[image]);
+        log += fmt::format("write {} at {}; ", image, Tick(image));
+        for (s32 level = 0; level < specs[image].levels; ++level) {
+            if (Present(image, level)) {
+                Image(image).level_version[level] = Tick(image);
+                newest[level] = Tick(image);
+            }
+        }
+    }
+
+    void Sync(size_t image) {
+        log += fmt::format("sync {}; ", image);
+        const auto before = Image(image).level_version;
+        Access::Prepare(f.cache, ids[image]);
+        Verify(image, before);
+        const size_t regions = f.runtime.copied_regions;
+        const auto synced = Image(image).level_version;
+        const u64 tick = Tick(image);
+        Access::Prepare(f.cache, ids[image]);
+        if (f.runtime.copied_regions != regions || Image(image).level_version != synced ||
+            Tick(image) != tick) {
+            Fail(fmt::format("a repeated sync of image {} copied {} more regions", image,
+                             f.runtime.copied_regions - regions));
+        }
+    }
+
+    void Verify(size_t image, const std::array<u64, 4>& before) {
+        const auto& versions = Image(image).level_version;
+        if (versions != before &&
+            !Access::HasFlag(f.cache, ids[image], VideoCommon::ImageFlagBits::GpuModified)) {
+            Fail(fmt::format("image {} took GPU content but is not marked GPU-modified", image));
+        }
+        for (s32 level = 0; level < specs[image].levels; ++level) {
+            if (!Present(image, level) || versions[level] == newest[level]) {
+                continue;
+            }
+            bool newer_holder = false;
+            for (size_t other = 0; other < ids.size(); ++other) {
+                if (other == image || !Present(other, level) ||
+                    Image(other).level_version[level] != newest[level]) {
+                    continue;
+                }
+                if (specs[other].host_format == specs[image].host_format) {
+                    Fail(fmt::format("level {} of image {} lacks version {} that image {} can "
+                                     "copy",
+                                     level, image, newest[level], other));
+                }
+                newer_holder |= Tick(other) > Tick(image);
+            }
+            if (!newer_holder) {
+                Fail(fmt::format("level {} of image {} at tick {} lacks version {} but no image "
+                                 "holding it is newer",
+                                 level, image, Tick(image), newest[level]));
+            }
+        }
+        u64 held = 0;
+        u64 oldest_differing = (std::numeric_limits<u64>::max)();
+        for (s32 level = 0; level < specs[image].levels; ++level) {
+            if (!Present(image, level)) {
+                continue;
+            }
+            held = (std::max)(held, versions[level]);
+            for (size_t other = 0; other < ids.size(); ++other) {
+                if (other != image && Present(other, level) &&
+                    Image(other).level_version[level] != versions[level]) {
+                    oldest_differing = (std::min)(oldest_differing, Tick(other));
+                }
+            }
+        }
+        if (Tick(image) < (std::min)(held, oldest_differing - 1)) {
+            Fail(fmt::format("image {} at tick {} is older than both the version {} it holds "
+                             "and every image {} with other content",
+                             image, Tick(image), held, oldest_differing));
+        }
+    }
+
+    void Fail(const std::string& violation) {
+        failure += fmt::format("{}{}-> {}", failure.empty() ? "" : " | ", log, violation);
+    }
+
+    Fixture& f;
+    GPUVAddr gpu_addr;
+    std::vector<Spec> specs;
+    std::vector<ImageId> ids;
+    std::array<u64, 4> newest{};
+    std::string log;
+    std::string failure;
+};
+
+TEST_CASE("TextureCache: alias syncs keep every trimmed level current or older than its source",
+          "[video_core][texture_cache][trimmed_copies]") {
     Fixture f;
     f.CreateChannels();
     f.cache.BindToChannel(1);
-    constexpr GPUVAddr gpu_addr = 0x400000;
-    f.memory.Map(gpu_addr, 0x100000, 0x10000, Tegra::PTEKind::PITCH, false);
-
-    auto source_info = MakeImageInfo();
-    source_info.size.height = 30;
-    source_info.resources.levels = c.source_levels;
-    const auto source = Access::FindOrInsert(f.cache, source_info, gpu_addr);
-    f.cache.MarkModification(source);
-
-    auto alias_info = MakeImageInfo();
-    alias_info.resources.levels = 3;
-    f.runtime.created_level_offset = c.level_offset;
-    f.runtime.host_formats_compatible = c.host_formats_compatible;
-    const auto alias = Access::FindOrInsert(f.cache, alias_info, gpu_addr);
-    f.runtime.created_level_offset = 0;
-    REQUIRE(alias != source);
-    REQUIRE(Access::HasFlag(f.cache, alias, ImageFlagBits::Alias));
-    const u64 alias_tick = Access::ModificationTick(f.cache, alias);
-    CHECK(alias_tick < Access::ModificationTick(f.cache, source));
-    CHECK(counter.copies == 0);
-
-    f.cache.MarkModification(source);
-    Access::Prepare(f.cache, alias);
-    CHECK(counter.copies == 0);
-    CHECK(Access::ModificationTick(f.cache, alias) == alias_tick);
-    CHECK_FALSE(Access::HasFlag(f.cache, alias, ImageFlagBits::GpuModified));
-
-    if (c.host_formats_compatible) {
-        return;
+    SECTION("levels both images trim (ASTC fixture shape)") {
+        AliasModel model{f, 0, {{4, 2, 0}, {4, 2, 0}}};
+        model.Create();
+        model.Write(0);
+        model.Create();
+        model.Write(0);
+        model.Sync(1);
+        INFO(model.failure);
+        CHECK(model.failure.empty());
     }
-    f.runtime.host_formats_compatible = true;
-    Access::Prepare(f.cache, alias);
-    CHECK(counter.copies == 1);
-    CHECK(Access::ModificationTick(f.cache, alias) == Access::ModificationTick(f.cache, source));
-    CHECK(Access::HasFlag(f.cache, alias, ImageFlagBits::GpuModified));
+    SECTION("one alias copies and a newer one is vetoed") {
+        AliasModel model{f, 0, {{3, 0, 0}, {3, 0, 0}, {3, 0, 1}}};
+        model.Create();
+        model.Create();
+        model.Create();
+        model.Write(1);
+        model.Write(2);
+        model.Sync(0);
+        INFO(model.failure);
+        CHECK(model.failure.empty());
+    }
+    SECTION("a join copies one alias while a newer one is vetoed") {
+        AliasModel model{f, 0, {{3, 0, 0}, {3, 0, 1}, {3, 0, 0}}};
+        model.Create();
+        model.Create();
+        model.Write(0);
+        model.Write(1);
+        model.Create();
+        model.Sync(2);
+        INFO(model.failure);
+        CHECK(model.failure.empty());
+    }
+    SECTION("a vetoed alias written before the join") {
+        AliasModel model{f, 0, {{3, 1, 1}, {3, 1, 0}}};
+        model.Create();
+        model.Write(0);
+        model.Create();
+        model.Sync(1);
+        INFO(model.failure);
+        CHECK(model.failure.empty());
+    }
+    SECTION("an alias lacking a level the target holds") {
+        AliasModel model{f, 0, {{3, 0, 0}, {3, 1, 0}}};
+        model.Create();
+        model.Create();
+        model.Write(1);
+        model.Sync(0);
+        model.Write(0);
+        model.Sync(1);
+        INFO(model.failure);
+        CHECK(model.failure.empty());
+    }
+    SECTION("random sequences") {
+        std::string failure;
+        for (u32 seed = 1; seed <= 300 && failure.empty(); ++seed) {
+            std::mt19937 rng{seed};
+            const auto pick = [&](u32 count) {
+                return std::uniform_int_distribution<u32>{0, count - 1}(rng);
+            };
+            std::vector<AliasModel::Spec> specs;
+            const s32 levels = static_cast<s32>(2 + pick(3));
+            for (size_t image = 0; image < 3; ++image) {
+                specs.push_back({levels, pick(static_cast<u32>(levels)), pick(4) == 0 ? 1U : 0U});
+            }
+            AliasModel model{f, seed, specs};
+            model.Create();
+            for (int step = 0; step < 12 && model.failure.empty(); ++step) {
+                const size_t created = model.ids.size();
+                const u32 op = pick(5);
+                if (op == 0 && created < specs.size()) {
+                    model.Create();
+                } else if (op < 3) {
+                    model.Write(pick(static_cast<u32>(created)));
+                } else {
+                    model.Sync(pick(static_cast<u32>(created)));
+                }
+            }
+            if (!model.failure.empty()) {
+                failure = fmt::format("seed {}: {}", seed, model.failure);
+            }
+        }
+        INFO(failure);
+        CHECK(failure.empty());
+    }
 }
 
 TEST_CASE("TextureCache: WriteDmaCopy marks destination images the copy actually covers",

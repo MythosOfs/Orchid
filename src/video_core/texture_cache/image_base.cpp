@@ -212,6 +212,10 @@ bool AddImageAlias(ImageBase& lhs, ImageBase& rhs, ImageId lhs_id, ImageId rhs_i
     lhs_alias.copies.reserve(num_mips);
     rhs_alias.copies.reserve(num_mips);
     for (s32 mip_level = 0; mip_level < num_mips; ++mip_level) {
+        if (base->level + mip_level < static_cast<s32>(lhs.host_level_offset) ||
+            mip_level < static_cast<s32>(rhs.host_level_offset)) {
+            continue;
+        }
         Extent3D lhs_size = MipSize(lhs.info.size, base->level + mip_level);
         Extent3D rhs_size = MipSize(rhs.info.size, mip_level);
         if (is_lhs_compressed) {

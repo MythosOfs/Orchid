@@ -4,6 +4,9 @@
 #include <chrono>
 #include <string>
 #include <thread>
+#ifdef __linux__
+#include <sys/resource.h>
+#endif
 
 #include <boost/asio.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -58,7 +61,7 @@ TEST_CASE("An emulated stop reaches the connected GDB client as a stop reply",
     reservation.Commit();
     Kernel::KThread::Register(kernel, thread);
 
-    Core::Debugger debugger{system, 0};
+    Core::Debugger debugger{system, 0, true};
     const u16 port = debugger.Port();
     REQUIRE(port != 0);
 
@@ -98,8 +101,57 @@ TEST_CASE("An emulated stop reaches the connected GDB client as a stop reply",
     occupant.set_option(
         boost::asio::detail::socket_option::boolean<SOL_SOCKET, SO_EXCLUSIVEADDRUSE>{true});
 #endif
-    occupant.bind({boost::asio::ip::address_v4::any(), 0});
+    occupant.bind({boost::asio::ip::address_v4::loopback(), 0});
     occupant.listen();
-    Core::Debugger refused{system, occupant.local_endpoint().port()};
+    Core::Debugger refused{system, occupant.local_endpoint().port(), true};
     CHECK(refused.Port() == 0);
 }
+
+#ifdef __linux__
+TEST_CASE("The debugger listens on loopback and releases its port when its server thread ends",
+          "[.][core][debugger_stop_reply]") {
+    ScopedSystemTestContext environment;
+    Core::System system;
+    Core::Debugger debugger{system, 0, true};
+    const u16 port = debugger.Port();
+    REQUIRE(port != 0);
+
+    boost::asio::io_context client_io;
+    {
+        tcp::acceptor other_loopback_address{client_io};
+        other_loopback_address.open(tcp::v4());
+        boost::system::error_code bind_error;
+        other_loopback_address.bind({boost::asio::ip::make_address_v4("127.0.0.2"), port},
+                                    bind_error);
+        CHECK_FALSE(bind_error);
+    }
+
+    tcp::socket client{client_io};
+    client.open(tcp::v4());
+    rlimit open_files{};
+    REQUIRE(getrlimit(RLIMIT_NOFILE, &open_files) == 0);
+    rlimit exhausted = open_files;
+    exhausted.rlim_cur = 0;
+    REQUIRE(setrlimit(RLIMIT_NOFILE, &exhausted) == 0);
+    {
+        SCOPE_EXIT {
+            setrlimit(RLIMIT_NOFILE, &open_files);
+        };
+        boost::system::error_code reset_by_the_closing_listener;
+        client.connect({boost::asio::ip::address_v4::loopback(), port},
+                       reset_by_the_closing_listener);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+        while (debugger.Port() != 0 && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+    }
+    CHECK(debugger.Port() == 0);
+
+    tcp::acceptor rebound{client_io};
+    rebound.open(tcp::v4());
+    rebound.set_option(tcp::acceptor::reuse_address(true));
+    boost::system::error_code bind_error;
+    rebound.bind({boost::asio::ip::address_v4::loopback(), port}, bind_error);
+    CHECK_FALSE(bind_error);
+}
+#endif

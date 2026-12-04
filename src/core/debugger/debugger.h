@@ -23,7 +23,7 @@ public:
      * Blocks and waits for a connection on localhost, port `server_port`.
      * Does not create the debugger if the port is already in use.
      */
-    explicit Debugger(Core::System& system, u16 server_port);
+    explicit Debugger(Core::System& system, u16 server_port, bool loopback_only = false);
     ~Debugger();
 
     u16 Port() const;

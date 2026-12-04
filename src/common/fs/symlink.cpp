@@ -4,8 +4,11 @@
 #include "symlink.h"
 
 #ifdef _WIN32
+#include <cstring>
+#include <vector>
 #include <fmt/format.h>
 #include <windows.h>
+#include <winioctl.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -63,8 +66,22 @@ bool IsSymlink(const fs::path &path, std::error_code &ec)
         return false;
     }
     FILE_ATTRIBUTE_TAG_INFO info{};
-    const bool queried = GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &info, sizeof(info));
-    const DWORD error = GetLastError();
+    bool queried = GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &info, sizeof(info));
+    DWORD error = GetLastError();
+    if (!queried && (error == ERROR_INVALID_PARAMETER || error == ERROR_NOT_SUPPORTED)) {
+        BY_HANDLE_FILE_INFORMATION legacy_info{};
+        queried = GetFileInformationByHandle(handle, &legacy_info);
+        error = GetLastError();
+        info.FileAttributes = legacy_info.dwFileAttributes;
+        if (queried && (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            std::vector<BYTE> reparse_data(MAXIMUM_REPARSE_DATA_BUFFER_SIZE);
+            DWORD returned = 0;
+            queried = DeviceIoControl(handle, FSCTL_GET_REPARSE_POINT, nullptr, 0, reparse_data.data(),
+                                      static_cast<DWORD>(reparse_data.size()), &returned, nullptr);
+            error = GetLastError();
+            std::memcpy(&info.ReparseTag, reparse_data.data(), sizeof(info.ReparseTag));
+        }
+    }
     CloseHandle(handle);
     if (!queried) {
         ec.assign(static_cast<int>(error), std::system_category());

@@ -4,8 +4,8 @@
 #include "symlink.h"
 
 #ifdef _WIN32
+#include <array>
 #include <cstring>
-#include <vector>
 #include <fmt/format.h>
 #include <windows.h>
 #include <winioctl.h>
@@ -74,7 +74,7 @@ bool IsSymlink(const fs::path &path, std::error_code &ec)
         error = GetLastError();
         info.FileAttributes = legacy_info.dwFileAttributes;
         if (queried && (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-            std::vector<BYTE> reparse_data(MAXIMUM_REPARSE_DATA_BUFFER_SIZE);
+            std::array<BYTE, MAXIMUM_REPARSE_DATA_BUFFER_SIZE> reparse_data{};
             DWORD returned = 0;
             queried = DeviceIoControl(handle, FSCTL_GET_REPARSE_POINT, nullptr, 0, reparse_data.data(),
                                       static_cast<DWORD>(reparse_data.size()), &returned, nullptr);

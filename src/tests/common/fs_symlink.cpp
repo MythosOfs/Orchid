@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <filesystem>
+#include <random>
 #include <system_error>
 
 #include <catch2/catch_test_macros.hpp>
+#include <fmt/format.h>
 
 #include "common/fs/symlink.h"
 
@@ -20,21 +22,22 @@ namespace fs = std::filesystem;
 namespace {
 
 struct ProbeDir {
-    fs::path root = fs::temp_directory_path() / fs::path(u8"orchid symlink 漢字 Ä");
+    fs::path owned;
+    fs::path root;
 
     ProbeDir() {
-        Cleanup();
+        std::random_device random;
+        do {
+            owned = fs::temp_directory_path() / fmt::format("orchid-fs-symlink-{:08x}", random());
+        } while (!fs::create_directory(owned));
+        root = owned / fs::path(u8"symlink 漢字 Ä");
         fs::create_directories(root / "ordinary dir");
     }
 
     ~ProbeDir() {
-        Cleanup();
-    }
-
-    void Cleanup() {
         std::error_code ec;
         fs::permissions(root / "locked", fs::perms::owner_all, ec);
-        fs::remove_all(root, ec);
+        fs::remove_all(owned, ec);
     }
 };
 

@@ -91,4 +91,15 @@ TEST_CASE("An emulated stop reaches the connected GDB client as a stop reply",
     }
     CHECK(received.starts_with("$T05"));
     CHECK(received.find(fmt::format("thread:{:x};", thread->GetThreadId())) != std::string::npos);
+
+    tcp::acceptor occupant{client_io};
+    occupant.open(tcp::v4());
+#ifdef _WIN32
+    occupant.set_option(
+        boost::asio::detail::socket_option::boolean<SOL_SOCKET, SO_EXCLUSIVEADDRUSE>{true});
+#endif
+    occupant.bind({boost::asio::ip::address_v4::any(), 0});
+    occupant.listen();
+    Core::Debugger refused{system, occupant.local_endpoint().port()};
+    CHECK(refused.Port() == 0);
 }

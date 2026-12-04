@@ -22,11 +22,12 @@ namespace Shader::Optimization {
 void CollectShaderInfoPass(Environment& env, IR::Program& program);
 void ConditionalBarrierPass(IR::Program& program);
 std::vector<IR::Inst*> DivergentBarriers(const IR::Program& program);
-constexpr u32 InactiveSharedBytes = 16;
+constexpr u32 InactiveSharedBytes = 32;
 
 struct UniformBarrierPlan {
     std::vector<size_t> forced_ifs;
     std::vector<size_t> exit_ifs;
+    std::vector<size_t> forced_loops;
 };
 std::optional<UniformBarrierPlan> PlanUniformBarriers(const IR::Program& program);
 bool UniformBarrierPass(IR::Program& program, ObjectPool<IR::Block>& block_pool,

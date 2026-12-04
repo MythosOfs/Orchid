@@ -48,10 +48,76 @@ bool IsDivergentSource(const IR::Inst& inst) {
     }
 }
 
+size_t MatchingEnd(const IR::AbstractSyntaxList& syntax_list, size_t index) {
+    size_t depth{};
+    for (; index < syntax_list.size(); ++index) {
+        switch (syntax_list[index].type) {
+        case NodeType::If:
+        case NodeType::Loop:
+            ++depth;
+            break;
+        case NodeType::EndIf:
+        case NodeType::Repeat:
+            if (--depth == 0) {
+                return index;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    throw LogicError("Unbalanced syntax list");
+}
+
+bool IsSharedLoad(IR::Opcode opcode) {
+    switch (opcode) {
+    case IR::Opcode::LoadSharedU8:
+    case IR::Opcode::LoadSharedS8:
+    case IR::Opcode::LoadSharedU16:
+    case IR::Opcode::LoadSharedS16:
+    case IR::Opcode::LoadSharedU32:
+    case IR::Opcode::LoadSharedU64:
+    case IR::Opcode::LoadSharedU128:
+        return true;
+    default:
+        return false;
+    }
+}
+
+std::unordered_set<const IR::Inst*> SlotLoads(const IR::Program& program,
+                                              const UniformBarrierPlan& plan) {
+    const auto& syntax_list{program.syntax_list};
+    std::vector<size_t> forced_ends;
+    std::unordered_set<const IR::Inst*> loads;
+    bool exited{};
+    for (size_t index = 0; index < syntax_list.size(); ++index) {
+        std::erase(forced_ends, index);
+        if (std::ranges::find(plan.forced_ifs, index) != plan.forced_ifs.end() ||
+            std::ranges::find(plan.forced_loops, index) != plan.forced_loops.end()) {
+            forced_ends.push_back(MatchingEnd(syntax_list, index));
+        }
+        if (std::ranges::find(plan.exit_ifs, index) != plan.exit_ifs.end()) {
+            exited = true;
+            index = MatchingEnd(syntax_list, index);
+            continue;
+        }
+        const IR::AbstractSyntaxNode& node{syntax_list[index]};
+        if (node.type != NodeType::Block || (forced_ends.empty() && !exited)) {
+            continue;
+        }
+        for (const IR::Inst& inst : node.data.block->Instructions()) {
+            if (IsSharedLoad(inst.GetOpcode())) {
+                loads.insert(&inst);
+            }
+        }
+    }
+    return loads;
+}
+
 class Divergence {
 public:
-    explicit Divergence(const IR::Program& program_)
-        : program{program_}, divergent_loops(program.syntax_list.size()) {
+    Divergence(const IR::Program& program_, const std::unordered_set<const IR::Inst*>& slot_loads_)
+        : program{program_}, slot_loads{slot_loads_}, divergent_loops(program.syntax_list.size()) {
         while (Walk()) {
         }
     }
@@ -61,7 +127,7 @@ public:
     std::optional<UniformBarrierPlan> Plan() const {
         const auto& syntax_list{program.syntax_list};
         const std::unordered_set<const IR::Inst*> divergent_barriers(barriers.begin(),
-                                                                      barriers.end());
+                                                                     barriers.end());
         const auto divergent_construct{[&](size_t node) {
             const IR::AbstractSyntaxNode& construct{syntax_list[node]};
             return construct.type == NodeType::Loop ? bool{divergent_loops[node]}
@@ -89,11 +155,10 @@ public:
                     if (!divergent_construct(construct)) {
                         continue;
                     }
-                    if (syntax_list[construct].type == NodeType::Loop) {
-                        return std::nullopt;
-                    }
-                    if (std::ranges::find(plan.forced_ifs, construct) == plan.forced_ifs.end()) {
-                        plan.forced_ifs.push_back(construct);
+                    auto& forced{syntax_list[construct].type == NodeType::Loop ? plan.forced_loops
+                                                                               : plan.forced_ifs};
+                    if (std::ranges::find(forced, construct) == forced.end()) {
+                        forced.push_back(construct);
                     }
                 }
                 plan.exit_ifs.insert(plan.exit_ifs.end(), pending_exits.begin(),
@@ -127,8 +192,9 @@ public:
                 break;
             }
         }
-        if (std::ranges::any_of(plan.forced_ifs,
-                                [&](size_t forced) { return exit_enclosers.contains(forced); })) {
+        const auto encloses_exit{[&](size_t forced) { return exit_enclosers.contains(forced); }};
+        if (std::ranges::any_of(plan.forced_ifs, encloses_exit) ||
+            std::ranges::any_of(plan.forced_loops, encloses_exit)) {
             return std::nullopt;
         }
         return plan;
@@ -148,7 +214,7 @@ private:
         if (values.contains(&inst)) {
             return false;
         }
-        bool divergent{divergent_loop || IsDivergentSource(inst) ||
+        bool divergent{divergent_loop || IsDivergentSource(inst) || slot_loads.contains(&inst) ||
                        (divergent_merge && inst.GetOpcode() == IR::Opcode::Phi)};
         for (size_t arg = 0; !divergent && arg < inst.NumArgs(); ++arg) {
             divergent = IsDivergent(inst.Arg(arg));
@@ -203,11 +269,10 @@ private:
                     !IsDivergent(node.data.break_node.cond)) {
                     break;
                 }
-                const auto loop{std::ranges::find_if(stack.rbegin(), stack.rend(),
-                                                     [&](const Construct& c) {
-                                                         return syntax_list[c.node].type ==
-                                                                NodeType::Loop;
-                                                     })};
+                const auto loop{
+                    std::ranges::find_if(stack.rbegin(), stack.rend(), [&](const Construct& c) {
+                        return syntax_list[c.node].type == NodeType::Loop;
+                    })};
                 if (loop != stack.rend()) {
                     changed |= MarkLoop(loop->node);
                 }
@@ -247,6 +312,7 @@ private:
     }
 
     const IR::Program& program;
+    const std::unordered_set<const IR::Inst*>& slot_loads;
     std::unordered_set<const IR::Inst*> values;
     std::unordered_set<const IR::Block*> divergent_merges;
     std::vector<bool> divergent_loops;
@@ -260,8 +326,8 @@ struct Variable {
     bool operator==(const Variable&) const = default;
 
     IR::Value Read(IR::Block& block, IR::Block::iterator at) const {
-        return IR::Value{&*(id ? block.PrependNewInst(at, get, {*id})
-                               : block.PrependNewInst(at, get))};
+        return IR::Value{
+            &*(id ? block.PrependNewInst(at, get, {*id}) : block.PrependNewInst(at, get))};
     }
 
     void Write(IR::Block& block, IR::Block::iterator at, const IR::Value& value) const {
@@ -290,21 +356,6 @@ std::optional<Variable> WrittenVariable(const IR::Inst& inst) {
         return Variable{Opcode::GetOFlag, Opcode::SetOFlag};
     default:
         return std::nullopt;
-    }
-}
-
-bool IsSharedLoad(IR::Opcode opcode) {
-    switch (opcode) {
-    case IR::Opcode::LoadSharedU8:
-    case IR::Opcode::LoadSharedS8:
-    case IR::Opcode::LoadSharedU16:
-    case IR::Opcode::LoadSharedS16:
-    case IR::Opcode::LoadSharedU32:
-    case IR::Opcode::LoadSharedU64:
-    case IR::Opcode::LoadSharedU128:
-        return true;
-    default:
-        return false;
     }
 }
 
@@ -380,7 +431,7 @@ bool CanGuard(const IR::Inst& inst) {
            (!NeedsGuard(inst) || inst.Type() == IR::Type::Void);
 }
 
-enum class Role { None, Forced, Exit };
+enum class Role { None, Forced, Exit, ForcedLoop };
 
 class UniformBarrierRewrite {
 public:
@@ -394,15 +445,19 @@ public:
         for (const size_t node : plan.exit_ifs) {
             roles.at(node) = Role::Exit;
         }
+        for (const size_t node : plan.forced_loops) {
+            roles.at(node) = Role::ForcedLoop;
+        }
     }
 
     bool Valid() const {
         const auto& syntax_list{program.syntax_list};
-        std::vector<Role> stack;
+        std::vector<size_t> stack;
         size_t forced_depth{};
         bool exited{};
         for (size_t index = 0; index < syntax_list.size(); ++index) {
             const IR::AbstractSyntaxNode& node{syntax_list[index]};
+            const bool after_block{index != 0 && syntax_list[index - 1].type == NodeType::Block};
             switch (node.type) {
             case NodeType::Block:
                 if ((forced_depth != 0 || exited) &&
@@ -411,34 +466,49 @@ public:
                 }
                 break;
             case NodeType::If:
-                if (roles[index] != Role::None &&
-                    (index == 0 || syntax_list[index - 1].type != NodeType::Block)) {
+            case NodeType::Loop:
+                if (roles[index] != Role::None && !after_block) {
                     return false;
                 }
                 if (roles[index] == Role::Exit &&
-                    syntax_list[MatchingEnd(index) - 1].type != NodeType::Return) {
+                    syntax_list[MatchingEnd(syntax_list, index) - 1].type != NodeType::Return) {
                     return false;
                 }
-                forced_depth += roles[index] == Role::Forced;
-                stack.push_back(roles[index]);
-                break;
-            case NodeType::Loop:
-                stack.push_back(Role::None);
+                forced_depth += roles[index] == Role::Forced || roles[index] == Role::ForcedLoop;
+                stack.push_back(index);
                 break;
             case NodeType::EndIf:
-                forced_depth -= stack.back() == Role::Forced;
-                exited |= stack.back() == Role::Exit;
+            case NodeType::Repeat: {
+                const Role role{roles[stack.back()]};
+                if (role == Role::ForcedLoop && !after_block) {
+                    return false;
+                }
+                forced_depth -= role == Role::Forced || role == Role::ForcedLoop;
+                exited |= role == Role::Exit;
                 stack.pop_back();
                 break;
-            case NodeType::Repeat:
-                stack.pop_back();
+            }
+            case NodeType::Break: {
+                const auto loop{std::ranges::find_if(stack.rbegin(), stack.rend(), [&](size_t c) {
+                    return syntax_list[c].type == NodeType::Loop;
+                })};
+                if (loop == stack.rend() ||
+                    std::any_of(stack.rbegin(), loop,
+                                [&](size_t c) { return roles[c] != Role::None; }) ||
+                    (roles[*loop] == Role::ForcedLoop &&
+                     (loop != stack.rbegin() || !after_block))) {
+                    return false;
+                }
                 break;
+            }
             default:
                 break;
             }
         }
         for (size_t index = 0; index < syntax_list.size(); ++index) {
-            if (roles[index] != Role::None && syntax_list[index].type != NodeType::If) {
+            const NodeType expected{roles[index] == Role::ForcedLoop ? NodeType::Loop
+                                                                     : NodeType::If};
+            if (roles[index] != Role::None && syntax_list[index].type != expected) {
                 return false;
             }
         }
@@ -456,7 +526,8 @@ public:
             switch (node.type) {
             case NodeType::Block:
                 result.push_back(node);
-                tail = active ? Guard(node.data.block, *active, result) : node.data.block;
+                tail = active ? Guard(node.data.block, *active, forced_loops != 0, result)
+                              : node.data.block;
                 continue;
             case NodeType::If: {
                 Frame frame{roles[index], node.data.if_node.cond, active, tail,
@@ -472,8 +543,26 @@ public:
                 frames.push_back(std::move(frame));
                 break;
             }
-            case NodeType::Loop:
-                frames.push_back(Frame{});
+            case NodeType::Loop: {
+                Frame frame{roles[index], {}, active, tail, node.data.loop.merge};
+                if (frame.role == Role::ForcedLoop) {
+                    frame.variable = LoopVariable + static_cast<u32>(index);
+                    IR::IREmitter ir{*tail};
+                    ir.SetGotoVariable(frame.variable, active.value_or(ir.Imm1(true)));
+                    IR::Block& body{*node.data.loop.body};
+                    active = IR::IREmitter{body, body.begin()}.GetGotoVariable(frame.variable);
+                    ++forced_loops;
+                }
+                frames.push_back(std::move(frame));
+                break;
+            }
+            case NodeType::Break:
+                if (frames.back().role == Role::ForcedLoop) {
+                    IR::IREmitter ir{*tail};
+                    active = ir.LogicalAnd(*active, ir.LogicalNot(node.data.break_node.cond));
+                    ir.SetGotoVariable(frames.back().variable, *active);
+                    node.data.break_node.cond = ir.Imm1(false);
+                }
                 break;
             case NodeType::EndIf:
                 if (frames.back().role != Role::None) {
@@ -482,6 +571,12 @@ public:
                 frames.pop_back();
                 break;
             case NodeType::Repeat:
+                if (frames.back().role == Role::ForcedLoop) {
+                    node.data.repeat.cond =
+                        Vote(frames.back().variable, node.data.repeat.cond, *active, tail, result);
+                    active = frames.back().outer;
+                    --forced_loops;
+                }
                 frames.pop_back();
                 break;
             case NodeType::Return:
@@ -514,32 +609,15 @@ private:
         IR::Block* header{};
         IR::Block* merge{};
         std::vector<Saved> saved;
+        u32 variable{};
     };
 
-    size_t MatchingEnd(size_t index) const {
-        size_t depth{};
-        for (; index < program.syntax_list.size(); ++index) {
-            switch (program.syntax_list[index].type) {
-            case NodeType::If:
-            case NodeType::Loop:
-                ++depth;
-                break;
-            case NodeType::EndIf:
-            case NodeType::Repeat:
-                if (--depth == 0) {
-                    return index;
-                }
-                break;
-            default:
-                break;
-            }
-        }
-        throw LogicError("Unbalanced syntax list");
-    }
+    static constexpr u32 LoopVariable{0x80000000U};
+    static constexpr u32 VoteSlot{16};
 
     std::vector<Saved> SaveVariables(IR::Block& header, size_t if_index) const {
         std::vector<Saved> saved;
-        const size_t end{MatchingEnd(if_index)};
+        const size_t end{MatchingEnd(program.syntax_list, if_index)};
         for (size_t index = if_index + 1; index < end; ++index) {
             const IR::AbstractSyntaxNode& node{program.syntax_list[index]};
             if (node.type != NodeType::Block) {
@@ -584,7 +662,25 @@ private:
         return *inactive_shared_offset;
     }
 
-    IR::Block* Guard(IR::Block* block, const IR::U1& active, IR::AbstractSyntaxList& result) {
+    IR::U1 Vote(u32 variable, const IR::U1& repeat, const IR::U1& active, IR::Block* block,
+                IR::AbstractSyntaxList& result) {
+        IR::IREmitter ir{*block};
+        const IR::U1 stays{ir.LogicalAnd(active, repeat)};
+        ir.SetGotoVariable(variable, stays);
+        const IR::U32 slot{ir.Imm32(InactiveSharedOffset() + VoteSlot)};
+        ir.Barrier();
+        const IR::Value before{ir.LoadShared(32, false, slot)};
+        ir.Barrier();
+        const IR::U1 cond{ir.ConditionRef(stays)};
+        static_cast<void>(ir.SharedAtomicIAdd(slot, ir.Imm32(1)));
+        IR::IREmitter rest{*Split(block, std::prev(block->end()), cond, result)};
+        rest.Barrier();
+        return rest.ConditionRef(
+            rest.INotEqual(IR::U32{rest.LoadShared(32, false, slot)}, IR::U32{before}));
+    }
+
+    IR::Block* Guard(IR::Block* block, const IR::U1& active, bool freeze,
+                     IR::AbstractSyntaxList& result) {
         auto it{block->begin()};
         while (it != block->end()) {
             IR::Inst& inst{*it};
@@ -592,38 +688,47 @@ private:
                 IR::IREmitter ir{*block, it};
                 inst.SetArg(0, ir.Select(active, inst.Arg(0), ir.Imm32(InactiveSharedOffset())));
             }
+            if (const std::optional<Variable> variable{WrittenVariable(inst)}; freeze && variable) {
+                const size_t value{variable->id ? 1U : 0U};
+                IR::IREmitter ir{*block, it};
+                inst.SetArg(value, ir.Select(active, inst.Arg(value), variable->Read(*block, it)));
+            }
             if (!NeedsGuard(inst)) {
                 ++it;
                 continue;
             }
             const IR::U1 cond{IR::IREmitter{*block, it}.ConditionRef(active)};
-            IR::Block* const body{block_pool.Create(inst_pool)};
-            IR::Block* const rest{block_pool.Create(inst_pool)};
-            rest->Instructions().splice(rest->end(), block->Instructions(), std::next(it),
-                                        block->end());
-            body->Instructions().splice(body->end(), block->Instructions(), it);
-            block->MoveSuccessorsTo(rest);
-            block->AddBranch(body);
-            block->AddBranch(rest);
-            body->AddBranch(rest);
-
-            auto& if_node{result.emplace_back()};
-            if_node.type = NodeType::If;
-            if_node.data.if_node = {cond, body, rest};
-            auto& body_node{result.emplace_back()};
-            body_node.type = NodeType::Block;
-            body_node.data.block = body;
-            auto& end_node{result.emplace_back()};
-            end_node.type = NodeType::EndIf;
-            end_node.data.end_if.merge = rest;
-            auto& rest_node{result.emplace_back()};
-            rest_node.type = NodeType::Block;
-            rest_node.data.block = rest;
-
-            block = rest;
+            block = Split(block, it, cond, result);
             it = block->begin();
         }
         return block;
+    }
+
+    IR::Block* Split(IR::Block* block, IR::Block::iterator it, const IR::U1& cond,
+                     IR::AbstractSyntaxList& result) {
+        IR::Block* const body{block_pool.Create(inst_pool)};
+        IR::Block* const rest{block_pool.Create(inst_pool)};
+        rest->Instructions().splice(rest->end(), block->Instructions(), std::next(it),
+                                    block->end());
+        body->Instructions().splice(body->end(), block->Instructions(), it);
+        block->MoveSuccessorsTo(rest);
+        block->AddBranch(body);
+        block->AddBranch(rest);
+        body->AddBranch(rest);
+
+        auto& if_node{result.emplace_back()};
+        if_node.type = NodeType::If;
+        if_node.data.if_node = {cond, body, rest};
+        auto& body_node{result.emplace_back()};
+        body_node.type = NodeType::Block;
+        body_node.data.block = body;
+        auto& end_node{result.emplace_back()};
+        end_node.type = NodeType::EndIf;
+        end_node.data.end_if.merge = rest;
+        auto& rest_node{result.emplace_back()};
+        rest_node.type = NodeType::Block;
+        rest_node.data.block = rest;
+        return rest;
     }
 
     IR::Program& program;
@@ -631,15 +736,27 @@ private:
     ObjectPool<IR::Inst>& inst_pool;
     std::vector<Role> roles;
     std::optional<u32> inactive_shared_offset;
+    size_t forced_loops{};
 };
 }
 
 std::vector<IR::Inst*> DivergentBarriers(const IR::Program& program) {
-    return Divergence{program}.barriers;
+    return Divergence{program, {}}.barriers;
 }
 
 std::optional<UniformBarrierPlan> PlanUniformBarriers(const IR::Program& program) {
-    return Divergence{program}.Plan();
+    std::unordered_set<const IR::Inst*> slot_loads;
+    while (true) {
+        std::optional plan{Divergence{program, slot_loads}.Plan()};
+        if (!plan) {
+            return plan;
+        }
+        std::unordered_set loads{SlotLoads(program, *plan)};
+        if (loads.size() == slot_loads.size()) {
+            return plan;
+        }
+        slot_loads = std::move(loads);
+    }
 }
 
 bool UniformBarrierPass(IR::Program& program, ObjectPool<IR::Block>& block_pool,

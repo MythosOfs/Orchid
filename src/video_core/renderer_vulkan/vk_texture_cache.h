@@ -46,6 +46,8 @@ class RenderPassCache;
 class StagingBufferPool;
 class Scheduler;
 
+[[nodiscard]] bool HostCopyCompatible(VkFormat src, VkFormat dst) noexcept;
+
 struct SamplerBinding {
     struct Compatibility {
         bool mag_linear : 1;
@@ -140,6 +142,8 @@ public:
     [[nodiscard]] bool WantsTemporalUpscaleDepth() const;
 
     void CopyImage(Image& dst, Image& src, std::span<const VideoCommon::ImageCopy> copies);
+
+    [[nodiscard]] bool CanCopyHostFormats(const Image& dst, const Image& src) const;
 
     void CopyImageMSAA(Image& dst, Image& src, std::span<const VideoCommon::ImageCopy> copies);
 

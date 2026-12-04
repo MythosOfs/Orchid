@@ -174,17 +174,37 @@ copies Vulkan rejects at the smallest levels and the trimmed staging size. Not
 yet observed on a GPU. GPU writes into dropped levels are lost, which can show
 as lower detail only where a game samples them.
 
-Known gaps from before issue 170, found in review and left open: the alias copy
-builder (image_base.cpp, AddImageAlias) gives extents in blocks for compressed
-formats, so between two trimmed compressed aliases the last 4x4 level arrives as
-a 1x1 copy, which HostImageCopies now drops, and larger levels copy only a
-sixteenth of the level. Between untrimmed aliases those copies still reach
-Vulkan. For ASTC aliases decoded to RGBA8 the block-count extent (2x2 for a
-16x16 level of ASTC 8x8) is legal on the host but copies 1/64 of the level;
-between trimmed images HostImageCopies drops it instead. Both are wrong until
-the alias builder emits texel extents. A BC6H and an ASTC image with the same guest bytes per block take the
-direct vkCmdCopyImage path even when ASTC is decoded to RGBA8 on the host, whose
-texel size differs.
+Review R1 of item 170 (2026-12-04) closed three of the gaps found earlier:
+
+- Joins keep what they cannot copy. JoinImages deletes a GPU-modified overlap
+  after copying it into the new image. When the new image or the overlap is
+  trimmed and HostCopiesComplete (util.cpp) finds that HostImageCopies would
+  drop a copy, or the runtime's CanCopyHostFormats vetoes the pair, the overlap
+  stays registered and both images list each other in overlapping_images; the
+  new image gets neither GpuModified nor the overlap's tick. Deleting it would
+  lose GPU-written data that guest memory does not hold.
+- AddImageAlias gives trimmed aliases with the same block dimensions extents in
+  texels, and does not alias a trimmed image to one with other block
+  dimensions (the alias copy builder has no unit that fits both sides).
+- The Vulkan runtime compares host formats when either side is trimmed:
+  CanCopyHostFormats requires the same texel block size and extent
+  (vkuFormatTexelBlockSize, vkuFormatTexelBlockExtent), so a trimmed ASTC image
+  decoded to RGBA8 no longer meets BC6H in vkCmdCopyImage. CopyImage returns
+  without a copy on a veto; JoinImages checks first, so the source survives.
+  Untrimmed pairs pass unchecked as before.
+
+Tests in `[trimmed_copies]`: texture_cache_lifetime.cpp drives JoinImages with
+an untrimmed, a trimmed and a trimmed two-level source and a vetoed pair;
+trimmed_image_copies.cpp checks the texel extents of trimmed ASTC aliases, the
+cross-block refusal and HostCopyCompatible on six format pairs. Against the
+previous commit the join and alias tests failed with 14 assertions (source
+deleted, copy reported, texel extents in blocks, cross-block alias accepted);
+HostCopyCompatible is new with the change.
+
+Still open from before issue 170: between untrimmed compressed aliases
+AddImageAlias still gives extents in blocks, so larger levels copy only a
+sixteenth of the level (1/64 for ASTC 8x8 decoded to RGBA8). Changing it
+touches every compressed alias and needs a GPU check first.
 
 The guest, unswizzled and converted size helpers and ImageInfo::layer_stride are
 u32. The BC6H array's 0x16ad80000 bytes truncate to 0x6ad80000 (logged as

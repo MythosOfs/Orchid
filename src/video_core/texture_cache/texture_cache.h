@@ -3434,13 +3434,22 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
             continue;
         }
         if (True(overlap.flags & ImageFlagBits::GpuModified) && SharesBacking(overlap, new_image)) {
-            PrepareSparseTilesForWrite(new_image);
-            new_image.flags |= ImageFlagBits::GpuModified;
             const auto& resolution = Settings::values.resolution_info;
             const SubresourceBase base = new_image.TryFindBase(overlap.gpu_addr).value();
             const u32 up_scale = can_rescale ? resolution.up_scale : 1;
             const u32 down_shift = can_rescale ? resolution.down_shift : 0;
             auto copies = MakeShrinkImageCopies(new_info, overlap.info, base, up_scale, down_shift);
+            bool copyable = HostCopiesComplete(copies, overlap, new_image);
+            if constexpr (requires { runtime.CanCopyHostFormats(new_image, overlap); }) {
+                copyable = copyable && runtime.CanCopyHostFormats(new_image, overlap);
+            }
+            if (!copyable) {
+                overlap.overlapping_images.push_back(new_image_id);
+                new_image.overlapping_images.push_back(copy_object.id);
+                continue;
+            }
+            PrepareSparseTilesForWrite(new_image);
+            new_image.flags |= ImageFlagBits::GpuModified;
             if (overlap.info.num_samples != new_image.info.num_samples) {
                 runtime.CopyImageMSAA(new_image, overlap, copies);
             } else {

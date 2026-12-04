@@ -348,6 +348,8 @@ struct Info {
     bool native_global_bounds{};
     bool uses_atomic_image_u32{};
     bool uses_shadow_lod{};
+    bool keeps_divergent_barriers{};
+    u32 removed_divergent_barriers{};
     bool uses_rescaling_uniform{};
     bool uses_cbuf_indirect{};
     bool uses_render_area{};

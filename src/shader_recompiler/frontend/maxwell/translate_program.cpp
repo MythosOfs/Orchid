@@ -389,6 +389,49 @@ bool HasBarrier(const IR::Program& program) {
     });
 }
 
+std::vector<IR::Inst*> Barriers(const IR::Program& program) {
+    std::vector<IR::Inst*> barriers;
+    for (const IR::AbstractSyntaxNode& node : program.syntax_list) {
+        if (node.type != IR::AbstractSyntaxNode::Type::Block) {
+            continue;
+        }
+        for (IR::Inst& inst : node.data.block->Instructions()) {
+            if (inst.GetOpcode() == IR::Opcode::Barrier) {
+                barriers.push_back(&inst);
+            }
+        }
+    }
+    return barriers;
+}
+
+void StripDivergentBarriers(const IR::Program* shadow, IR::Program& program) {
+    const std::vector<IR::Inst*> barriers{Barriers(program)};
+    const std::vector<IR::Inst*> shadow_barriers{shadow ? Barriers(*shadow)
+                                                        : std::vector<IR::Inst*>{}};
+    if (shadow_barriers.size() != barriers.size()) {
+        Optimization::ConditionalBarrierPass(program);
+        program.info.removed_divergent_barriers =
+            static_cast<u32>(barriers.size() - Barriers(program).size());
+        return;
+    }
+    const std::vector<IR::Inst*> divergent{Optimization::DivergentBarriers(*shadow)};
+    for (size_t index = 0; index < barriers.size(); ++index) {
+        if (std::ranges::find(divergent, shadow_barriers[index]) != divergent.end()) {
+            barriers[index]->ReplaceOpcode(IR::Opcode::Identity);
+            ++program.info.removed_divergent_barriers;
+        }
+    }
+}
+
+void KeepOrStripDivergentBarriers(const IR::Program* shadow, const HostTranslateInfo& host_info,
+                                  IR::Program& program) {
+    if (host_info.native_divergent_barriers) {
+        program.info.keeps_divergent_barriers = true;
+        return;
+    }
+    StripDivergentBarriers(shadow, program);
+}
+
 void MakeBarriersUniform(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Block>& block_pool,
                          Environment& env, Flow::CFG& cfg, const HostTranslateInfo& host_info,
                          IR::Program& program) {
@@ -399,6 +442,7 @@ void MakeBarriersUniform(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Block>&
     shadow.stage = program.stage;
     RemoveUnreachableBlocks(shadow);
     if (shadow.syntax_list.size() != program.syntax_list.size()) {
+        KeepOrStripDivergentBarriers(nullptr, host_info, program);
         return;
     }
     Optimization::SsaRewritePass(shadow);
@@ -411,7 +455,7 @@ void MakeBarriersUniform(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Block>&
     const std::optional plan{Optimization::PlanUniformBarriers(shadow)};
     if (!plan || shared_with_slot > host_info.max_compute_shared_memory_size ||
         !Optimization::UniformBarrierPass(program, block_pool, inst_pool, *plan)) {
-        LOG_WARNING(Shader, "Compute shader keeps a barrier in divergent control flow");
+        KeepOrStripDivergentBarriers(&shadow, host_info, program);
         return;
     }
     program.blocks = GenerateBlocks(program.syntax_list);

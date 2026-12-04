@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 #include <boost/container/small_vector.hpp>
+#include <vulkan/utility/vk_format_utils.h>
 #include <bit>
 #include <numeric>
 #include "common/alignment.h"
@@ -325,6 +326,11 @@ constexpr std::array<VkFormat, 2> OpaqueAstcViewFormats{VK_FORMAT_BC1_RGBA_UNORM
                                                                   : VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
     }
     return HugeAstcHostFormat(device, info);
+}
+
+[[nodiscard]] VkFormat HostFormat(const Device& device, const ImageInfo& info) {
+    return AstcHostFormat(device, info)
+        .value_or(MaxwellToVK::SurfaceFormat(device, FormatType::Optimal, false, info.format).format);
 }
 
 // ASTC that the GPU decodes and re-compresses to BC1/BC3 itself (TranscodeAstcToBcn): no CPU
@@ -2199,8 +2205,25 @@ bool TextureCacheRuntime::IsFormatScalable(PixelFormat format) {
     }
 }
 
+bool HostCopyCompatible(VkFormat src, VkFormat dst) noexcept {
+    const VkExtent3D src_block = vkuFormatTexelBlockExtent(src);
+    const VkExtent3D dst_block = vkuFormatTexelBlockExtent(dst);
+    return vkuFormatTexelBlockSize(src) == vkuFormatTexelBlockSize(dst) &&
+           src_block.width == dst_block.width && src_block.height == dst_block.height;
+}
+
+bool TextureCacheRuntime::CanCopyHostFormats(const Image& dst, const Image& src) const {
+    if (src.host_level_offset == 0 && dst.host_level_offset == 0) {
+        return true;
+    }
+    return HostCopyCompatible(HostFormat(device, src.info), HostFormat(device, dst.info));
+}
+
 void TextureCacheRuntime::CopyImage(Image& dst, Image& src,
                                     std::span<const VideoCommon::ImageCopy> copies) {
+    if (!CanCopyHostFormats(dst, src)) {
+        return;
+    }
     if (ENABLE_MSAA_RESOLVE_CONSUME) {
         InvalidateResolveShadow(dst.Handle());
     }

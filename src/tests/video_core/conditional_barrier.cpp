@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <fmt/format.h>
 
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
@@ -114,9 +115,9 @@ std::string DumpSyntax(const Shader::IR::Program& program) {
     }
     const auto block = [&](const Shader::IR::Block* b) { return fmt::format("${}", index.at(b)); };
     const auto cond = [](const Shader::IR::U1& value) {
-        return value.IsImmediate() ? fmt::format("#{}", value.U1())
-                                   : fmt::format("[{:016x}]", reinterpret_cast<uintptr_t>(
-                                                                  value.InstRecursive()));
+        return value.IsImmediate()
+                   ? fmt::format("#{}", value.U1())
+                   : fmt::format("[{:016x}]", reinterpret_cast<uintptr_t>(value.InstRecursive()));
     };
     std::string out;
     for (const Shader::IR::AbstractSyntaxNode& node : program.syntax_list) {
@@ -132,9 +133,8 @@ std::string DumpSyntax(const Shader::IR::Program& program) {
             out += "EndIf\n";
             break;
         case Type::Loop:
-            out += fmt::format("Loop body {} continue {} merge {}\n",
-                               block(node.data.loop.body), block(node.data.loop.continue_block),
-                               block(node.data.loop.merge));
+            out += fmt::format("Loop body {} continue {} merge {}\n", block(node.data.loop.body),
+                               block(node.data.loop.continue_block), block(node.data.loop.merge));
             break;
         case Type::Repeat:
             out += fmt::format("Repeat {}\n", cond(node.data.repeat.cond));
@@ -152,7 +152,6 @@ std::string DumpSyntax(const Shader::IR::Program& program) {
     }
     return out;
 }
-
 
 namespace IR = Shader::IR;
 using NodeType = IR::AbstractSyntaxNode::Type;
@@ -305,7 +304,8 @@ public:
             if (std::ranges::all_of(stops, [](const IR::Inst* stop) { return stop == nullptr; })) {
                 return std::move(outcome);
             }
-            if (std::ranges::any_of(stops, [&](const IR::Inst* stop) { return stop != stops[0]; })) {
+            if (std::ranges::any_of(stops,
+                                    [&](const IR::Inst* stop) { return stop != stops[0]; })) {
                 outcome.uniform = false;
                 return std::move(outcome);
             }
@@ -323,6 +323,8 @@ private:
         const IR::Block* previous{};
         std::map<const IR::Inst*, Word> values;
         std::map<u32, u32> registers;
+        std::map<u32, u32> gotos;
+        u32 zero_flag{};
     };
 
     Word Read(const Invocation& invocation, const IR::Value& value) const {
@@ -342,12 +344,14 @@ private:
         }
     }
 
-    u32& Shared(const Invocation& invocation, u32 offset, bool write) {
+    struct Access;
+
+    u32& Shared(const Invocation& invocation, u32 offset, std::set<u32> Access::* kind) {
         if (offset / 4 >= shared.size()) {
             outcome.faults.push_back(fmt::format("shared access at {}", offset));
             return scratch;
         }
-        (write ? phase[offset / 4].writers : phase[offset / 4].readers).insert(invocation.id);
+        (phase[offset / 4].*kind).insert(invocation.id);
         return shared[offset / 4];
     }
 
@@ -355,7 +359,8 @@ private:
         for (const auto& [word, access] : phase) {
             std::set<u32> users{access.readers};
             users.insert(access.writers.begin(), access.writers.end());
-            if (!access.writers.empty() && users.size() > 1) {
+            const bool mixed_atomics{!access.atomics.empty() && !users.empty()};
+            if ((!access.writers.empty() && users.size() > 1) || mixed_atomics) {
                 outcome.faults.push_back(fmt::format("shared race at {}", word * 4));
             }
         }
@@ -396,6 +401,12 @@ private:
         case IR::Opcode::LogicalAnd:
             result[0] = arg(0) && arg(1);
             break;
+        case IR::Opcode::LogicalOr:
+            result[0] = arg(0) || arg(1);
+            break;
+        case IR::Opcode::INotEqual:
+            result[0] = arg(0) != arg(1);
+            break;
         case IR::Opcode::Phi:
             for (size_t index = 0; index < inst.NumArgs(); ++index) {
                 if (inst.PhiBlock(index) == invocation.previous) {
@@ -417,12 +428,30 @@ private:
         case IR::Opcode::SetRegister:
             invocation.registers[arg(0)] = arg(1);
             break;
+        case IR::Opcode::GetZFlag:
+            result[0] = invocation.zero_flag;
+            break;
+        case IR::Opcode::SetZFlag:
+            invocation.zero_flag = arg(0);
+            break;
+        case IR::Opcode::GetGotoVariable:
+            result[0] = invocation.gotos[arg(0)];
+            break;
+        case IR::Opcode::SetGotoVariable:
+            invocation.gotos[arg(0)] = arg(1);
+            break;
         case IR::Opcode::LoadSharedU32:
-            result[0] = Shared(invocation, arg(0), false);
+            result[0] = Shared(invocation, arg(0), &Access::readers);
             break;
         case IR::Opcode::WriteSharedU32:
-            Shared(invocation, arg(0), true) = arg(1);
+            Shared(invocation, arg(0), &Access::writers) = arg(1);
             break;
+        case IR::Opcode::SharedAtomicIAdd32: {
+            u32& word{Shared(invocation, arg(0), &Access::atomics)};
+            result[0] = word;
+            word += arg(1);
+            break;
+        }
         case IR::Opcode::LoadStorage32:
             break;
         case IR::Opcode::WriteStorage32:
@@ -491,6 +520,7 @@ private:
     struct Access {
         std::set<u32> readers;
         std::set<u32> writers;
+        std::set<u32> atomics;
     };
 
     std::vector<u32> shared;
@@ -517,8 +547,8 @@ Outcome Simulate(const IR::Program& program) {
     return Workgroup{program}.Run();
 }
 
-const Storage PartialReturnStorage{{0, 11},  {4, 21},  {8, 31},  {12, 41}, {24, 106}, {28, 107},
-                                   {32, 1},  {36, 1},  {40, 1},  {44, 1},  {48, 7},   {52, 7}};
+const Storage PartialReturnStorage{{0, 11}, {4, 21}, {8, 31}, {12, 41}, {24, 106}, {28, 107},
+                                   {32, 1}, {36, 1}, {40, 1}, {44, 1},  {48, 7},   {52, 7}};
 
 void BuildPartialReturnWithForcedBarrier(Fixture& f) {
     IR::Block* const head{f.Place()};
@@ -547,8 +577,8 @@ void BuildPartialReturnWithForcedBarrier(Fixture& f) {
     IR::IREmitter body{*forced_body};
     body.SetReg(IR::Reg::R1, body.Imm32(1));
     body.Barrier();
-    const IR::U32 neighbour{body.LoadShared(32, false, body.IMul(body.IAdd(lid, body.Imm32(1)),
-                                                                 body.Imm32(4)))};
+    const IR::U32 neighbour{
+        body.LoadShared(32, false, body.IMul(body.IAdd(lid, body.Imm32(1)), body.Imm32(4)))};
     Store(body, body.IMul(lid, body.Imm32(4)), neighbour);
     f.EndIf(after_forced);
     f.Place(after_forced);
@@ -627,10 +657,11 @@ void BuildUniformBranch(Fixture& f) {
     f.Return();
 }
 
-void BuildDivergentLoopBarrier(Fixture& f) {
+void BuildBreakInsideIfOfDivergentLoop(Fixture& f) {
     IR::Block* const head{f.Place()};
     IR::Block* const loop_body{f.New()};
     IR::Block* const skip{f.New()};
+    IR::Block* const if_merge{f.New()};
     IR::Block* const continue_block{f.New()};
     IR::Block* const loop_merge{f.New()};
     IR::IREmitter ir{*head};
@@ -642,12 +673,94 @@ void BuildDivergentLoopBarrier(Fixture& f) {
     body.Barrier();
     const IR::U32 next{body.IAdd(body.GetReg(IR::Reg::R3), body.Imm32(4))};
     body.SetReg(IR::Reg::R3, next);
-    f.Break(loop_body, body.IGreaterThanEqual(next, body.IAdd(lid, body.Imm32(6)), false),
+    f.If(loop_body, body.IEqual(body.GetReg(IR::Reg::R5), body.Imm32(0)), if_merge);
+    IR::Block* const breaking{f.Place()};
+    IR::IREmitter breaking_ir{*breaking};
+    f.Break(breaking,
+            breaking_ir.IGreaterThanEqual(next, breaking_ir.IAdd(lid, breaking_ir.Imm32(6)), false),
             loop_merge, skip);
+    f.Place(skip);
+    f.EndIf(if_merge);
+    f.Place(if_merge);
+    f.Place(continue_block);
+    f.Repeat(loop_body, loop_merge);
+    f.Place(loop_merge);
+    f.Return();
+}
+
+void BuildStridedLoopAfterPartialReturn(Fixture& f, u32 bound) {
+    IR::Block* const head{f.Place()};
+    IR::Block* const after_exit{f.New()};
+    IR::Block* const loop_body{f.New()};
+    IR::Block* const skip{f.New()};
+    IR::Block* const continue_block{f.New()};
+    IR::Block* const loop_merge{f.New()};
+    IR::IREmitter ir{*head};
+    const IR::U32 lid{Lid(ir)};
+    f.If(head, ir.IGreaterThanEqual(lid, ir.Imm32(bound), false), after_exit);
+    f.Place();
+    f.Return();
+    f.EndIf(after_exit);
+    f.Place(after_exit);
+    IR::IREmitter start{*after_exit};
+    start.SetReg(IR::Reg::R3, start.Imm32(0));
+    f.Loop(loop_body, continue_block, loop_merge);
+    f.Place(loop_body);
+    IR::IREmitter body{*loop_body};
+    const IR::U32 count{body.GetReg(IR::Reg::R3)};
+    const IR::U32 index{body.IAdd(lid, body.IMul(count, body.Imm32(4)))};
+    body.Barrier();
+    Store(body, body.IMul(body.IAdd(body.IMul(lid, body.Imm32(8)), index), body.Imm32(4)),
+          body.IAdd(lid, body.Imm32(100)));
+    body.SetReg(IR::Reg::R3, body.IAdd(count, body.Imm32(1)));
+    body.SetZFlag(body.IEqual(count, body.Imm32(0)));
+    const IR::U32 next{body.IAdd(index, body.Imm32(4))};
+    f.Break(loop_body, body.IGreaterThanEqual(next, body.Imm32(bound), false), loop_merge, skip);
     f.Place(skip);
     f.Place(continue_block);
     f.Repeat(loop_body, loop_merge);
     f.Place(loop_merge);
+    IR::IREmitter tail{*loop_merge};
+    Store(tail, tail.IAdd(tail.IMul(lid, tail.Imm32(4)), tail.Imm32(1024)),
+          tail.GetReg(IR::Reg::R3));
+    Store(tail, tail.IAdd(tail.IMul(lid, tail.Imm32(4)), tail.Imm32(2048)),
+          IR::U32{tail.Select(tail.GetZFlag(), tail.Imm32(1), tail.Imm32(0))});
+    f.Return();
+}
+
+Storage StridedLoopStorage(u32 bound) {
+    Storage storage;
+    for (u32 lid = 0; lid < (std::min)(bound, Invocations); ++lid) {
+        u32 count{};
+        for (u32 index = lid; index < bound; index += 4, ++count) {
+            storage[(lid * 8 + index) * 4] = lid + 100;
+        }
+        storage[1024 + lid * 4] = count;
+        storage[2048 + lid * 4] = count == 1 ? 1 : 0;
+    }
+    return storage;
+}
+
+void BuildBarrierOnSharedValue(Fixture& f) {
+    IR::Block* const head{f.Place()};
+    IR::Block* const inner_merge{f.New()};
+    IR::Block* const outer_merge{f.New()};
+    IR::IREmitter ir{*head};
+    const IR::U32 lid{Lid(ir)};
+    ir.WriteShared(32, ir.IMul(lid, ir.Imm32(4)), ir.Imm32(1));
+    ir.Barrier();
+    f.If(head, ir.ILessThan(lid, ir.Imm32(4), false), outer_merge);
+    IR::Block* const outer{f.Place()};
+    IR::IREmitter outer_ir{*outer};
+    const IR::U32 loaded{outer_ir.LoadShared(32, false, outer_ir.Imm32(0))};
+    f.If(outer, outer_ir.IEqual(loaded, outer_ir.Imm32(1)), inner_merge);
+    IR::IREmitter inner{*f.Place()};
+    inner.Barrier();
+    Store(inner, inner.IMul(lid, inner.Imm32(4)), inner.IAdd(lid, inner.Imm32(1)));
+    f.EndIf(inner_merge);
+    f.Place(inner_merge);
+    f.EndIf(outer_merge);
+    f.Place(outer_merge);
     f.Return();
 }
 
@@ -659,8 +772,8 @@ void BuildStorageLoadUnderBarrier(Fixture& f) {
     f.If(head, ir.ILessThan(lid, ir.Imm32(4), false), merge);
     IR::IREmitter body{*f.Place()};
     body.Barrier();
-    const IR::U32 loaded{
-        body.Inst<IR::U32>(IR::Opcode::LoadStorage32, body.Imm32(0), body.IMul(lid, body.Imm32(4)))};
+    const IR::U32 loaded{body.Inst<IR::U32>(IR::Opcode::LoadStorage32, body.Imm32(0),
+                                            body.IMul(lid, body.Imm32(4)))};
     Store(body, body.IMul(lid, body.Imm32(4)), loaded);
     f.EndIf(merge);
     f.Place(merge);
@@ -769,10 +882,16 @@ TEST_CASE("Replay a pipeline cache through the barrier analysis", "[.barrier_rep
 
     const Shader::Profile profile = RadvLikeProfile();
     const Shader::HostTranslateInfo host_info = RadvLikeHostInfo();
+    Shader::HostTranslateInfo bail_host_info = host_info;
+    bail_host_info.max_compute_shared_memory_size = 0;
+    Shader::HostTranslateInfo native_host_info = bail_host_info;
+    native_host_info.native_divergent_barriers = true;
     size_t programs{};
     size_t failed{};
     size_t with_barriers{};
     size_t with_divergent{};
+    size_t stripped{};
+    size_t kept{};
     VideoCommon::LoadPipelines(
         std::stop_token{}, cache, VulkanCacheVersion,
         [&](std::ifstream& file, VideoCommon::FileEnvironment env) {
@@ -780,26 +899,47 @@ TEST_CASE("Replay a pipeline cache through the barrier analysis", "[.barrier_rep
             file.read(reinterpret_cast<char*>(&key), sizeof(key));
             ++programs;
             const std::string name = fmt::format("{:016x}", key.unique_hash);
-            try {
+            const auto translate = [&](const Shader::HostTranslateInfo& info, auto&& use) {
                 Shader::ObjectPool<Shader::IR::Inst> inst_pool;
                 Shader::ObjectPool<Shader::IR::Block> block_pool;
                 Shader::ObjectPool<Shader::Maxwell::Flow::Block> flow_pool;
                 Shader::Maxwell::Flow::CFG cfg{env, flow_pool, env.StartAddress()};
-                auto program =
-                    Shader::Maxwell::TranslateProgram(inst_pool, block_pool, env, cfg, host_info);
-                const size_t barriers = CountBarriers(program);
-                const size_t divergent = Shader::Optimization::DivergentBarriers(program).size();
-                with_barriers += barriers != 0;
-                with_divergent += divergent != 0;
-                report << name << '\t' << key.workgroup_size[0] << 'x' << key.workgroup_size[1]
-                       << 'x' << key.workgroup_size[2] << '\t' << barriers << '\t' << divergent
-                       << '\n';
-                if (barriers != 0) {
-                    std::ofstream{out / (name + ".ir")} << Shader::IR::DumpProgram(program);
-                    std::ofstream{out / (name + ".ast")} << DumpSyntax(program);
-                    WriteWords(out / (name + ".spv"),
-                               Shader::Backend::SPIRV::EmitSPIRV(profile, program));
-                }
+                use(Shader::Maxwell::TranslateProgram(inst_pool, block_pool, env, cfg, info));
+            };
+            try {
+                translate(host_info, [&](Shader::IR::Program&& program) {
+                    const size_t barriers = CountBarriers(program);
+                    const size_t divergent =
+                        Shader::Optimization::DivergentBarriers(program).size();
+                    with_barriers += barriers != 0;
+                    with_divergent += divergent != 0;
+                    report << name << '\t' << key.workgroup_size[0] << 'x' << key.workgroup_size[1]
+                           << 'x' << key.workgroup_size[2] << '\t' << barriers << '\t' << divergent
+                           << '\n';
+                    if (barriers != 0) {
+                        std::ofstream{out / (name + ".ir")} << Shader::IR::DumpProgram(program);
+                        std::ofstream{out / (name + ".ast")} << DumpSyntax(program);
+                        WriteWords(out / (name + ".spv"),
+                                   Shader::Backend::SPIRV::EmitSPIRV(profile, program));
+                    }
+                    CHECK(divergent == 0);
+                });
+                bool removed{};
+                translate(bail_host_info, [&](Shader::IR::Program&& program) {
+                    removed = program.info.removed_divergent_barriers != 0;
+                    stripped += removed;
+                    CHECK(Shader::Optimization::DivergentBarriers(program).empty());
+                    CHECK_FALSE(program.info.keeps_divergent_barriers);
+                    if (removed) {
+                        WriteWords(out / (name + ".bail.spv"),
+                                   Shader::Backend::SPIRV::EmitSPIRV(profile, program));
+                    }
+                });
+                translate(native_host_info, [&](Shader::IR::Program&& program) {
+                    kept += program.info.keeps_divergent_barriers;
+                    CHECK(program.info.keeps_divergent_barriers == removed);
+                    CHECK(program.info.removed_divergent_barriers == 0);
+                });
             } catch (const Shader::Exception& exception) {
                 ++failed;
                 report << name << "\tfailed\t" << exception.what() << '\n';
@@ -810,9 +950,12 @@ TEST_CASE("Replay a pipeline cache through the barrier analysis", "[.barrier_rep
             file.read(reinterpret_cast<char*>(&key), sizeof(key));
         });
     report << "# compute programs " << programs << ", failed " << failed << ", with barriers "
-           << with_barriers << ", with divergent barriers " << with_divergent << '\n';
+           << with_barriers << ", with divergent barriers " << with_divergent
+           << ", stripped on bail " << stripped << ", kept on native bail " << kept << '\n';
     REQUIRE(programs != 0);
     REQUIRE(failed == 0);
+    REQUIRE(stripped != 0);
+    REQUIRE(kept == stripped);
 }
 
 TEST_CASE("Uniform barrier pass keeps a partial return and a divergent if in step",
@@ -869,7 +1012,7 @@ TEST_CASE("Uniform barrier pass combines nested divergent conditions",
     CHECK(outcome.uniform);
     CHECK(outcome.barriers == 1);
     CHECK(outcome.faults.empty());
-    const Storage expected{{12, 4}, {16, 5}, {20, 6}, {32, 50}, {36, 50},
+    const Storage expected{{12, 4},  {16, 5},  {20, 6},  {32, 50}, {36, 50},
                            {40, 50}, {44, 50}, {48, 50}, {52, 50}};
     CHECK(outcome.storage == expected);
 }
@@ -883,6 +1026,35 @@ TEST_CASE("Uniform barrier pass keeps shared loads of forced invocations out of 
     CHECK(outcome.uniform);
     CHECK(outcome.faults == std::vector<std::string>{});
     const Storage expected{{0, 1}, {4, 11}, {8, 21}, {12, 31}};
+    CHECK(outcome.storage == expected);
+}
+
+TEST_CASE("Uniform barrier pass runs a strided loop after a partial return in step",
+          "[video_core][shader][barrier]") {
+    const u32 bound{GENERATE(5U, 8U)};
+    Fixture f;
+    BuildStridedLoopAfterPartialReturn(f, bound);
+    REQUIRE_FALSE(Shader::Optimization::DivergentBarriers(f.program).empty());
+    REQUIRE(f.MakeUniform());
+    CHECK(Shader::Optimization::DivergentBarriers(f.program).empty());
+    const Outcome outcome{Simulate(f.program)};
+    CHECK(outcome.uniform);
+    CHECK(outcome.barriers == 8);
+    CHECK(outcome.faults == std::vector<std::string>{});
+    CHECK(outcome.storage == StridedLoopStorage(bound));
+}
+
+TEST_CASE("Uniform barrier pass forces conditions on shared loads of forced invocations",
+          "[video_core][shader][barrier]") {
+    Fixture f;
+    BuildBarrierOnSharedValue(f);
+    REQUIRE(f.MakeUniform());
+    CHECK(Shader::Optimization::DivergentBarriers(f.program).empty());
+    const Outcome outcome{Simulate(f.program)};
+    CHECK(outcome.uniform);
+    CHECK(outcome.barriers == 2);
+    CHECK(outcome.faults == std::vector<std::string>{});
+    const Storage expected{{0, 1}, {4, 2}, {8, 3}, {12, 4}};
     CHECK(outcome.storage == expected);
 }
 
@@ -917,8 +1089,8 @@ TEST_CASE("Uniform barrier pass rejects shapes it cannot keep in step",
         CHECK_FALSE(f.MakeUniform());
         CHECK(f.program.syntax_list.size() == nodes);
     }};
-    SECTION("barrier in a loop whose trip count depends on the invocation") {
-        check(BuildDivergentLoopBarrier);
+    SECTION("break inside a condition of a loop whose trip count depends on the invocation") {
+        check(BuildBreakInsideIfOfDivergentLoop);
     }
     SECTION("storage load the guard cannot predicate") {
         check(BuildStorageLoadUnderBarrier);

@@ -8,7 +8,9 @@
 #include <catch2/generators/catch_generators.hpp>
 
 #include "common/common_types.h"
+#include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "video_core/surface.h"
+#include "video_core/texture_cache/image_base.h"
 #include "video_core/texture_cache/image_info.h"
 #include "video_core/texture_cache/types.h"
 #include "video_core/texture_cache/util.h"
@@ -207,6 +209,83 @@ TEST_CASE("HostImageCopies leaves ASTC copies inside the trimmed levels unchange
     CHECK(host[0].dst_offset.y == edge);
     CHECK(host[0].extent.width == 64);
     CHECK(host[1].src_subresource.base_level == Levels - 3);
+}
+
+TEST_CASE("AddImageAlias gives copies between trimmed ASTC aliases in texels",
+          "[video_core][texture_cache][trimmed_copies]") {
+    const ImageInfo info = ArrayInfo(PixelFormat::ASTC_2D_8X8_UNORM, 64, 4, 1);
+    VideoCommon::ImageBase trimmed(info, 0x100000, 0x100000);
+    VideoCommon::ImageBase whole(info, 0x100000, 0x100000);
+    trimmed.host_level_offset = 2;
+    REQUIRE(VideoCommon::AddImageAlias(trimmed, whole, VideoCommon::ImageId{1},
+                                       VideoCommon::ImageId{2}));
+
+    const auto& copies = trimmed.aliased_images.back().copies;
+    REQUIRE(copies.size() == 4);
+    for (s32 level = 0; level < 4; ++level) {
+        CHECK(copies[level].extent.width == LevelSide(64, level));
+        CHECK(copies[level].extent.height == LevelSide(64, level));
+    }
+    const auto host = VideoCommon::HostImageCopies(copies, info, 0, info, 2);
+    REQUIRE(host.size() == 2);
+    CHECK(host[0].dst_subresource.base_level == 0);
+    CHECK(host[0].extent.width == 16);
+    CHECK(host[1].extent.width == 8);
+    CHECK(whole.aliased_images.back().copies[3].extent.width == 8);
+}
+
+TEST_CASE("AddImageAlias does not alias a trimmed image across block sizes",
+          "[video_core][texture_cache][trimmed_copies]") {
+    const ImageInfo astc = ArrayInfo(PixelFormat::ASTC_2D_8X8_UNORM, 64, 1, 1);
+    const bool short_blocks = GENERATE(false, true);
+    ImageInfo raw = short_blocks ? ArrayInfo(PixelFormat::ASTC_2D_8X5_UNORM, 64, 1, 1)
+                                 : ArrayInfo(PixelFormat::R32G32B32A32_UINT, 8, 1, 1);
+    if (short_blocks) {
+        raw.size.height = 40;
+    }
+    raw.block = astc.block;
+    VideoCommon::ImageBase compressed(astc, 0x100000, 0x100000);
+    VideoCommon::ImageBase texels(raw, 0x100000, 0x100000);
+    const u32 offset = GENERATE(0U, 1U);
+    compressed.host_level_offset = offset;
+    CHECK(VideoCommon::AddImageAlias(compressed, texels, VideoCommon::ImageId{1},
+                                     VideoCommon::ImageId{2}) == (offset == 0));
+}
+
+TEST_CASE("HostCopiesComplete checks only copies that touch a trimmed image",
+          "[video_core][texture_cache][trimmed_copies]") {
+    const ImageInfo bc6h = ArrayInfo(PixelFormat::BC6H_UFLOAT, 64, 4, 1);
+    const ImageInfo rgba8 = ArrayInfo(PixelFormat::A8B8G8R8_UNORM, 64, 4, 1);
+    VideoCommon::ImageBase src(bc6h, 0x100000, 0x100000);
+    VideoCommon::ImageBase dst(bc6h, 0x100000, 0x100000);
+    VideoCommon::ImageBase narrow(rgba8, 0x100000, 0x100000);
+    const std::vector<ImageCopy> level0{LevelCopy(0, 0, 0, 1, 64)};
+    const std::vector<ImageCopy> level1{LevelCopy(1, 1, 0, 1, 32)};
+
+    CHECK(VideoCommon::HostCopiesComplete(level0, src, narrow));
+    CHECK(VideoCommon::HostCopiesComplete(level0, src, dst));
+    src.host_level_offset = 1;
+    CHECK_FALSE(VideoCommon::HostCopiesComplete(level0, src, dst));
+    CHECK(VideoCommon::HostCopiesComplete(level1, src, dst));
+    CHECK_FALSE(VideoCommon::HostCopiesComplete(level1, src, narrow));
+    src.host_level_offset = 0;
+    dst.host_level_offset = 1;
+    CHECK_FALSE(VideoCommon::HostCopiesComplete(level0, src, dst));
+    CHECK(VideoCommon::HostCopiesComplete(level1, src, dst));
+}
+
+TEST_CASE("Trimmed copies need host formats with the same texel block",
+          "[video_core][texture_cache][trimmed_copies]") {
+    CHECK(Vulkan::HostCopyCompatible(VK_FORMAT_BC6H_UFLOAT_BLOCK, VK_FORMAT_BC6H_UFLOAT_BLOCK));
+    CHECK(Vulkan::HostCopyCompatible(VK_FORMAT_A8B8G8R8_UNORM_PACK32,
+                                     VK_FORMAT_A8B8G8R8_SRGB_PACK32));
+    CHECK(Vulkan::HostCopyCompatible(VK_FORMAT_BC6H_UFLOAT_BLOCK, VK_FORMAT_BC7_UNORM_BLOCK));
+    CHECK_FALSE(Vulkan::HostCopyCompatible(VK_FORMAT_BC6H_UFLOAT_BLOCK,
+                                           VK_FORMAT_A8B8G8R8_UNORM_PACK32));
+    CHECK_FALSE(Vulkan::HostCopyCompatible(VK_FORMAT_BC6H_UFLOAT_BLOCK,
+                                           VK_FORMAT_R32G32B32A32_UINT));
+    CHECK_FALSE(Vulkan::HostCopyCompatible(VK_FORMAT_BC1_RGBA_UNORM_BLOCK,
+                                           VK_FORMAT_BC3_UNORM_BLOCK));
 }
 
 TEST_CASE("HostImageCopies passes rescaled copies between untrimmed images through",

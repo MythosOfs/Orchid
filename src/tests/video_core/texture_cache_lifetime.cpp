@@ -71,6 +71,10 @@ struct TestImage : VideoCommon::ImageBase {
     TestImage(auto& runtime, const VideoCommon::ImageInfo& info, GPUVAddr gpu_addr, VAddr cpu_addr)
         : ImageBase(info, gpu_addr, cpu_addr) {
         flags |= runtime.created_image_flags;
+        host_level_offset = runtime.created_level_offset;
+        if (host_level_offset != 0) {
+            flags |= VideoCommon::ImageFlagBits::TrimmedLevels;
+        }
     }
     template <class Copies>
     void DownloadMemory(TestStagingMap& map, const Copies&) {
@@ -125,6 +129,11 @@ struct TestImage : VideoCommon::ImageBase {
 
 struct TestRuntime {
     VideoCommon::ImageFlagBits created_image_flags{};
+    u32 created_level_offset{};
+    bool host_formats_compatible{true};
+    bool CanCopyHostFormats(const TestImage&, const TestImage&) const {
+        return host_formats_compatible;
+    }
     TestStagingMap DownloadStagingBuffer(size_t size, bool deferred = false) {
         constexpr size_t overrun_reserve = size_t{1} << 20;
         TestStagingMap map;
@@ -1257,6 +1266,72 @@ TEST_CASE("TextureCache: a join drops a GPU-written unwritten sparse image witho
 #ifndef _WIN32
     CHECK(assert_traps == 0);
 #endif
+}
+
+TEST_CASE("TextureCache: a join into a trimmed image keeps a GPU-written source it cannot copy",
+          "[video_core][texture_cache][trimmed_copies]") {
+    using Access = VideoCommon::TextureCacheTestAccess;
+    using VideoCommon::ImageFlagBits;
+    struct CopyCounter : ContentObserver {
+        void Uploaded(TestImage&) override {}
+        void Copied() override {
+            ++copies;
+        }
+        int copies{};
+    } counter;
+    content_observer = &counter;
+    SCOPE_EXIT {
+        content_observer = nullptr;
+    };
+    struct Case {
+        s32 source_levels;
+        u32 level_offset;
+        bool host_formats_compatible;
+        bool copies;
+    };
+    const Case c = GENERATE(Case{1, 0, true, true}, Case{1, 1, true, false},
+                            Case{2, 1, true, false}, Case{1, 0, false, false});
+    INFO("source levels " << c.source_levels << ", joined level offset " << c.level_offset
+                          << ", host formats " << c.host_formats_compatible);
+    Fixture f;
+    f.CreateChannels();
+    f.cache.BindToChannel(1);
+    constexpr GPUVAddr gpu_addr = 0x400000;
+    f.memory.Map(gpu_addr, 0x100000, 0x10000, Tegra::PTEKind::PITCH, false);
+
+    auto source_info = MakeImageInfo();
+    source_info.resources.levels = c.source_levels;
+    const auto source = Access::FindOrInsert(f.cache, source_info, gpu_addr);
+    f.cache.MarkModification(source);
+    const u64 source_tick = Access::ModificationTick(f.cache, source);
+    REQUIRE(source_tick != 0);
+
+    auto joined_info = MakeImageInfo();
+    joined_info.resources.levels = 3;
+    f.runtime.created_level_offset = c.level_offset;
+    f.runtime.host_formats_compatible = c.host_formats_compatible;
+    const auto joined = Access::FindOrInsert(f.cache, joined_info, gpu_addr);
+    f.runtime.created_level_offset = 0;
+    REQUIRE(joined != source);
+    REQUIRE(Access::GetImage(f.cache, joined).host_level_offset == c.level_offset);
+
+    bool source_registered = false;
+    Access::ForEachRegistered(f.cache, [&](auto& image) {
+        source_registered |= image.info.resources.levels == c.source_levels;
+    });
+    if (c.copies) {
+        CHECK_FALSE(source_registered);
+        CHECK(counter.copies == 1);
+        CHECK(Access::HasFlag(f.cache, joined, ImageFlagBits::GpuModified));
+        CHECK(Access::ModificationTick(f.cache, joined) == source_tick);
+        return;
+    }
+    CHECK(source_registered);
+    CHECK(counter.copies == 0);
+    CHECK(Access::HasFlag(f.cache, source, ImageFlagBits::GpuModified));
+    CHECK(Access::ModificationTick(f.cache, source) == source_tick);
+    CHECK_FALSE(Access::HasFlag(f.cache, joined, ImageFlagBits::GpuModified));
+    CHECK(Access::ModificationTick(f.cache, joined) != source_tick);
 }
 
 TEST_CASE("TextureCache: WriteDmaCopy marks destination images the copy actually covers",

@@ -672,6 +672,8 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         .support_viewport_mask = device.IsNvViewportArray2Supported(),
         .support_geometry_shader_passthrough = device.IsNvGeometryShaderPassthroughSupported(),
         .support_conditional_barrier = device.SupportsConditionalBarriers(),
+        .native_divergent_barriers =
+            device.IsNvidia() && device.GetNvidiaArch() >= NvidiaArchitecture::Arch_Volta,
         .single_lane_geometry_subgroups = !profile.SupportsSubgroupStage(Shader::Stage::Geometry),
     };
     host_info.ApplyDescriptorLimitPolicy();
@@ -1840,6 +1842,16 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
     }
 
     auto program{TranslateProgram(pools.inst, pools.block, env, cfg, host_info)};
+    if (program.info.removed_divergent_barriers != 0) {
+        LOG_WARNING(Render_Vulkan,
+                    "Compute shader {:016x}: removed {} barriers in divergent control flow to "
+                    "avoid a GPU hang; expect possible rendering errors",
+                    key.unique_hash, program.info.removed_divergent_barriers);
+    }
+    if (program.info.keeps_divergent_barriers) {
+        LOG_WARNING(Render_Vulkan, "Compute shader {:016x} keeps barriers in divergent control flow",
+                    key.unique_hash);
+    }
     if (program.info.constant_buffer_mask >> Tegra::Engines::KeplerCompute::NumConstBuffers) {
         throw Shader::RuntimeError("Compute program reads constant buffer mask {:#x}",
                                    program.info.constant_buffer_mask);

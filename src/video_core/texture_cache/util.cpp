@@ -1610,6 +1610,19 @@ boost::container::small_vector<ImageCopy, 16> HostImageCopies(
     return host_copies;
 }
 
+bool HostCopiesComplete(std::span<const ImageCopy> copies, const ImageBase& src,
+                        const ImageBase& dst) {
+    if (src.host_level_offset == 0 && dst.host_level_offset == 0) {
+        return true;
+    }
+    if (BytesPerBlock(src.info.format) != BytesPerBlock(dst.info.format)) {
+        return false;
+    }
+    return HostImageCopies(copies, src.info, src.host_level_offset, dst.info,
+                           dst.host_level_offset)
+               .size() == copies.size();
+}
+
 void SwizzleImage(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr, const ImageInfo& info,
                   std::span<const BufferImageCopy> copies, std::span<const u8> memory,
                   Common::ScratchBuffer<u8>& tmp_buffer) {

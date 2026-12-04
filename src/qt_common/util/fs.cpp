@@ -29,9 +29,18 @@ void LinkRyujinx(std::filesystem::path& from, std::filesystem::path& to) {
     }
 }
 
-bool CheckUnlink(const fs::path& eden_dir, const fs::path& ryu_dir) {
-    bool eden_link = Common::FS::IsSymlink(eden_dir);
-    bool ryu_link = Common::FS::IsSymlink(ryu_dir);
+std::optional<bool> CheckUnlink(const fs::path& eden_dir, const fs::path& ryu_dir) {
+    std::error_code eden_error;
+    std::error_code ryu_error;
+    const bool eden_link = Common::FS::IsSymlink(eden_dir, eden_error);
+    const bool ryu_link = Common::FS::IsSymlink(ryu_dir, ryu_error);
+    if (eden_error || ryu_error) {
+        QtCommon::Frontend::Critical(
+            tr("Could not check save data link"),
+            tr("OS returned error: %1")
+                .arg(QString::fromStdString((eden_error ? eden_error : ryu_error).message())));
+        return std::nullopt;
+    }
 
     if (!(eden_link || ryu_link))
         return false;

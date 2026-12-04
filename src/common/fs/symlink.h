@@ -4,9 +4,11 @@
 #pragma once
 
 #include <filesystem>
+#include <system_error>
+
 namespace Common::FS {
 
 bool CreateSymlink(std::filesystem::path from, std::filesystem::path to);
-bool IsSymlink(const std::filesystem::path &path);
+bool IsSymlink(const std::filesystem::path &path, std::error_code &ec);
 
 } // namespace Common::FS

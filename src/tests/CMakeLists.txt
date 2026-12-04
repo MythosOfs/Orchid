@@ -16,6 +16,7 @@ add_executable(tests
     common/display_hdr.cpp
     common/event.cpp
     common/fibers.cpp
+    common/fs_symlink.cpp
     common/flat_allocator.cpp
     common/game_presets.cpp
     common/hex_util.cpp

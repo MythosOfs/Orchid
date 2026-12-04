@@ -585,7 +585,9 @@ std::vector<std::string> ProfileManager::FindOrphanedProfiles()
 
                         // if there are any regular files (NOT directories) there, do NOT delete it :p
                         // Also: check for symlinks
-                        if (file.is_regular_file() || Common::FS::IsSymlink(file.path()))
+                        std::error_code link_error;
+                        if (file.is_regular_file() || Common::FS::IsSymlink(file.path(), link_error)
+                            || link_error)
                             return false;
                     }
                 } catch (const fs::filesystem_error&) {

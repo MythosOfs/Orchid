@@ -3131,7 +3131,11 @@ void MainWindow::OnLinkToRyujinx(const u64& program_id) {
     // CheckUnlink basically just checks to see if one or both are linked, and prompts the user to
     // unlink if this is the case.
     // If it returns false, neither dir is linked so it's fine to continue
-    if (!QtCommon::FS::CheckUnlink(eden_dir, ryu_dir)) {
+    const std::optional<bool> linked = QtCommon::FS::CheckUnlink(eden_dir, ryu_dir);
+    if (!linked) {
+        return;
+    }
+    if (!*linked) {
         RyujinxDialog dialog(eden_dir, ryu_dir, this);
         if (dialog.exec() == QDialog::Accepted) {
             UISettings::values.ryujinx_link_paths.insert(

@@ -46,22 +46,39 @@ bool CreateSymlink(fs::path from, fs::path to)
     return !ec;
 }
 
-bool IsSymlink(const fs::path &path)
+bool IsSymlink(const fs::path &path, std::error_code &ec)
 {
 #ifdef _WIN32
-    const DWORD attributes = GetFileAttributesW(path.c_str());
-    if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+    ec.clear();
+    const HANDLE handle = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      nullptr, OPEN_EXISTING,
+                                      FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                                      nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        const DWORD error = GetLastError();
+        if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) {
+            ec.assign(static_cast<int>(error), std::system_category());
+        }
         return false;
     }
-    WIN32_FIND_DATAW data;
-    const HANDLE find = FindFirstFileW(path.c_str(), &data);
-    if (find == INVALID_HANDLE_VALUE) {
+    FILE_ATTRIBUTE_TAG_INFO info{};
+    const bool queried = GetFileInformationByHandleEx(handle, FileAttributeTagInfo, &info, sizeof(info));
+    const DWORD error = GetLastError();
+    CloseHandle(handle);
+    if (!queried) {
+        ec.assign(static_cast<int>(error), std::system_category());
         return false;
     }
-    FindClose(find);
-    return data.dwReserved0 == IO_REPARSE_TAG_SYMLINK || data.dwReserved0 == IO_REPARSE_TAG_MOUNT_POINT;
+    return (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+           && (info.ReparseTag == IO_REPARSE_TAG_SYMLINK
+               || info.ReparseTag == IO_REPARSE_TAG_MOUNT_POINT);
 #else
-    return fs::is_symlink(path);
+    const fs::file_status status = fs::symlink_status(path, ec);
+    if (status.type() == fs::file_type::not_found) {
+        ec.clear();
+    }
+    return fs::is_symlink(status);
 #endif
 }
 

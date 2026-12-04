@@ -340,6 +340,16 @@ if (NOT YUZU_STATIC_ROOM AND NOT (YUZU_USE_BUNDLED_FFMPEG OR YUZU_USE_EXTERNAL_F
             --build-options -DORCHID_FIND_MODULE_DIR=${PROJECT_SOURCE_DIR}/CMakeModules/find
                 "-DFFMPEG_DIR=${FFMPEG_DIR}"
                 "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}")
+    if (FFMPEG_DIR)
+        add_test(NAME find_ffmpeg_dir_trailing_separator
+            COMMAND ${CMAKE_CTEST_COMMAND} --build-and-test
+                ${CMAKE_CURRENT_SOURCE_DIR}/cmake/find_ffmpeg_component
+                ${CMAKE_CURRENT_BINARY_DIR}/find_ffmpeg_dir_trailing_separator
+                --build-generator ${CMAKE_GENERATOR}
+                --build-options -DORCHID_FIND_MODULE_DIR=${PROJECT_SOURCE_DIR}/CMakeModules/find
+                    "-DFFMPEG_DIR=${FFMPEG_DIR}/"
+                    "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}")
+    endif()
 endif()
 foreach(keys_test eticket keyblob nax keys_file)
     add_test(NAME crypto_${keys_test} COMMAND tests "[${keys_test}]")

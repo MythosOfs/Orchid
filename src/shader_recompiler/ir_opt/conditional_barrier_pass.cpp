@@ -70,6 +70,7 @@ public:
         UniformBarrierPlan plan;
         std::vector<size_t> stack;
         std::vector<size_t> pending_exits;
+        std::unordered_set<size_t> exit_enclosers;
         bool unsupported_exit{};
         for (size_t index = 0; index < syntax_list.size(); ++index) {
             const IR::AbstractSyntaxNode& node{syntax_list[index]};
@@ -110,6 +111,7 @@ public:
                 break;
             case NodeType::Return:
             case NodeType::Unreachable:
+                exit_enclosers.insert(stack.begin(), stack.end());
                 if (std::ranges::none_of(stack, divergent_construct)) {
                     break;
                 }
@@ -125,10 +127,9 @@ public:
                 break;
             }
         }
-        for (const size_t exit : plan.exit_ifs) {
-            if (std::ranges::find(plan.forced_ifs, exit) != plan.forced_ifs.end()) {
-                return std::nullopt;
-            }
+        if (std::ranges::any_of(plan.forced_ifs,
+                                [&](size_t forced) { return exit_enclosers.contains(forced); })) {
+            return std::nullopt;
         }
         return plan;
     }
@@ -355,8 +356,32 @@ bool NeedsGuard(const IR::Inst& inst) {
     return inst.MayHaveSideEffects() && !RunsForAllInvocations(inst.GetOpcode());
 }
 
+bool DependsOnActiveInvocations(IR::Opcode opcode) {
+    switch (opcode) {
+    case IR::Opcode::VoteAll:
+    case IR::Opcode::VoteAny:
+    case IR::Opcode::VoteEqual:
+    case IR::Opcode::SubgroupBallot:
+    case IR::Opcode::ShuffleIndex:
+    case IR::Opcode::ShuffleUp:
+    case IR::Opcode::ShuffleDown:
+    case IR::Opcode::ShuffleButterfly:
+    case IR::Opcode::QuadBroadcast:
+    case IR::Opcode::QuadSwap:
+    case IR::Opcode::TensorMulAdd:
+    case IR::Opcode::FSwizzleAdd:
+    case IR::Opcode::DPdxFine:
+    case IR::Opcode::DPdyFine:
+    case IR::Opcode::DPdxCoarse:
+    case IR::Opcode::DPdyCoarse:
+        return true;
+    default:
+        return false;
+    }
+}
+
 bool CanGuard(const IR::Inst& inst) {
-    return !IsUnguardedLoad(inst.GetOpcode()) &&
+    return !IsUnguardedLoad(inst.GetOpcode()) && !DependsOnActiveInvocations(inst.GetOpcode()) &&
            (!NeedsGuard(inst) || inst.Type() == IR::Type::Void);
 }
 

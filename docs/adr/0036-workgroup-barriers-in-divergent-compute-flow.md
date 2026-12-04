@@ -40,10 +40,23 @@ exchange, so the other hosts do not use it.
     times; the fixture "restores uniform registers written before a partial return" checks this.
   - Shared loads in predicated spans clamp their offset to `max(shared_size, bytes) - bytes`:
     inactive invocations compute addresses from values the guest never produced.
+  - Accepted limit: an inactive invocation still performs its shared load, which can hit a word
+    another invocation writes in the same barrier phase. The guest has no such read, so in the
+    Vulkan memory model this is a race whose loaded value is undefined. The value only reaches
+    guarded side effects and variables the merge restores, so it is discarded. Guarding every
+    shared load as well would split a block per load; not done.
 - **Bail-outs**: the shader stays as it was and the log says "Compute shader keeps a barrier in
   divergent control flow" when the region holds storage, global or local loads (their addresses
-  cannot be clamped without the buffer size), side effects with results (atomics), a barrier in a
-  divergent loop, a return nested in two divergent constructs or inside a loop, or `Unreachable`.
+  cannot be clamped without the buffer size), side effects with results (atomics), subgroup
+  operations whose result depends on which invocations run (votes, ballot, shuffles, quad
+  operations, swizzle-add, derivatives, cooperative matrix multiply), a barrier in a divergent
+  loop, a return nested in two divergent constructs or inside a loop, or `Unreachable`. Any
+  `Return` or `Unreachable` inside a forced If also bails: the forced condition would send every
+  invocation into it, so all of them would return.
+- **Conservative loop rule**: a `Break` under a divergent If marks its loop divergent even when
+  every invocation that enters runs the same number of iterations
+  (`if (lid < 4) { loop { barrier; if (++i == 2) break; } }`). Such a barrier keeps its divergent
+  If; forcing the If would be correct here but needs a trip-count proof the analysis lacks.
 - **Where it runs**: `TranslateProgram` builds a shadow program from the same CFG, runs SSA and
   constant propagation on it, and plans on the shadow because divergence needs SSA data flow. The
   plan names syntax-list positions, which match between shadow and the pre-SSA program; the pass
@@ -63,8 +76,16 @@ exchange, so the other hosts do not use it.
   interpreter that stops every invocation at each barrier and requires all of them to stop at the
   same one. They cover the Mario Kart World shape (partial return, then a divergent If around a
   barrier and a shared-memory exchange), uniform loop bounds after a partial return, nested
-  divergent Ifs, an unchanged uniform branch and three bail-outs. With the rewrite disabled and
+  divergent Ifs, an unchanged uniform branch and five bail-outs. With the rewrite disabled and
   Lichii's `Break` rule restored, the three rewrite fixtures fail.
+- The fixture interpreter follows syntax-list positions, not CFG edges. One fixture therefore
+  carries CFG edges, runs `SsaRewritePass` after the rewrite and interprets phis by the block it
+  came from; it also requires every block before an `EndIf` to branch to that merge (the SPIR-V
+  backend emits phis from these edges). Dropping `MoveSuccessorsTo` in the block split, or the
+  exit edge of a dropped return, turns it red. The replay test requires zero translation
+  failures.
+- Review findings (Codex, 2026-12-04): a return after the barrier in the forced If and a ballot
+  under the barrier were rewritten wrongly; both fixtures failed before the bail-outs above.
 - `f233804d6422e54b` stays divergent: its loop counter starts at `LocalInvocationId.z`, steps by 4
   and ends at a constant-buffer bound, with two barriers inside. Trip counts agree only when the
   bound minus `z` rounds the same for `z = 0..3`. Making it uniform needs a workgroup-wide vote per

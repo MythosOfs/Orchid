@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <filesystem>
@@ -16,6 +17,7 @@
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/exception.h"
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
+#include "shader_recompiler/frontend/ir/post_order.h"
 #include "shader_recompiler/frontend/ir/program.h"
 #include "shader_recompiler/frontend/maxwell/control_flow.h"
 #include "shader_recompiler/frontend/maxwell/translate_program.h"
@@ -217,6 +219,10 @@ struct Fixture {
         Push(NodeType::Return);
     }
 
+    void Link(IR::Block* from, IR::Block* to) {
+        from->AddBranch(to);
+    }
+
     bool MakeUniform() {
         const std::optional plan{Shader::Optimization::PlanUniformBarriers(program)};
         return plan && Shader::Optimization::UniformBarrierPass(program, blocks, insts, *plan);
@@ -311,6 +317,7 @@ private:
         u32 id{};
         size_t node{};
         std::optional<IR::Block::iterator> next;
+        const IR::Block* previous{};
         std::map<const IR::Inst*, Word> values;
         std::map<u32, u32> registers;
     };
@@ -374,6 +381,13 @@ private:
         case IR::Opcode::LogicalAnd:
             result[0] = arg(0) && arg(1);
             break;
+        case IR::Opcode::Phi:
+            for (size_t index = 0; index < inst.NumArgs(); ++index) {
+                if (inst.PhiBlock(index) == invocation.previous) {
+                    result = Read(invocation, inst.Arg(index));
+                }
+            }
+            break;
         case IR::Opcode::ConditionRef:
         case IR::Opcode::Identity:
             result = Read(invocation, inst.Arg(0));
@@ -426,6 +440,7 @@ private:
                     Execute(invocation, *it);
                 }
                 invocation.next.reset();
+                invocation.previous = node.data.block;
                 ++invocation.node;
                 break;
             }
@@ -463,9 +478,26 @@ private:
     Outcome outcome;
 };
 
+bool BlocksReachTheirMerge(const IR::Program& program) {
+    const IR::AbstractSyntaxList& list{program.syntax_list};
+    for (size_t index = 0; index + 1 < list.size(); ++index) {
+        if (list[index].type != NodeType::Block || list[index + 1].type != NodeType::EndIf) {
+            continue;
+        }
+        const auto& successors{list[index].data.block->ImmSuccessors()};
+        if (std::ranges::find(successors, list[index + 1].data.end_if.merge) == successors.end()) {
+            return false;
+        }
+    }
+    return true;
+}
+
 Outcome Simulate(const IR::Program& program) {
     return Workgroup{program}.Run();
 }
+
+const Storage PartialReturnStorage{{0, 11},  {4, 21},  {8, 31},  {12, 41}, {24, 106}, {28, 107},
+                                   {32, 1},  {36, 1},  {40, 1},  {44, 1},  {48, 7},   {52, 7}};
 
 void BuildPartialReturnWithForcedBarrier(Fixture& f) {
     IR::Block* const head{f.Place()};
@@ -477,6 +509,8 @@ void BuildPartialReturnWithForcedBarrier(Fixture& f) {
     ir.WriteShared(32, ir.IMul(lid, ir.Imm32(4)), ir.IAdd(ir.IMul(lid, ir.Imm32(10)), ir.Imm32(1)));
     f.If(head, ir.IGreaterThanEqual(lid, ir.Imm32(6), false), after_exit);
     IR::Block* const exit_body{f.Place()};
+    f.Link(head, exit_body);
+    f.Link(head, after_exit);
     IR::IREmitter exit{*exit_body};
     Store(exit, exit.IMul(lid, exit.Imm32(4)), exit.IAdd(lid, exit.Imm32(100)));
     exit.SetReg(IR::Reg::R1, exit.Imm32(99));
@@ -486,6 +520,9 @@ void BuildPartialReturnWithForcedBarrier(Fixture& f) {
     IR::IREmitter merge{*after_exit};
     f.If(after_exit, merge.ILessThan(lid, merge.Imm32(4), false), after_forced);
     IR::Block* const forced_body{f.Place()};
+    f.Link(after_exit, forced_body);
+    f.Link(after_exit, after_forced);
+    f.Link(forced_body, after_forced);
     IR::IREmitter body{*forced_body};
     body.SetReg(IR::Reg::R1, body.Imm32(1));
     body.Barrier();
@@ -630,6 +667,37 @@ void BuildNestedReturnBeforeBarrier(Fixture& f) {
     f.Return();
 }
 
+void BuildReturnAfterBarrierInDivergentIf(Fixture& f) {
+    IR::Block* const head{f.Place()};
+    IR::Block* const merge{f.New()};
+    IR::IREmitter ir{*head};
+    const IR::U32 lid{Lid(ir)};
+    f.If(head, ir.ILessThan(lid, ir.Imm32(4), false), merge);
+    IR::IREmitter body{*f.Place()};
+    body.Barrier();
+    Store(body, body.IMul(lid, body.Imm32(4)), body.Imm32(1));
+    f.Return();
+    f.EndIf(merge);
+    f.Place(merge);
+    IR::IREmitter tail{*merge};
+    Store(tail, tail.IMul(lid, tail.Imm32(4)), tail.Imm32(2));
+    f.Return();
+}
+
+void BuildBallotUnderBarrier(Fixture& f) {
+    IR::Block* const head{f.Place()};
+    IR::Block* const merge{f.New()};
+    IR::IREmitter ir{*head};
+    const IR::U32 lid{Lid(ir)};
+    f.If(head, ir.ILessThan(lid, ir.Imm32(4), false), merge);
+    IR::IREmitter body{*f.Place()};
+    body.Barrier();
+    Store(body, body.IMul(lid, body.Imm32(4)), body.SubgroupBallot(body.Imm1(true)));
+    f.EndIf(merge);
+    f.Place(merge);
+    f.Return();
+}
+
 }
 
 TEST_CASE("Replay a pipeline cache through the barrier analysis", "[.barrier_replay]") {
@@ -687,6 +755,7 @@ TEST_CASE("Replay a pipeline cache through the barrier analysis", "[.barrier_rep
     report << "# compute programs " << programs << ", failed " << failed << ", with barriers "
            << with_barriers << ", with divergent barriers " << with_divergent << '\n';
     REQUIRE(programs != 0);
+    REQUIRE(failed == 0);
 }
 
 TEST_CASE("Uniform barrier pass keeps a partial return and a divergent if in step",
@@ -700,9 +769,21 @@ TEST_CASE("Uniform barrier pass keeps a partial return and a divergent if in ste
     CHECK(outcome.uniform);
     CHECK(outcome.barriers == 1);
     CHECK(outcome.faults.empty());
-    const Storage expected{{0, 11},  {4, 21},  {8, 31},  {12, 41}, {24, 106}, {28, 107},
-                           {32, 1},  {36, 1},  {40, 1},  {44, 1},  {48, 7},   {52, 7}};
-    CHECK(outcome.storage == expected);
+    CHECK(outcome.storage == PartialReturnStorage);
+}
+
+TEST_CASE("Uniform barrier pass leaves control flow edges SSA construction can follow",
+          "[video_core][shader][barrier]") {
+    Fixture f;
+    BuildPartialReturnWithForcedBarrier(f);
+    REQUIRE(f.MakeUniform());
+    CHECK(BlocksReachTheirMerge(f.program));
+    f.program.post_order_blocks = IR::PostOrder(f.program.syntax_list.front());
+    Shader::Optimization::SsaRewritePass(f.program);
+    const Outcome outcome{Simulate(f.program)};
+    CHECK(outcome.uniform);
+    CHECK(outcome.faults.empty());
+    CHECK(outcome.storage == PartialReturnStorage);
 }
 
 TEST_CASE("Uniform barrier pass restores uniform registers written before a partial return",
@@ -767,5 +848,11 @@ TEST_CASE("Uniform barrier pass rejects shapes it cannot keep in step",
     }
     SECTION("return nested in two divergent conditions") {
         check(BuildNestedReturnBeforeBarrier);
+    }
+    SECTION("return after the barrier inside the divergent condition") {
+        check(BuildReturnAfterBarrierInDivergentIf);
+    }
+    SECTION("subgroup ballot that would see the forced invocations") {
+        check(BuildBallotUnderBarrier);
     }
 }

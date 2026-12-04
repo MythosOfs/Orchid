@@ -7,6 +7,7 @@
 #include <future>
 #include <map>
 #include <memory>
+#include <new>
 #include <numeric>
 #include <optional>
 #include <random>
@@ -131,10 +132,14 @@ struct TestRuntime {
         upload_steps.push_back("staging");
         return DownloadStagingBuffer(size);
     }
-    void PrepareImageUpload(const TestImage&) {
+    void PrepareImageUpload(const TestImage& image) {
         upload_steps.push_back("prepare");
+        if (image.gpu_addr == failing_upload) {
+            throw std::bad_alloc{};
+        }
     }
     std::vector<std::string_view> upload_steps;
+    std::optional<GPUVAddr> failing_upload;
     void Finish() {}
     void FlushDeferredClear() {}
     void InsertUploadMemoryBarrier() {}
@@ -394,6 +399,10 @@ struct TextureCacheTestAccess {
         cache.RefreshContents(cache.slot_images[image_id], image_id);
     }
 
+    static void AdvanceFrames(Cache& cache, u64 frames) {
+        cache.frame_tick += frames;
+    }
+
     static auto& GetImage(Cache& cache, ImageId image_id) {
         return cache.slot_images[image_id];
     }
@@ -514,6 +523,49 @@ TEST_CASE("A whole image upload prepares the runtime before taking its staging b
     f.runtime.upload_steps.clear();
     Access::Refresh(f.cache, image);
     CHECK(f.runtime.upload_steps == std::vector<std::string_view>{"prepare", "staging"});
+}
+
+TEST_CASE("A failed upload waits 60 frames for itself without holding back other images",
+          "[video_core][texture_cache]") {
+    using namespace Common::Literals;
+    using Access = VideoCommon::TextureCacheTestAccess;
+    using VideoCommon::ImageFlagBits;
+    Fixture f;
+    f.CreateChannels();
+    f.cache.BindToChannel(1);
+    const auto small_info = MakeImageInfo();
+    auto large_info = MakeImageInfo();
+    large_info.size = {2048, 2048, 1};
+    large_info.resources.layers = 5;
+    large_info.layer_stride = VideoCommon::CalculateLayerStride(large_info);
+    large_info.maybe_unaligned_layer_stride = VideoCommon::CalculateLayerSize(large_info);
+    constexpr GPUVAddr small_gpu = 0x400000;
+    constexpr DAddr small_cpu = 0x100000;
+    constexpr GPUVAddr large_gpu = 0x10000000;
+    constexpr DAddr large_cpu = 0x1000000;
+    f.memory.Map(small_gpu, small_cpu, VideoCommon::CalculateGuestSizeInBytes(small_info),
+                 Tegra::PTEKind::PITCH, false);
+    f.memory.Map(large_gpu, large_cpu, VideoCommon::CalculateGuestSizeInBytes(large_info),
+                 Tegra::PTEKind::PITCH, false);
+    const auto small = Access::Register(f.cache, small_info, small_gpu, small_cpu);
+    const auto large = Access::Register(f.cache, large_info, large_gpu, large_cpu);
+    REQUIRE(Access::GetImage(f.cache, large).guest_size_bytes >= 64_MiB);
+
+    f.runtime.failing_upload = small_gpu;
+    Access::Refresh(f.cache, small);
+    REQUIRE(Access::HasFlag(f.cache, small, ImageFlagBits::CpuModified));
+
+    f.runtime.upload_steps.clear();
+    Access::AdvanceFrames(f.cache, 59);
+    Access::Refresh(f.cache, small);
+    CHECK(f.runtime.upload_steps.empty());
+    Access::Refresh(f.cache, large);
+    CHECK_FALSE(Access::HasFlag(f.cache, large, ImageFlagBits::CpuModified));
+
+    f.runtime.failing_upload.reset();
+    Access::AdvanceFrames(f.cache, 1);
+    Access::Refresh(f.cache, small);
+    CHECK_FALSE(Access::HasFlag(f.cache, small, ImageFlagBits::CpuModified));
 }
 
 TEST_CASE("CPU writes mark the layers and ranges of the device run they hit",

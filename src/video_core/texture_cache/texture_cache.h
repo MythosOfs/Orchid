@@ -2265,14 +2265,14 @@ bool TextureCache<P>::WithWriteBackMemory(const ImageBase& image, Write&& write)
 }
 
 template <class P>
-void TextureCache<P>::HandleScratchAllocationFailure(const ImageBase& image) {
+void TextureCache<P>::HandleScratchAllocationFailure(ImageBase& image) {
     swizzle_data_buffer.release();
     unswizzle_data_buffer.release();
-    if (frame_tick >= scratch_retry_frame) {
+    if (frame_tick >= image.scratch_retry_frame) {
         LOG_WARNING(HW_GPU, "Host scratch allocation failed for texture {:#x} ({} bytes)",
                     image.gpu_addr, image.guest_size_bytes);
     }
-    scratch_retry_frame = frame_tick + 60;
+    image.scratch_retry_frame = frame_tick + 60;
 }
 
 template <class P>
@@ -2281,7 +2281,7 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
         // Only upload modified images
         return;
     }
-    if (frame_tick < scratch_retry_frame && image.guest_size_bytes >= 64_MiB) {
+    if (frame_tick < image.scratch_retry_frame) {
         runtime.TransitionImageLayout(image);
         return;
     }

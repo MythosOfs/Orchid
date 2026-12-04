@@ -206,6 +206,12 @@ MemoryAllocator::MemoryAllocator(const Device &device_)
 
 MemoryAllocator::~MemoryAllocator() = default;
 
+void CheckUnlessOutOfMemory(VkResult result) {
+    if (result != VK_ERROR_OUT_OF_DEVICE_MEMORY && result != VK_ERROR_OUT_OF_HOST_MEMORY) {
+        vk::Check(result);
+    }
+}
+
 vk::Image MemoryAllocator::CreateImage(const VkImageCreateInfo& ci, bool dedicated,
                                        const ImageAllocationContext* context) const {
     vk::Image image;
@@ -215,10 +221,7 @@ vk::Image MemoryAllocator::CreateImage(const VkImageCreateInfo& ci, bool dedicat
 
 vk::Image MemoryAllocator::TryCreateImage(const VkImageCreateInfo& ci, bool dedicated) const {
     vk::Image image;
-    const VkResult result = AllocateImage(ci, dedicated, nullptr, true, image);
-    if (result != VK_ERROR_OUT_OF_DEVICE_MEMORY && result != VK_ERROR_OUT_OF_HOST_MEMORY) {
-        vk::Check(result);
-    }
+    CheckUnlessOutOfMemory(AllocateImage(ci, dedicated, nullptr, true, image));
     return image;
 }
 
@@ -483,10 +486,7 @@ vk::Buffer MemoryAllocator::CreateBuffer(const VkBufferCreateInfo &ci, MemoryUsa
 
 vk::Buffer MemoryAllocator::TryCreateBuffer(const VkBufferCreateInfo &ci, MemoryUsage usage) const {
     vk::Buffer buffer;
-    const VkResult result = AllocateBuffer(ci, usage, buffer);
-    if (result != VK_ERROR_OUT_OF_DEVICE_MEMORY && result != VK_ERROR_OUT_OF_HOST_MEMORY) {
-        vk::Check(result);
-    }
+    CheckUnlessOutOfMemory(AllocateBuffer(ci, usage, buffer));
     return buffer;
 }
 

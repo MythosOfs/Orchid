@@ -9,7 +9,8 @@ Block-linear write-back reserves scratch for the largest split mip layer before
 changing guest bytes. Contiguous layers write directly. If the collector runs
 out of scratch, it keeps the image registered with its GPU contents. A failed
 full upload restores the CPU-dirty flag and releases its page tracking so a
-later use can upload it again.
+later use can upload it again, 60 frames after its own failure; other images
+keep uploading meanwhile (ADR 0029).
 
 ## Address spaces
 

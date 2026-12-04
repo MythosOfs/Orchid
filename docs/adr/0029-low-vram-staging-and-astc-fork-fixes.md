@@ -64,11 +64,17 @@ below adapt them to Orchid. Deferred rows of the batch are in the item 24 report
     budget, host memory; never the unbacked sparse image `CreateImage` falls back to, which the
     decoder would write into nothing). When it does not fit, as in `068cf489f3`: a free image of
     the same shape with half, a quarter, ... of the batch is used; otherwise every free decode
-    image is dropped and the full batch, then half of it and so on down to one layer, is
-    allocated. If one layer does not fit either, the transcode throws `std::bad_alloc`, which
-    `RefreshContents` handles like any scratch failure: the image stays CPU-modified and uploads
-    again after 60 frames (the fork transitioned the image and returned, leaving it empty for
-    good).
+    image is dropped and the full batch (again, also when there was no free image), then half of
+    it and so on down to one layer, is allocated. Halving rounds down (the fork rounds up), so an
+    odd batch may take more, smaller dispatches. If one layer does not fit either, the transcode
+    throws `std::bad_alloc`, which `RefreshContents` handles like any scratch failure: the image
+    stays CPU-modified and uploads again after 60 frames (the fork transitioned the image and
+    returned, leaving it empty for good). The 60 frames are kept per image
+    (`ImageBase::scratch_retry_frame`): main kept one deadline for the whole cache and honoured it
+    only for images of 64 MiB guest size or more, so a small ASTC array with a large decode image
+    (1024x1024, two levels, 14 layers: 17.5 MiB guest, 70 MiB decoded) retried on every use, and
+    each failure held back every unrelated large upload. The recovery covers the decode image and
+    the output staging buffer; the decode image's storage view can still throw a driver error.
   - The output buffer is requested after the first batch is recorded. If the pool cannot recover
     it (`vk::Exception` with `VK_ERROR_OUT_OF_DEVICE_MEMORY`), the decode image goes to the
     pending list with the current tick, since the recorded batch still uses it, and the transcode
@@ -123,6 +129,12 @@ below adapt them to Orchid. Deferred rows of the batch are in the item 24 report
   nothing pending. Every successful case matches the unconstrained transcode. Before the change
   `CreateImage` fell back to an unbacked sparse image: the batch stayed 12, the free image of
   another shape was kept and the 2 MiB case threw nothing.
+- `[texture_cache]` lifetime harness: an upload whose preparation throws `std::bad_alloc` is not
+  tried again for 59 frames, while an unrelated 80 MiB image uploads in that window; at 60 frames
+  it uploads. Before the change the failed image retried at once and the large image waited.
+- `[astc_batches]` allocation results: a try-allocation returns empty for device and host OOM and
+  throws on any other error (device lost); an ordinary `CreateImage` that fits is backed, and only
+  out of device memory it returns an unbacked sparse image, where `TryCreateImage` returns none.
 - `[astc_batches]` output OOM, under the validation layer: the heap is filled to the cap including
   the free space inside VMA's blocks, and the earlier output and readback buffers are requested
   again so that releasing idle buffers frees nothing. The output buffer of a multi-batch transcode

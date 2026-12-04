@@ -408,6 +408,49 @@ TEST_CASE("ASTC transcode: a decode image that does not fit is retried smaller, 
     }
 }
 
+TEST_CASE("A try-allocation returns empty only when out of device or host memory",
+          "[video_core][vulkan][astc_batches]") {
+    CHECK_NOTHROW(CheckUnlessOutOfMemory(VK_SUCCESS));
+    CHECK_NOTHROW(CheckUnlessOutOfMemory(VK_ERROR_OUT_OF_DEVICE_MEMORY));
+    CHECK_NOTHROW(CheckUnlessOutOfMemory(VK_ERROR_OUT_OF_HOST_MEMORY));
+    CHECK_THROWS_AS(CheckUnlessOutOfMemory(VK_ERROR_DEVICE_LOST), vk::Exception);
+}
+
+TEST_CASE("An ordinary image stays backed when it fits and goes sparse only out of device memory",
+          "[video_core][vulkan][astc_batches]") {
+    constexpr VkDeviceSize Limit = 512_MiB;
+    LavapipeTextures gpu(false, "512");
+    if (!gpu.runtime) {
+        SKIP("lavapipe is not available");
+    }
+    const VkImageCreateInfo ci{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .pNext = nullptr,
+        .flags = 0,
+        .imageType = VK_IMAGE_TYPE_2D,
+        .format = VK_FORMAT_R8G8B8A8_UNORM,
+        .extent = {2048, 2048, 1},
+        .mipLevels = 1,
+        .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .queueFamilyIndexCount = 0,
+        .pQueueFamilyIndices = nullptr,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    const vk::Image fits = gpu.allocator->CreateImage(ci);
+    REQUIRE(static_cast<bool>(fits));
+    CHECK_FALSE(fits.IsUnbacked());
+
+    const std::vector<vk::Buffer> fillers = gpu.FillHeap(Limit);
+    CHECK_FALSE(static_cast<bool>(gpu.allocator->TryCreateImage(ci, false)));
+    const vk::Image sparse = gpu.allocator->CreateImage(ci);
+    REQUIRE(static_cast<bool>(sparse));
+    CHECK(sparse.IsUnbacked());
+}
+
 TEST_CASE("ASTC transcode: an output buffer that needs the OOM wait still gets every batch",
           "[video_core][vulkan][astc_batches]") {
     constexpr VkDeviceSize Limit = 512_MiB;

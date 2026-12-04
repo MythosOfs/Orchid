@@ -49,6 +49,7 @@ add_executable(tests
     core/builtin_news_markdown.cpp
     core/cheat_parser.cpp
     core/core_timing.cpp
+    core/debugger_stop_reply.cpp
     core/filesystem_buffer_bounds.cpp
     core/cmif_out_buffer.cpp
     core/filesystem_rename.cpp
@@ -328,6 +329,8 @@ add_test(NAME tests COMMAND tests)
 add_test(NAME service_auto_stub COMMAND tests "[service]")
 add_test(NAME kernel_finish_termination COMMAND tests "[finish_termination]")
 set_tests_properties(kernel_finish_termination PROPERTIES TIMEOUT 15)
+add_test(NAME debugger_stop_reply COMMAND tests "[debugger_stop_reply]")
+set_tests_properties(debugger_stop_reply PROPERTIES TIMEOUT 30)
 if (NOT YUZU_STATIC_ROOM AND NOT (YUZU_USE_BUNDLED_FFMPEG OR YUZU_USE_EXTERNAL_FFMPEG))
     add_test(NAME find_ffmpeg_single_component
         COMMAND ${CMAKE_CTEST_COMMAND} --build-and-test

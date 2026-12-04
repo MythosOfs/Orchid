@@ -18,7 +18,7 @@ EOF
 fi
 
 # Check for tabs, since tab-in-indent catches only those at the beginning of a line
-if git diff --cached -- $paths_to_check | grep -E '^\+.*	'; then
+if git diff --cached -- $paths_to_check | egrep '^\+.*	'; then
     cat<<EOF
 Error: This commit would contain a tab, which is against this repo's policy.
 If you know what you are doing, you can try 'git commit --no-verify' to bypass the check.
@@ -29,4 +29,8 @@ fi
 # Comments are banned in src/ with a per-file ratchet (docs/adr/0001-no-code-comments.md).
 if [ -f tools/comments.py ]; then
     python3 tools/comments.py check --staged
+fi
+
+if [ -f tools/code-policy.py ]; then
+    python3 -B tools/code-policy.py --staged
 fi

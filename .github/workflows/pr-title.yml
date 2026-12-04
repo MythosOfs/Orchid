@@ -1,4 +1,4 @@
-name: PR title
+name: PR policy
 
 on:
   pull_request:
@@ -8,10 +8,11 @@ permissions:
   contents: read
 
 jobs:
-  title:
+  policy:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - env:
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: ./tools/check-agent.sh --pr-title "$PR_TITLE"
+      - run: python3 -B tools/code-policy.py

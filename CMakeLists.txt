@@ -289,14 +289,8 @@ endif()
 
 option(YUZU_USE_BUNDLED_OPENSSL "Download bundled OpenSSL build" ${DEFAULT_YUZU_USE_BUNDLED_OPENSSL})
 
-if(EXISTS ${PROJECT_SOURCE_DIR}/hooks/pre-commit AND IS_DIRECTORY ${PROJECT_SOURCE_DIR}/.git
-   AND NOT EXISTS ${PROJECT_SOURCE_DIR}/.git/hooks/pre-commit)
-    message(STATUS "Installing pre-commit hook")
-    file(WRITE ${PROJECT_SOURCE_DIR}/.git/hooks/pre-commit
-        "#!/bin/sh\nexec \"$(git rev-parse --show-toplevel)/hooks/pre-commit\" \"$@\"\n")
-    file(CHMOD ${PROJECT_SOURCE_DIR}/.git/hooks/pre-commit
-        PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
-endif()
+include(InstallPreCommitHook)
+orchid_install_pre_commit_hook(${PROJECT_SOURCE_DIR})
 
 if (ARCHITECTURE_arm64 AND LINUX)
     set(HAS_NCE 1)

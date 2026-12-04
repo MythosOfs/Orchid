@@ -100,7 +100,6 @@ ConfigureDialog::ConfigureDialog(QWidget* parent, HotkeyRegistry& registry_,
             debug_tab_tab->SetCurrentIndex(0);
         }
     });
-    connect(ui_tab.get(), &ConfigureUi::LanguageChanged, this, &ConfigureDialog::OnLanguageChanged);
     connect(general_tab.get(), &ConfigureGeneral::ExternalContentDirsChanged, this,
             &ConfigureDialog::ExternalContentDirsChanged);
     connect(ui->selectorList, &QListWidget::itemSelectionChanged, this,
@@ -235,16 +234,6 @@ void ConfigureDialog::PopulateSelectionList() {
 
         ui->selectorList->addItem(item);
     }
-}
-
-void ConfigureDialog::OnLanguageChanged(const QString& locale) {
-    emit LanguageChanged(locale);
-    //  Reloading the game list is needed to force retranslation.
-    UISettings::values.is_game_list_reload_pending = true;
-    // first apply the configuration, and then restore the display
-    ApplyConfiguration();
-    RetranslateUI();
-    SetConfiguration();
 }
 
 void ConfigureDialog::UpdateVisibleTabs() {

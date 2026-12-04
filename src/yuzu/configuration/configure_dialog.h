@@ -59,11 +59,7 @@ public:
 
     void RestoreInputConfiguration();
 
-private slots:
-    void OnLanguageChanged(const QString& locale);
-
 signals:
-    void LanguageChanged(const QString& locale);
     void ExternalContentDirsChanged();
 
 private:

@@ -27,12 +27,6 @@ public:
     void UpdateScreenshotInfo(Settings::AspectRatio ratio,
                               Settings::ResolutionSetup resolution_info);
 
-private slots:
-    void OnLanguageChanged(int index);
-
-signals:
-    void LanguageChanged(const QString& locale);
-
 private:
     void RequestGameListUpdate();
 
@@ -41,7 +35,6 @@ private:
     void changeEvent(QEvent*) override;
     void RetranslateUI();
 
-    void InitializeLanguageComboBox();
     void InitializeIconSizeComboBox();
     void InitializeRowComboBoxes();
 

@@ -417,15 +417,6 @@ const QString ConfigureGraphics::TranslateVSyncMode(VkPresentModeKHR mode) const
     }
 }
 
-int ConfigureGraphics::FindIndex(u32 enumeration, int value) const {
-    for (u32 i = 0; enumeration < combobox_translations.size() &&
-                    i < combobox_translations.at(enumeration).size();
-         i++)
-        if (combobox_translations.at(enumeration)[i].first == u32(value))
-            return i;
-    return -1;
-}
-
 void ConfigureGraphics::ApplyConfiguration() {
     const bool powered_on = system.IsPoweredOn();
     for (const auto& func : apply_funcs) {

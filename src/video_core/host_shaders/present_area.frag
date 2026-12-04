@@ -4,7 +4,6 @@ layout(location = 0) in vec2 frag_tex_coord;
 layout(location = 0) out vec4 color;
 layout(binding = 0) uniform sampler2D color_texture;
 
-#ifdef VULKAN
 
 struct ScreenRectVertex {
     vec2 position;
@@ -15,11 +14,6 @@ layout (push_constant) uniform PushConstants {
     ScreenRectVertex vertices[4];
 };
 
-#else // OpenGL
-
-layout(location = 1) uniform uvec2 screen_size;
-
-#endif
 
 /***** Area Sampling *****/
 
@@ -96,12 +90,8 @@ void main() {
     vec2 source_image_size = textureSize(color_texture, 0);
     vec2 window_size;
 
-    #ifdef VULKAN
     window_size.x = vertices[1].position.x - vertices[0].position.x;
     window_size.y = vertices[2].position.y - vertices[0].position.y;
-    #else // OpenGL
-    window_size = screen_size;
-    #endif
 
     color = AreaSampling(color_texture, frag_tex_coord, source_image_size, window_size);
 }

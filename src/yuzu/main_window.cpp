@@ -3947,8 +3947,6 @@ void MainWindow::OnConfigure() {
     ConfigureDialog configure_dialog(this, hotkey_registry, input_subsystem.get(),
                                      vk_device_records, *QtCommon::system,
                                      !multiplayer_state->IsHostingPublicRoom());
-    connect(&configure_dialog, &ConfigureDialog::LanguageChanged, this,
-            &MainWindow::OnLanguageChanged);
     connect(&configure_dialog, &ConfigureDialog::ExternalContentDirsChanged, this,
             &MainWindow::OnGameListRefresh);
 
@@ -5637,40 +5635,6 @@ void MainWindow::UpdateUITheme() {
     RemoveTitlebarFilter();
     ApplyGlobalDarkTitlebar(UISettings::IsDarkTheme());
 #endif
-}
-
-void MainWindow::LoadTranslation() {
-    bool loaded;
-
-    if (UISettings::values.language.GetValue().empty()) {
-        // If the selected language is empty, use system locale
-        loaded = translator.load(QLocale(), {}, {}, QStringLiteral(":/languages/"));
-    } else {
-        // Otherwise load from the specified file
-        loaded = translator.load(QString::fromStdString(UISettings::values.language.GetValue()),
-                                 QStringLiteral(":/languages/"));
-    }
-
-    if (loaded)
-        qApp->installTranslator(&translator);
-    else
-        UISettings::values.language = std::string("en");
-}
-
-void MainWindow::OnLanguageChanged(const QString& locale) {
-    if (UISettings::values.language.GetValue() != std::string("en"))
-        qApp->removeTranslator(&translator);
-
-    QList<QAction*> actions = game_size_actions->actions();
-    for (size_t i = 0; i < default_game_icon_sizes.size(); i++) {
-        actions.at(i)->setText(GetTranslatedGameIconSize(i));
-    }
-
-    UISettings::values.language = locale.toStdString();
-    LoadTranslation();
-    ui->retranslateUi(this);
-    multiplayer_state->retranslateUi();
-    UpdateWindowTitle();
 }
 
 void MainWindow::SetGamemodeEnabled(bool state) {

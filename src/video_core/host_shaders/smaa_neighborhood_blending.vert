@@ -5,11 +5,7 @@
 
 #extension GL_GOOGLE_include_directive : enable
 
-#ifdef VULKAN
 #define VERTEX_ID gl_VertexIndex
-#else // ^^^ Vulkan ^^^ // vvv OpenGL vvv
-#define VERTEX_ID gl_VertexID
-#endif
 
 out gl_PerVertex {
     vec4 gl_Position;

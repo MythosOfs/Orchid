@@ -247,7 +247,7 @@ The macOS package bundles Qt, its plugins, MoltenVK, and linked non-system libra
 QT_ROOT_DIR=/path/to/Qt/6.8.3/macos sh tools/macos/package.sh build orchid-macos-arm64.zip
 ```
 
-macOS builds are ad-hoc signed, not Developer ID signed or notarized. Gatekeeper may require approval in **System Settings > Privacy & Security**. They use Dynarmic's ARM64 JIT. NCE is only available on Linux and Android ARM64. These build and startup checks do not verify game compatibility or Vulkan rendering. See the [macOS caveat](Caveats.md#macos).
+macOS builds are ad-hoc signed, not Developer ID signed or notarized. Gatekeeper may require approval in **System Settings > Privacy & Security**. They use Dynarmic's ARM64 JIT. NCE is only available on Linux ARM64. These build and startup checks do not verify game compatibility or Vulkan rendering. See the [macOS caveat](Caveats.md#macos).
 
 ## Scripts
 

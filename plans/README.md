@@ -19,8 +19,8 @@ against the code by the advisor before it was listed.
 
 Not audited: the other 60 % of `lower_to_maxwell.h`, `lower_to_maxwell_upstream.h`, the NUP pack
 and journal paths, XCI/NSP/NCA parsers other than NCZ, save-data import, shader-cache file
-parsing, the SPIR-V backend, the OpenGL renderer, `src/android`, `src/dynarmic`, `externals/`,
-the dedicated room server, macOS packaging. Dependency versions were not checked against an
+parsing, the SPIR-V backend, the OpenGL renderer and `src/android` (both removed since),
+`src/dynarmic`, `externals/`, the dedicated room server, macOS packaging. Dependency versions were not checked against an
 advisory database (no network in the audit).
 
 Run 2 (2026-11-19, commit `07d884a918`, effort standard): four read-only passes over the 155

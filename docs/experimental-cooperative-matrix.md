@@ -5,6 +5,10 @@ not enabled by default and is not a claim of numerical equivalence across
 GPU architectures or drivers. `EDEN_NX2_TENSOR=stub` retains the existing
 diagnostic D=C mode; it is not matrix multiplication.
 
+The Android builds and the OpenGL backend named below were removed later (for
+OpenGL see [ADR 0035](adr/0035-vulkan-only-renderer.md)); those passages
+record the state when this path was added.
+
 The renderer admits the cooperative path only when all of these hold:
 
 - `VK_NV_cooperative_matrix` and its `cooperativeMatrix` feature are enabled.

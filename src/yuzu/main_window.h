@@ -19,7 +19,6 @@
 #include <QFutureWatcher>
 #include <QPushButton>
 #include <QTimer>
-#include <QTranslator>
 #include <qaction.h>
 
 #include "common/common_types.h"
@@ -443,7 +442,6 @@ private slots:
 #ifdef __unix__
     void OnCheckGraphicsBackend();
 #endif
-    void OnLanguageChanged(const QString& locale);
     void OnMouseActivity();
     bool OnShutdownBegin();
     void OnShutdownBeginDialog();
@@ -480,7 +478,6 @@ private:
     void HideMouseCursor();
     void ShowMouseCursor();
     void OpenURL(const QUrl& url);
-    void LoadTranslation();
     void OpenPerGameConfiguration(u64 title_id, const std::string& file_name);
     bool CheckFirmwarePresence();
     void SetFirmwareVersion();
@@ -591,8 +588,6 @@ private:
     QStringList default_theme_paths;
 
     HotkeyRegistry hotkey_registry;
-
-    QTranslator translator;
 
     // Install progress dialog
     QProgressDialog* install_progress = nullptr;

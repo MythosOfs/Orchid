@@ -97,7 +97,7 @@ struct LavapipeTextures {
     std::optional<TextureCacheRuntime> runtime;
 
     explicit LavapipeTextures(bool validation = false, const char* vram_limit_mib = nullptr) {
-        if (!library->IsOpen()) {
+        if (!library->IsOpen() || !CanCreateInstance(*library)) {
             return;
         }
         if (validation) {

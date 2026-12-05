@@ -819,6 +819,7 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
         auto& table = process.GetPageTable().GetImpl();
         table.Resize(32, 12);
         cpu.SetCurrentPageTable(process);
+        system.DeviceMemory().buffer.ClearBackingRegion(0x100000, 0x1000, 0);
         cpu.MapMemoryRegion(table, Common::ProcessAddress{guest}, 0x1000,
                             Common::PhysicalAddress{Core::DramMemoryMap::Base + 0x100000},
                             Common::MemoryPermission::ReadWrite, false);

@@ -110,6 +110,7 @@ TEST_CASE("Core readback cache: a page read again after another page skips the G
 
     const u64 page_a = GuestBase;
     const u64 page_b = GuestBase + YUZU_PAGESIZE;
+    system.DeviceMemory().buffer.ClearBackingRegion(0x4000000, 2 * YUZU_PAGESIZE, 0);
     memory.MapMemoryRegion(table, Common::ProcessAddress{GuestBase}, 2 * YUZU_PAGESIZE,
                            Common::PhysicalAddress{Core::DramMemoryMap::Base + 0x4000000},
                            Common::MemoryPermission::ReadWrite, false);

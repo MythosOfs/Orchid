@@ -204,6 +204,7 @@ TEST_CASE("Unknown commands: auto stub replies every time and logs once", "[.][s
         constexpr u64 TlsAddress = 0x4000;
         auto& table = process.GetPageTable().GetImpl();
         table.Resize(20, 12);
+        system.DeviceMemory().buffer.ClearBackingRegion(0x10000, 0x1000, 0);
         auto* page = system.DeviceMemory().buffer.BackingBasePointer() + 0x10000;
         auto& tls_entry = table.entries.GetAndFault(TlsAddress >> 12);
         tls_entry.Store(false, Common::PageType::Memory, 1,

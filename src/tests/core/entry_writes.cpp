@@ -212,6 +212,7 @@ TEST_CASE("A CPU store a cache resynced under re-marks its page",
     const bool to_dropped_page = store == "Write32 to a page the cache dropped";
     const auto vaddr = Common::ProcessAddress{RegionBase};
     const u64 second_page = RegionBase + Core::Memory::YUZU_PAGESIZE;
+    system.DeviceMemory().buffer.ClearBackingRegion(0x4000000, 2 * Core::Memory::YUZU_PAGESIZE, 0);
     memory.MapMemoryRegion(table, vaddr, 2 * Core::Memory::YUZU_PAGESIZE,
                            Common::PhysicalAddress{Core::DramMemoryMap::Base + 0x4000000},
                            Common::MemoryPermission::ReadWrite, false);

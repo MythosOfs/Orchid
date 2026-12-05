@@ -52,7 +52,7 @@ struct SmallLavapipe {
     std::optional<StagingBufferPool> pool;
 
     SmallLavapipe() {
-        if (!library->IsOpen()) {
+        if (!library->IsOpen() || !CanCreateInstance(*library)) {
             return;
         }
         instance = CreateInstance(*library, dld, VK_API_VERSION_1_1);

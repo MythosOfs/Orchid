@@ -94,6 +94,7 @@ TEST_CASE("CMIF out buffers keep the guest bytes a short read leaves alone", "[c
     constexpr u64 BufferOffset = 0x100;
     auto& table = process.GetPageTable().GetImpl();
     table.Resize(20, 12);
+    system.DeviceMemory().buffer.ClearBackingRegion(0x10000, 0x1000, 0);
     auto* page = system.DeviceMemory().buffer.BackingBasePointer() + 0x10000;
     table.entries.GetAndFault(Base >> 12)
         .Store(false, Common::PageType::Memory, 1, reinterpret_cast<uintptr_t>(page) - Base);

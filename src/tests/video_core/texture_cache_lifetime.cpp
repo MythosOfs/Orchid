@@ -221,7 +221,7 @@ struct TestRuntime {
     void AccelerateImageUploadLayers(TestImage&, const TestStagingMap& map,
                                      std::span<const VideoCommon::SwizzleParameters>,
                                      std::span<const u32> layers) {
-        layer_uploads.emplace_back(map.bytes.size(), std::vector<u32>(layers.begin(), layers.end()));
+        layer_uploads.emplace_back(map.mapped_span.size(), std::vector<u32>(layers.begin(), layers.end()));
     }
     std::vector<std::pair<size_t, std::vector<u32>>> layer_uploads;
     bool ShouldReinterpret(TestImage&, TestImage&) {

@@ -151,6 +151,8 @@ Default means the behaviour when the variable is unset.
 | `EDEN_WONDER_SPEED_CSV` | off (set = on) | debug | Also write the Wonder speed audit as CSV. |
 | `ORCHID_ADDON_MATRIX` | unset | test | Write the add-on matrix of `nup_writer` tests to this file. |
 | `ORCHID_ADDON_TEST_IO` | unset | test | I/O directory for the add-on storage round-trip test. |
+| `ORCHID_BARRIER_REPLAY_CACHE` | unset | test | Pipeline cache file that the hidden `[.barrier_replay]` test replays through the barrier analysis (ADR 0036). |
+| `ORCHID_BARRIER_REPLAY_OUT` | unset | test | Output directory for that replay's `report.tsv`. |
 | `ORCHID_EXPECT_UPDATE` | off (1 = on) | test | Rewrite expect-test references (`docs/ExpectTests.md`). |
 | `ORCHID_EXPERIMENTAL_STATIC_VERTEX_REPACK` | off | toggle | Select the experimental static vertex repack. |
 | `ORCHID_HANG_WATCHDOG_GDB` | off (set = on) | test | Dump all threads with gdb when a system test hangs. |

@@ -451,6 +451,10 @@ size_t GetTotalTranslationWorkers() {
 
 } // Anonymous namespace
 
+bool KeepsDivergentBarriersNatively(bool is_nvidia, NvidiaArchitecture architecture) noexcept {
+    return is_nvidia && architecture >= NvidiaArchitecture::Arch_Volta;
+}
+
 size_t ComputePipelineCacheKey::Hash() const noexcept {
     const u64 hash = Common::CityHash64(reinterpret_cast<const char*>(this), sizeof *this);
     return static_cast<size_t>(hash);
@@ -673,7 +677,7 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         .support_geometry_shader_passthrough = device.IsNvGeometryShaderPassthroughSupported(),
         .support_conditional_barrier = device.SupportsConditionalBarriers(),
         .native_divergent_barriers =
-            device.IsNvidia() && device.GetNvidiaArch() >= NvidiaArchitecture::Arch_Volta,
+            KeepsDivergentBarriersNatively(device.IsNvidia(), device.GetNvidiaArch()),
         .single_lane_geometry_subgroups = !profile.SupportsSubgroupStage(Shader::Stage::Geometry),
     };
     host_info.ApplyDescriptorLimitPolicy();

@@ -30,6 +30,7 @@
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/shader_environment.h"
+#include "video_core/vulkan_common/vulkan_device.h"
 
 namespace {
 namespace fs = std::filesystem;
@@ -1288,4 +1289,15 @@ TEST_CASE("Translator keeps a barrier after a partial return in step or bails pe
         CHECK(t.program.info.removed_divergent_barriers == 1);
         CHECK_FALSE(t.program.info.keeps_divergent_barriers);
     }
+}
+
+TEST_CASE("Only NVIDIA from Volta on keeps divergent barriers natively",
+          "[video_core][shader][barrier]") {
+    using Vulkan::NvidiaArchitecture;
+    CHECK_FALSE(Vulkan::KeepsDivergentBarriersNatively(true, NvidiaArchitecture::Arch_Pascal));
+    CHECK(Vulkan::KeepsDivergentBarriersNatively(true, NvidiaArchitecture::Arch_Volta));
+    CHECK(Vulkan::KeepsDivergentBarriersNatively(true, NvidiaArchitecture::Arch_AmpereOrNewer));
+    CHECK_FALSE(Vulkan::KeepsDivergentBarriersNatively(false, NvidiaArchitecture::Arch_Volta));
+    CHECK_FALSE(
+        Vulkan::KeepsDivergentBarriersNatively(false, NvidiaArchitecture::Arch_AmpereOrNewer));
 }

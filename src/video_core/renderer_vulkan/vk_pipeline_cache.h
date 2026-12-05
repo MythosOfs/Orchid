@@ -94,8 +94,12 @@ namespace Vulkan {
 class ComputePipeline;
 class DescriptorPool;
 class Device;
+enum class NvidiaArchitecture;
 class RenderPassCache;
 class Scheduler;
+
+[[nodiscard]] bool KeepsDivergentBarriersNatively(bool is_nvidia,
+                                                  NvidiaArchitecture architecture) noexcept;
 
 using VideoCommon::GraphicsEnvironment;
 using VideoCommon::ShaderInfo;

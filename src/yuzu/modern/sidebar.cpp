@@ -311,7 +311,6 @@ ModernSidebar::ModernSidebar(QMainWindow* main_window_, QWidget* parent)
     layout->setContentsMargins(12, 18, 12, 14);
     layout->setSpacing(22);
 
-    // Header
     auto* header = new QHBoxLayout;
     header->setContentsMargins(8, 0, 8, 0);
     header->setSpacing(10);
@@ -344,7 +343,6 @@ ModernSidebar::ModernSidebar(QMainWindow* main_window_, QWidget* parent)
         return box;
     };
 
-    // Library
     auto* library = section(tr("Library"));
     const std::pair<QString, Scope> scopes[3] = {{tr("All games"), Scope::All},
                                                  {tr("Favorites"), Scope::Favorites},
@@ -357,7 +355,6 @@ ModernSidebar::ModernSidebar(QMainWindow* main_window_, QWidget* parent)
         library->addWidget(scope_rows[i]);
     }
 
-    // Folders
     auto* folders = section(tr("Folders"));
     folder_rows = new QVBoxLayout;
     folder_rows->setSpacing(2);

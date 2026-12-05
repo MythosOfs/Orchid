@@ -21,6 +21,7 @@ jobs:
         with:
           fetch-depth: 0
       - run: python3 tools/comments_test.py && python3 tools/comments.py check
+      - run: python3 tools/comments.py repetition
 
   lint:
     name: Structural lint

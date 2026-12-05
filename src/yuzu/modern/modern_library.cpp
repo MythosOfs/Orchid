@@ -197,7 +197,6 @@ QWidget* ModernLibrary::BuildLibraryPage(QMainWindow* window) {
     page_layout->setContentsMargins(0, 0, 0, 0);
     page_layout->setSpacing(0);
 
-    // Hero
     hero = new KeyArt(page);
     hero->SetShowIcon(true);
     hero->setMinimumHeight(330);
@@ -283,7 +282,6 @@ QWidget* ModernLibrary::BuildLibraryPage(QMainWindow* window) {
     hero_layout->addLayout(button_row);
     page_layout->addWidget(hero, 1);
 
-    // Shelf header
     auto* shelf_header = new QHBoxLayout;
     shelf_header->setContentsMargins(40, 4, 40, 8);
     shelf_header->setSpacing(12);
@@ -322,7 +320,6 @@ QWidget* ModernLibrary::BuildLibraryPage(QMainWindow* window) {
     shelf_header->addWidget(sort_button);
     page_layout->addLayout(shelf_header);
 
-    // Shelf
     shelf = new QListView(page);
     shelf->setObjectName(QStringLiteral("ModernShelf"));
     shelf->setFlow(QListView::LeftToRight);

@@ -8,6 +8,8 @@ update            lower the baseline to the current counts (never raises it)
 list PATH...      print each comment block with its line and the code it sits on, for audits
 strip PATH...     delete every comment in the files, verifying the code tokens stay identical
 stats             comment lines in scope, split into own lines and trailing comments
+repetition [--staged]
+                  fail on a new or changed comment that only repeats the code it sits on
 """
 
 import os
@@ -178,6 +180,91 @@ def update():
     return 0
 
 
+def _norm(text):
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+REPEAT_MAX_WORDS = 3
+
+
+def repetition_hits(lines, first, last):
+    """Comment blocks on [first, last] (0-based) whose whole text equals an identifier or string
+    literal of the code on the same or the next non-empty line. Only short, single-purpose
+    comments qualify, so the test is unambiguous: `// Library` over `auto* library = ...`."""
+    found = []
+    for line in range(first, last + 1):
+        raw = lines[line]
+        if "//" not in raw:
+            continue
+        code, _, note = raw.partition("//")
+        note = note.strip().strip("/").strip().rstrip(".").strip()
+        if not note or len(note.split()) > REPEAT_MAX_WORDS:
+            continue
+        anchor = code.strip()
+        if not anchor:
+            anchor = next((l.strip() for l in lines[line + 1:] if l.strip()), "")
+        ids = {_norm(x) for x in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", anchor)}
+        strs = {_norm(x) for x in re.findall(r'"([^"]*)"', anchor)}
+        key = _norm(note)
+        if key and (key in ids or key in strs):
+            found.append(line + 1)
+    return found
+
+
+def repetition(staged):
+    if staged:
+        names = subprocess.run(["git", "-C", ROOT, "diff", "--cached", "--name-only",
+                                "--diff-filter=ACMR"], capture_output=True, text=True,
+                               check=True).stdout.split()
+    else:
+        names = subprocess.run(["git", "-C", ROOT, "diff", "--name-only", "--diff-filter=ACMR"],
+                               capture_output=True, text=True, check=True).stdout.split()
+    paths = [p for p in names if in_scope(p)]
+    failed = False
+    for path in paths:
+        text = read(path, staged)
+        lines = text.split("\n")
+        # Restrict to comment lines this change touches: a comment that repeats the code is only
+        # new here if its line is added; untouched upstream comments are not re-judged.
+        added = added_lines(path, staged)
+        for start, end, _ in comments(path, text):
+            first = text.count("\n", 0, start)
+            last = first + text.count("\n", start, end)
+            if first + 1 not in added:
+                continue
+            for line in repetition_hits(lines, first, last):
+                failed = True
+                print(f"{path}:{line}: comment repeats its code; delete it "
+                      "(docs/adr/0001-no-code-comments.md)")
+    return 1 if failed else 0
+
+
+def added_lines(path, staged):
+    if staged:
+        args = ["git", "-C", ROOT, "diff", "--cached", "-U0", "--", path]
+    else:
+        args = ["git", "-C", ROOT, "diff", "-U0", "--", path]
+    diff = subprocess.run(args, capture_output=True, text=True, check=True).stdout
+    lines = set()
+    new_line = None
+    for raw in diff.split("\n"):
+        m = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", raw)
+        if m:
+            new_line = int(m.group(1))
+            continue
+        if new_line is None:
+            continue
+        if raw.startswith("+") and not raw.startswith("+++"):
+            lines.add(new_line)
+            new_line += 1
+        elif raw.startswith("-") and not raw.startswith("---"):
+            pass
+        elif raw.startswith(" "):
+            new_line += 1
+    return lines
+
+
+
 def main(argv):
     if not argv:
         print(__doc__)
@@ -187,6 +274,8 @@ def main(argv):
         return check("--staged" in args)
     if command == "update":
         return update()
+    if command == "repetition":
+        return repetition("--staged" in args)
     if command == "list":
         for path in args:
             for line, body, anchor in blocks(path, read(path)):

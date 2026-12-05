@@ -14,6 +14,7 @@ Status: accepted, 2026-11-20.
   - excuse (a note that lets a hack stand): delete and file an issue that quotes it;
   - decision record (a non-obvious decision or a fact the code cannot show): move it into an ADR in `docs/adr/`.
 - A ratchet enforces the ban: `tools/comment-baseline.txt` lists how many comment lines each file may still have. `python3 tools/comments.py check` fails when a file has more; `update` lowers the baseline and never raises it. New files start at zero. The pre-commit hook checks staged files.
+- A second, narrower rule bans the tautology outright on new and changed lines: `python3 tools/comments.py repetition` fails when an added comment's whole text (up to three words) equals an identifier or string literal on its line or the next one, e.g. `// Library` over `auto* library = ...`. It only judges lines a change adds, so it does not re-open the upstream mass. The pre-commit hook and the tests workflow run it.
 - Removal goes section by section with the `/delete-comment` skill (`.claude/skills/delete-comment/SKILL.md`).
 
 ## Consequences

@@ -116,7 +116,6 @@
 #include "qt_common/util/path.h"
 
 #include "qt_common/render/emu_thread.h"
-#include "yuzu/input_update_timer.h"
 
 // These are wrappers to avoid the calls to CreateDirectory and CreateFile because of the Windows
 // defines.
@@ -468,9 +467,9 @@ MainWindow::MainWindow(bool has_broken_vulkan)
     connect(&mouse_hide_timer, &QTimer::timeout, this, &MainWindow::HideMouseCursor);
     connect(ui->menubar, &QMenuBar::hovered, this, &MainWindow::ShowMouseCursor);
 
-    SetInputUpdateInterval(update_input_timer, emulation_running);
-    connect(&update_input_timer, &QTimer::timeout, this, &MainWindow::UpdateInputDrivers);
-    update_input_timer.start();
+    connect(&emulation_running.input_timer, &QTimer::timeout, this,
+            &MainWindow::UpdateInputDrivers);
+    emulation_running.input_timer.start();
 
     if (has_broken_vulkan) {
         UISettings::values.has_broken_vulkan = true;
@@ -1948,7 +1947,7 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     SCOPE_EXIT {
         boot_in_progress = false;
         LOG_INFO(Frontend, "Launch finished: elapsed_ms={} running={}", boot_timer.elapsed(),
-                 emulation_running);
+                 static_cast<bool>(emulation_running));
         if (!emulation_running && !close_pending) {
             game_list->SetScanEnabled(true);
             game_list->PopulateAsync(UISettings::values.game_dirs);
@@ -2328,7 +2327,6 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
     loading_screen->show();
 
     emulation_running = true;
-    SetInputUpdateInterval(update_input_timer, emulation_running);
     UpdateMenuBarVisibility();
     if (ui->action_Fullscreen->isChecked()) {
         ShowFullscreen();
@@ -2474,7 +2472,6 @@ void MainWindow::OnEmulationStopped() {
     }
 
     emulation_running = false;
-    SetInputUpdateInterval(update_input_timer, emulation_running);
     UpdateMenuBarVisibility();
 
     Common::FeralGamemode::Stop();

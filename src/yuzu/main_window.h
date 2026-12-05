@@ -32,6 +32,7 @@
 #include "qt_common/qt_common.h"
 #include "qt_common/util/game.h"
 #include "yuzu/hotkeys.h"
+#include "yuzu/input_update_timer.h"
 #include "yuzu/user_data_migration.h"
 
 #ifdef __unix__
@@ -553,7 +554,7 @@ private:
     std::unique_ptr<QtConfig> config;
 
     // Whether emulation is currently running in yuzu.
-    bool emulation_running = false;
+    EmulationRunning emulation_running;
     bool native_home_menu_running = false;
     QPointer<QMessageBox> home_menu_return_prompt;
     /// The modern theme replaced the application palette; undone when switching back.
@@ -573,7 +574,6 @@ private:
     u32 sleep_assertion_id = 0;
 #endif
     QTimer mouse_hide_timer;
-    QTimer update_input_timer;
 
     QString startup_icon_theme;
 

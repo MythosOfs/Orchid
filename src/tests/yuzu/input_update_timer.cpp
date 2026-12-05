@@ -8,23 +8,40 @@
 
 #include "yuzu/input_update_timer.h"
 
+namespace {
+
+void RequirePolling(const EmulationRunning& emulation_running, bool running, int interval_ms) {
+    REQUIRE(static_cast<bool>(emulation_running) == running);
+    REQUIRE(emulation_running.input_timer.interval() == interval_ms);
+    REQUIRE(emulation_running.input_timer.isActive());
+    REQUIRE(emulation_running.input_timer.remainingTime() <= interval_ms);
+}
+
+}
+
 TEST_CASE("Frontend input polling follows the emulation lifecycle", "[input_update_timer]") {
     int argc = 1;
     char name[] = "tests";
     char* argv[] = {name, nullptr};
     QCoreApplication app{argc, argv};
-    QTimer timer;
+    EmulationRunning emulation_running;
+    emulation_running.input_timer.start();
 
-    SetInputUpdateInterval(timer, false);
-    timer.start();
-    REQUIRE(timer.interval() == 16);
-    REQUIRE(timer.isActive());
+    RequirePolling(emulation_running, false, 16);
 
-    SetInputUpdateInterval(timer, true);
-    REQUIRE(timer.interval() == 1);
-    REQUIRE(timer.isActive());
+    emulation_running = true;
+    RequirePolling(emulation_running, true, 1);
 
-    SetInputUpdateInterval(timer, false);
-    REQUIRE(timer.interval() == 16);
-    REQUIRE(timer.isActive());
+    emulation_running = false;
+    RequirePolling(emulation_running, false, 16);
+
+    emulation_running = true;
+    RequirePolling(emulation_running, true, 1);
+
+    emulation_running = false;
+    emulation_running = true;
+    RequirePolling(emulation_running, true, 1);
+
+    emulation_running = false;
+    RequirePolling(emulation_running, false, 16);
 }

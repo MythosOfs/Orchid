@@ -5,6 +5,24 @@
 
 #include <QTimer>
 
-inline void SetInputUpdateInterval(QTimer& timer, bool emulation_running) {
-    timer.setInterval(emulation_running ? 1 : 16);
-}
+class EmulationRunning {
+public:
+    EmulationRunning() {
+        input_timer.setInterval(16);
+    }
+
+    EmulationRunning& operator=(bool running) {
+        value = running;
+        input_timer.setInterval(running ? 1 : 16);
+        return *this;
+    }
+
+    operator bool() const {
+        return value;
+    }
+
+    QTimer input_timer;
+
+private:
+    bool value = false;
+};

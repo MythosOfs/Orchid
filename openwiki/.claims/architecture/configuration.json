@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:1a46ac81bcd374a6d4011d464d1936f7b9aca9c4794aa950b1c391663ae7be96",
+  "pageVersion": "sha256:f158aaca93426ccc5552d3b796795f87b1750e200d8a1a2774f36c2ea46625a6",
   "claims": [
     {
       "id": "claim_1d01b5ecbc2041fc93f1183ac7e0d46d",
       "statement": "Settings::SwitchableSetting retains a global value and a custom value for a setting. SetGlobal selects the active slot, and the getter can explicitly request the global value. The type registers a restoration callback, so selecting the global slot again also works for settings added through the same linkage.",
       "evidence": [
         {
-          "resource": "repo://src/common/settings_setting.h#L291-L372",
+          "resource": "repo://src/common/settings_setting.h#L293-L374",
           "version": "repo-lines-v1:sha256:e3897c35094ecba07b1ba4c362ae6433ceb56ac66590e2afc4ace1ae50a52c5b:eyJzZWxlY3RlZExpbmVDb3VudCI6ODIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk3N2I5OWRlYzIxM2ZhNWZmNGY3ZDA4MmExM2MzNTUwMDkyYWMxZDQ3M2FkMjA5NjRkZTM5OTRhOGZkZTdiMGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAyZDEzZGFjMTc5NzI3YTMzNDEzNGUwN2MyMTJlMTA3NTk5NjM5MDk0MmJiODgyNTVjMzcyNWFhZmExYTBiMjMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjcxMGI5MWQ4MjIxYWJmMjgwZjJlNTVlYTE5YjA4OWM3ZDdkYTk4MjE4NThkNWJlYTFiYTg4Nzk5NjZmNmFkNDYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjVlMmI5ZTIxZmRjODZmYzJjMmVlNDQ3MjE4NWQ2NzY0NjdiZGQxY2JmMmUyNGI0ZGM2NDRhYjFhYmIzMzI1NDcifQ"
         }
       ]
@@ -17,7 +17,7 @@
       "statement": "FrontendCommon::Config reads persisted keys into the shared settings registry. Its generic reader distinguishes a custom configuration from the global one, reads the per-setting global flag for switchable settings, and loads the appropriate value. QtConfig wraps the shared reload and save routines with its own GUI value handling.",
       "evidence": [
         {
-          "resource": "repo://src/frontend_common/config.cpp#L946-L1015",
+          "resource": "repo://src/frontend_common/config.cpp#L939-L1008",
           "version": "repo-lines-v1:sha256:252e1a74d2b43747db915dca1cc4b6e11dc23c0db33fd24b0f4dc30424eb4d38:eyJzZWxlY3RlZExpbmVDb3VudCI6NzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM5NmNiZTJkNGZkNzQ1MGU0NjVhMzY0Y2MwMjI0YWI0NmVjZTNkMGQzNGM3NGRjNzA0OTkyZTVjMDZiMTMyMTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJhMmQwZWU4ZDA1ODAwNDU2MThlZWY3OGVkNDFiMTFmZmY1ODQ0YTNhM2Y2YmZkNWFkMjRkOTE2NzhmM2ZmYWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI0M2E2YWNiNDlkNTYzZGVmOTcyYzYzODBmMzYxYTk2YjgwOGYxMGMxNGFkOTczYjQ3YWQyOTE1ZmVkYjcwOWMifQ"
         },
         {
@@ -31,20 +31,20 @@
       "statement": "During Qt BootGame, per-game configuration is loaded only when a loader returns a program ID successfully and the launch type is StartGameType::Normal. StartGameType::Global uses the global configuration. Core applies early title defaults before constructing the GPU, then invokes renderer-aware overrides after the renderer exists.",
       "evidence": [
         {
-          "resource": "repo://src/core/core.cpp#L446-L459",
-          "version": "repo-lines-v1:sha256:2e4388a732cc242ab41be7ff17fd5e63657733cb668ddcb99c5048b28bde03c3:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg3YzAyMDc3MGNmNTNjOTY3YzRhNjdjNDdkMDM1OTg0MGI4OTI3YzE2MGJiMjBkOTVhNmIxMzcxMzM3ZTFkYWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjZkYTZhM2VlNGJlMTE4MzA2ZjYzOGZmMzljMDRmNWYyZWNhMGRmNjUyNDk3Mjk3MmIwNjI4MmVlMTJiYjk5ZWEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRhNWRjMDEzNDRmZGFlZTViMzkzNmNiYmIyMGY3M2JkZGVmMTNlZTY5NWUxODc5ZDUwMWUwMzgxYjE0MTg0MTgifQ"
+          "resource": "repo://src/core/core.cpp#L421-L421",
+          "version": "repo-lines-v1:sha256:934c882242b9674dda0fcf1ecc1afabe82a510584e54426946b3c8ae3cf96766:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTM0Yzg4MjI0MmI5Njc0ZGRhMGZjZjFlY2MxYWZhYmU4MmE1MTA1ODRlNTQ0MjY5NDZiM2M4YWUzY2Y5Njc2NiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOTM0Yzg4MjI0MmI5Njc0ZGRhMGZjZjFlY2MxYWZhYmU4MmE1MTA1ODRlNTQ0MjY5NDZiM2M4YWUzY2Y5Njc2NiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZTgxZGE1NDM1YTIzZWYwMTNiYmViMWVlNzU4MmFhY2E0NzlkNGU3YTFhODNkNTM1YWJkNThmZGE4NWE1MzVjNiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiN2MwZDhiY2YyOTZhMGRmYjU0MjAxN2VkMzA4YzhhYzc3ZTc3ZjVkYWNkODJmZmM4NzU5Njg4OThiM2Y3NTJmMCJ9"
         },
         {
-          "resource": "repo://src/core/core.cpp#L491-L500",
-          "version": "repo-lines-v1:sha256:2ea1034cf113c00d025699389d1439f53c66babe7475e48f202ae64f873ff96e:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNkNTg0MzdmMTUxNGJjMzFkNmY1ODE2ZTI2NzA0MWFlNjk2YTM5NWViYzU3NDc2NjU4YzllNTEzNDJiMjFlY2UiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBkOTg2MDFhNzliMjBkNmQ1MzY1NWRjMzEyMmQ0NGQ1Nzc4MTcyNzlkYzRiZjJjODY0MDhhODUzZDlkZmU1M2EiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM1YjBmYjE2NWQ0NGM0OWYwYmZlOGUyNWI5ZmVkOTJiZGJiMDhjMDkxNGI4NWQ5YzFhMmU4NzFkMmIzYWU5MTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhiNzc1YWQ0MjQxMjVlMDhiZTk2YzAzMDZlNjM4MmU2MGU3MWYzOGIwYTdhZmE3MjJlMzc5OWZjYzNjOTY2NGUifQ"
+          "resource": "repo://src/core/core.cpp#L464-L464",
+          "version": "repo-lines-v1:sha256:29bba7b787670949ff0d46c18f64193af488a98c9a56ec0a6cefd785b01a9eda:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMjliYmE3Yjc4NzY3MDk0OWZmMGQ0NmMxOGY2NDE5M2FmNDg4YTk4YzlhNTZlYzBhNmNlZmQ3ODViMDFhOWVkYSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMjliYmE3Yjc4NzY3MDk0OWZmMGQ0NmMxOGY2NDE5M2FmNDg4YTk4YzlhNTZlYzBhNmNlZmQ3ODViMDFhOWVkYSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZjg0ZmU4M2ZkYjhjZjhiZTY5NTNjN2ViYTQ3OWY3NmU3ZjM3NjNmYzRmZGM5NDAyYjQ0MjY0ZGMzOTYwYTMzZiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYjNlMTY4ODNmNjlhZjk1YmMyZmFhZTQwY2YyMzhmYzQyYjZiYWJjZDRjMWM2MDkzMGRmNmJlM2ViZDRmNmZiYiJ9"
         },
         {
           "resource": "repo://src/qt_common/qt_common.h#L17-L20",
           "version": "repo-lines-v1:sha256:2c5efffe7ee8ad4864efa9339e5e18a4363505c1514fc9ee33a1140447cceeea:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZjYzMmJjODU3OTE3ZmU1NWU2Nzg4OGZiMDI0ZTY1Mjc0YjI1ZGI2YTYxMmNiOWI2MjVjNDc3YWVmYWZhZjYwOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYWExZDFhNjMzOTAyMjljNzk4MzQ3ZTgzYTA0MDU0NDFjOTQwMDAzNTI4NGFkMTY4YzFiZjZjZGYxZDcwYTM3MCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDllNWViMTM1ZWExODRjZTY2OTkyM2IzNWM5MTAzZmZlMWMyZmY0ZGViOWJiYjgyOGNmYmY0NzJlYzViYzk4NSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiY2JiOGFkNGYwZDVkNjdiNTIwMGVmMTYxNmJkMTA1MDNkOWRjZWRmMjU1NTA0YjIzZTA5ZWM2OGRmNWZiZWU4YiJ9"
         },
         {
-          "resource": "repo://src/yuzu/main_window.cpp#L2012-L2024",
-          "version": "repo-lines-v1:sha256:c56f4d7885ab7a7d64ad7a334dd33c237c40b64fa64db31a1eec9ab8255d2483:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM3NDMzMTAzYWEwNDVjZmQ0OTJjNDJkYWVlNjNjYmNkNzMwNWQ1MDBkMWFmNTk2ODYxMDJmZWYwNjQwYzRhMTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc3NDE0NTFlMDY4MDI2YjhmMDQ2MmM3MDJkNGNkMjJlODQ2MmQ3NjVkYzQ5ZGU2M2JkYTAwNzE1MzRhMDYwM2YiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU3YjZmNThiYzM4MWE1Y2JlNGRhNGVjZWM2YWRiOTVlMTVhYzk0NThjMjcwYjQ0MGUwNzIxZWFkMWExMDBlMTYifQ"
+          "resource": "repo://src/yuzu/main_window.cpp#L2001-L2014",
+          "version": "repo-lines-v1:sha256:b5b248087cbde1a78d207ac024627793b634bd809f68791889805d96180ab1a3:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFjMjZjMGE5YTMyNjA2NzNlNTQ0NTk0ZjBhMThmYzkwOWJlMzcxZTFjZmI1NzE5NWVjNGNjNDEzYmE3MjE5NTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ2OTg1Y2ExZjhmYzQ0N2JiMmE3MzQ4M2FiOGYyZmYxZTlmMDI4MGYwYTEyMzhmOTlkMmFiMWMxMDU2NGRmNDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZjOWU0MDY4NjJhMzA3MTZmZTRmMzU1N2JlYmM4NDZkODNlNzgwNzRlNmUxMTdjMDJiMTVlOTgzN2Q5MWMyN2UiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFhZmIyOTNhNWNiNTA1OTkzYzIzNGE2NTQzYWYxOTBmM2QzZmJiMzUyOTA3ZTBlNWQ3NThkMjc5ZjNmZDVjNmIifQ"
         }
       ]
     },
@@ -53,18 +53,18 @@
       "statement": "GameSettings::OverrideIfGlobal changes the custom slot only while the setting is still using its global value. The renderer-aware pass reapplies early defaults before applying settings informed by title and host GPU. This keeps explicit per-title values for settings routed through OverrideIfGlobal.",
       "evidence": [
         {
-          "resource": "repo://src/core/game_settings.cpp#L125-L151",
-          "version": "repo-lines-v1:sha256:57c8077cd418bbef101bba213f353bb4fa1c2b07f75b93ff44126383c86cb7e0:eyJzZWxlY3RlZExpbmVDb3VudCI6MjcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcwMDcxZTcyYTdkYTU4ODVmOWJlYjI0OTExNmFkYjg3NjE1NjM1ZTk2YjA1YzNmNzAzNzhkMjA4NDJhYmIzNGQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhlOGFhYjYzNDcyMjkwZDFkNTNjMzMyMDM5MTNmOGJkNWIyNTViNjgyNDRhOTlmNWZiOWYzNmVlZDQ4YTczNjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM3NjkyYWM0NzBiMmRiMmY4MGVjN2MzNzQ5ZGQ4ZGY4MjE2MjJkNjI2ODhmOTMzOTM5YjFlZmU2NTkzMDVhMTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjUzNzU1MmFiMTUzYTZjZDAyOTE0YTM2OTM0ODUyOWY1NjAwY2E4NGY4ZTYyMzY1NzE3ZGU4YzA0MTIzZDIwYWMifQ"
+          "resource": "repo://src/core/game_settings.cpp#L125-L131",
+          "version": "repo-lines-v1:sha256:fd77860ace17f1ef4802a031cd2085e8b08842714a33370fc6d2f94cc3860466:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNDExZjU2Yjk5OTJkOGQwN2QyNzQxMjE2NzI1ZTFmN2RhMzA5ODExM2NiOTdhOTMzMTk2ZmRmOWIxZjA4NzcwMSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDEyY2EzNDVjY2Y3NWJmOWMwODA2YmNlNjk1YmU4ZGU4MDhiNzk5ODQyNTFhN2E1NGQyMDJjZjYxMDFkZDQ1MSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZjRmZjgxMjlmNzljMmNlODdkZGU4ZWZiZWYwN2FiYTE3MWE4ODJjNzQ0ZGJmZjJiMTZjN2ZmZWMxYTczOGNhNCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNTNjYWM1NTBjYTU5NGMzNGM0NjdmMjQ4ZWM4NTE1YjRmNDkyMmQ3NWU0MDhiOWJhOGU0YzFmZWMxYWFhMWU3MiJ9"
         },
         {
-          "resource": "repo://src/core/game_settings.cpp#L169-L182",
-          "version": "repo-lines-v1:sha256:3670f1a47de901346be1e78a131aaa85b57e41e8f6e2b3295f2861da4cf26668:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcxNGE0YTc3NjExNGJhMzNiYjVhNjI4Njk2MjRlY2UwNjExYzU3Y2QwY2EzNDEzZGY0Y2I4NTQwZmU2NWQ2ODYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNkZmNhZDBhZmFlYzQwZWVjM2U0Y2JiMjAzYzE4ZDlhMDI1MmM1ZGJkYTZjYjZmOTNiZWFmYjVkMWQ1MjEyZTYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE5ZTc2MzU1Y2YxMTk5NDgwYzNmOTk4MzZiMTQ4NmM4NDFkODkxZmFhZDkwNGM2MDhlMDkzMDIyZDM3NTdhZWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY2M2M2NmFiM2IyYWFkNGExODU5ZDVlYjdjYzdmYjhjNzlhZDYyMTFjYWQxOWU5MTMzYzFhZjRhNjZlZjVjNGIifQ"
+          "resource": "repo://src/core/game_settings.cpp#L175-L180",
+          "version": "repo-lines-v1:sha256:a10edc7c3a5d763e16e84109ca1a9402a670eeca1c41e19c25336eaddd737b2d:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNzE0YTRhNzc2MTE0YmEzM2JiNWE2Mjg2OTYyNGVjZTA2MTFjNTdjZDBjYTM0MTNkZjRjYjg1NDBmZTY1ZDY4NiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOGMyNmYxZmJkYzE1YTE4NDgwYzU2YmIyNjIzYjM0OWE5YWNlMmMyODA1MTg2ZDlmNzgxY2MyNDFlNTMwZDBjMiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMTllNzYzNTVjZjExOTk0ODBjM2Y5OTgzNmIxNDg2Yzg0MWQ4OTFmYWFkOTA0YzYwOGUwOTMwMjJkMzc1N2FlZSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNmI3OGNkYTEyN2Q2NDQ4OGFlZGI4N2E1OGVhYjM3MzFlYWNiODAxMjQ5MDkwMDdmNmVjZTgzODgwYTZhOTQ2YSJ9"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-26T22:05:23.195Z"
+    "at": "2026-12-05T18:12:32.525Z"
   }
 }

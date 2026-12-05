@@ -5,7 +5,7 @@ description: VFS, format dispatch, applet process creation and content.
 tags: [orchid, architecture]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T22:05:23.195Z
+    at: 2026-12-05T18:16:24.676Z
 sources:
   - id: openwiki-source-160d83a24fe077e508d6dcfc
     resource: repo://docs/adr/0008-host-and-container-fixes-from-the-fork-scan.md
@@ -15,7 +15,7 @@ sources:
     resource: repo://src/core/hle/service/am/process_creation.cpp
   - id: openwiki-source-19e1cd500f4c3edb6c5b209f
     resource: repo://src/core/loader/loader.cpp
-generated: { by: "codex", at: "2026-11-26T22:05:23.195Z" }
+generated: { by: "claude-code", at: "2026-12-05T18:12:32.525Z" }
 ---
 
 # Filesystem and application loading
@@ -30,7 +30,7 @@ Loader::GetLoader first rejects a missing file and checks whether an indexed pro
 
 The applet process creation implementation obtains an AppLoader and initializes an AM process with it. This is the seam between file-format handling and process construction. Loader status is propagated to the core launch path, where failed loads are cleaned up. [`process_creation.cpp`](../../src/core/hle/service/am/process_creation.cpp#L40) [`core.cpp`](../../src/core/core.cpp#L404)
 
-Core keeps a ContentProviderUnion and separately holds the loader for the current application. Its launch path uses PatchManager with the filesystem controller and content provider to obtain control metadata. For missing game metadata, trace provider selection and PatchManager separately from executable format recognition. [`core.cpp`](../../src/core/core.cpp#L491) [`core.cpp`](../../src/core/core.cpp#L630)
+Core keeps a ContentProviderUnion and separately holds the loader for the current application. Control metadata (NACP) is read through the loader's ReadControlData while the AM process is created. For missing game metadata, trace provider selection and process creation separately from executable format recognition. [`core.cpp`](../../src/core/core.cpp#L620) [`process_creation.cpp`](../../src/core/hle/service/am/process_creation.cpp#L104)
 
 ## Switch 2 NX and NUP formats
 

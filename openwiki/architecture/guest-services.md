@@ -5,7 +5,7 @@ description: Service dispatch and major service families.
 tags: [orchid, architecture]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T22:05:23.195Z
+    at: 2026-12-05T18:12:32.525Z
 sources:
   - id: openwiki-source-d26aad4a271076f1e092dbe1
     resource: repo://docs/adr/0002-nx2-graphics-system-server-and-its-sessions.md

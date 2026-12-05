@@ -5,7 +5,7 @@ description: Desktop entry points, event loops and shared frontend boundaries.
 tags: [orchid, architecture]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T21:54:46.723Z
+    at: 2026-12-05T18:12:32.525Z
 sources:
   - id: openwiki-source-d7db04fa5ce3dc23bc95d4a9
     resource: repo://src/qt_common/render/emu_thread.cpp

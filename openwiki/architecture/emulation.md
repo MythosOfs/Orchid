@@ -5,7 +5,7 @@ description: Architecture map, shared system lifecycle and subsystem ownership.
 tags: [orchid, architecture]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T22:05:23.195Z
+    at: 2026-12-05T18:12:32.525Z
 sources:
   - id: openwiki-source-664647317b8f3aa15647b1a5
     resource: repo://src/core/core.cpp

@@ -5,7 +5,7 @@ description: Rasterizer, renderer, scheduling and presentation.
 tags: [orchid, architecture]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T22:05:23.195Z
+    at: 2026-12-05T18:12:32.525Z
 sources:
   - id: openwiki-source-d3b0e3ae3c2e0e5814ef754f
     resource: repo://docs/adr/0003-nx2-display-session-vi2-and-frame-presentation.md

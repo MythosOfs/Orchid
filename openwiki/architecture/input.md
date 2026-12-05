@@ -5,7 +5,7 @@ description: Host devices, controller mappings and guest HID.
 tags: [orchid, architecture]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T21:54:46.723Z
+    at: 2026-12-05T18:12:32.525Z
 sources:
   - id: openwiki-source-448ae7bc10a1ca6737776b18
     resource: repo://src/core/hle/service/hid/applet_resource.cpp

@@ -1,22 +1,22 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:c6eecb49b8cdad949ccc5748ae8be700b4f4aeb6db2eeb8da5b0c6b58ae16e46",
+  "pageVersion": "sha256:b916bd1f01ea386ca57914643bab2f530c69554f0f067f786da3ab60649cba10",
   "claims": [
     {
       "id": "claim_0aa6a7c7694c4fcdaad93637b7830869",
       "statement": "RasterizerVulkan obtains graphics state through PipelineCache and configures the selected pipeline before recording the draw. DispatchCompute separately selects a compute pipeline and configures it with guest memory, the scheduler and resource caches. A wrong guest register or binding should be traced through the rasterizer before the window's presentation path.",
       "evidence": [
         {
-          "resource": "repo://src/video_core/renderer_vulkan/vk_rasterizer.cpp#L1219-L1246",
-          "version": "repo-lines-v1:sha256:2f1e4d388890ffcbc75c47414c88c1c859a4c3075e502cc7b03edd2845f61d02:eyJzZWxlY3RlZExpbmVDb3VudCI6MjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFiZDI2MWU2YzQyYjYzYjhlZGUxZmUxNDYyNWIwYzhmOWZiMTJjOTdjMDQ3NDdiMGMzZjczNDFkNmM4NTQ5YTYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJiZGQwNThhYzJhYWNjYmYwOTNiNWQ1YTkxMDgzNzk5MDZiZjVjNWQyMTcwMjIxODlkY2RmMjllMjcxOTU0NGEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk2NzZiOWVmYTVmYWY0NjFmYTYyZmJkZTM4NWEwZmZiOGRlMTFjZGYwYWIxYWQ0Yzc4NWM2M2YwOTcxMGUwNWIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJjOTVmYmNmMTljMWQ1ODlkOGVlNTRjNjlhYTBlNWI4NzgwMzk0MTg2MDE1OTQwM2Q4M2RmZDI1YWY0NjA4MzkifQ"
+          "resource": "repo://src/video_core/renderer_vulkan/vk_rasterizer.cpp#L328-L333",
+          "version": "repo-lines-v1:sha256:afaceb341dd513d427924e10c7ca382fd292c63241a937cc231e583466f9c9d9:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYWQ5ZTEyNTQ2NDI1NTc2ZDNkZWFlOGM5YjlkYmYxMjhkNWQ2ZGRhZjVkN2ZlODU3OTM0OTI3ZGVmZmEzYjlkZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZmIxMDY5YWFlYWY0ZmIzZDY2ZTAyMmQ3ODEwMjlhYzcxOTdjMWE0MmRhZTBkNDIzZjg4YWNlN2Y3OWJlNmQ1MCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYTFmZDJkMTNlZDM1OTljYzc0M2E1ZmExZDlmZTVjMWFiNjI4ZmU4NzM0MmE4NTQwNjVjMmZiM2Q4MTE5NjFhOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMTJkOWI2ZGQ1NmQzMDg1YWI0YTllYzU4OWRkNjU4YzJiZTk0NTYzMGVjY2RjMjVkMjlkMmUyNmJkMzI1OTczNyJ9"
         },
         {
-          "resource": "repo://src/video_core/renderer_vulkan/vk_rasterizer.cpp#L336-L349",
-          "version": "repo-lines-v1:sha256:3629507f1dab035c9725672f5e6f410b58b7d073455824d9e2746b36a3aa968a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjExMTY4ZTdlZTcyMTBiODdjYzUxODNmYzliMTg4ZTZhZjZkZGU3YjQwOGM5NDk0YzlkMjA5ZTc2NjZhYjIyMDkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZhYzA5NDU4ZmU5YjNhZmNmODJjYmNjODQ4MTA0MDBmMDdiMTE3MmI0MmVmYTFkNGI1M2Y2MWY4N2FlOWQ2M2MiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM5ZGQ1MDkzNzE4ZjFmMjBhODNiNDMwNDYxOTBjZmU2YWRkNjVmMDA1ZDI4MzRmMjQzZmQ4MTk5MTdiYzY4MGMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRiYWM4YWMxOGM3ZjI2YmVlMTlkZTExYjBkZGU0YTFiMWY1NTQ3NTdhMmYzNzE1YTI2NTJkY2RmMzdjYWNlNjcifQ"
+          "resource": "repo://src/video_core/renderer_vulkan/vk_rasterizer.cpp#L524-L560",
+          "version": "repo-lines-v1:sha256:788cf00d13c088d3613cde289e6d76a396f867eab12602156e2d9f7b293041dd:eyJzZWxlY3RlZExpbmVDb3VudCI6MzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFlMWY3N2MxOGU1OTI5OTZmMDRjNWZlOGE4ZDYzYmIxZWQ5YWY4M2FlNDdiYTZkMjM3YzYwMWM3YmFhNTE2MjciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFhOTVhZmQ0MmNiMmYyZjkzYTlkNTEyYTM4ZGNlOWNiMWU1NTU4NGMwN2FkZGU4ZTEyOTIxOTc2NTcxOTk1M2EiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY0YmVlN2NmNzEyMTRhM2EyZDU0NTFkODMxNWE5NTE1MDQ4ZWExZmFhYjc5NmE4YWMwM2UzZDE4YjA1MDc2OWIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY3MTRjN2IxNjhhYmQzYmQxOGQ0MWFiZDJkNGE1ZmZmMzdiZDFhNzYwMTU0ZjQ4ZjE3MTQwNzA2ZDAxOWE5MDUifQ"
         },
         {
-          "resource": "repo://src/video_core/renderer_vulkan/vk_rasterizer.cpp#L493-L526",
-          "version": "repo-lines-v1:sha256:e96a32e9df3adb49febb5489975edfa5f80256717c2ee0bb70e0f3f8ac00b085:eyJzZWxlY3RlZExpbmVDb3VudCI6MzQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE5ODVjMTkyM2NkYWUyM2E4MmY2YjU5MGI3YzRlMTkyYTlmZDhkYTI5MzFjNDhkYjRlMzc4ZjMyYzFhOTZjMWIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdhZGJlNTcyNDJlMDBkMTJhYjUxMmFhMmU5MDE2NmQ3YjIzMTFhZjY2MTkzZmY0MDUxMjQyZTk3MDhjZTIwYzUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImVjYzFiZmExOGE4NGEzNGMwNzRhZWVjNzkyODBiYmE5ZTJjZWJmNjdmN2MyYTQxNDFmNTU1YWIwMWUxYzJhNTYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjExNjkwMjlhMzc2NDIzOWUxM2Y2YTIxZTU1MjVmN2UzMTQ4ZTRmYjRmODE1NTJkMDI4MjEzYzE5NTFjZTFiNmYifQ"
+          "resource": "repo://src/video_core/renderer_vulkan/vk_rasterizer.cpp#L918-L960",
+          "version": "repo-lines-v1:sha256:6659d5b0647736a37f3a7651cc6a59144a5758a21682a9f06421dbe61ab1ad8d:eyJzZWxlY3RlZExpbmVDb3VudCI6NDMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI5MjhlOGIwOWU4ODNiZjkyYTc1M2E5MGNjNjA1OGIzOWQ5M2RjY2MwYjY1MzYyNzA0ZWMxM2RkODk5YTI3ZGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdmZmE5YjZiZWE2ZDliZGQyOTMzZWQ5ZDcyYjBiZDU5ZjEyYmFhZWZhMzE1NmExNzNlZjdhZWQwYmRjMDAxMTIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE5ZTc2MzU1Y2YxMTk5NDgwYzNmOTk4MzZiMTQ4NmM4NDFkODkxZmFhZDkwNGM2MDhlMDkzMDIyZDM3NTdhZWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFkN2UzNjNmY2E3MzY3Yzc5NmRhZWZlZmI0Njk4ZDVlMjg3Zjk5MTVlOGFkNDM4MmE2M2EwZTgxYTY1NDExMjIifQ"
         }
       ]
     },
@@ -25,11 +25,11 @@
       "statement": "RendererVulkan::Composite handles applet capture before testing whether the window is shown. On the visible path it prepares a frame and draws the guest framebuffers into it using the frontend layout, then schedules rendering against its ready semaphore and passes the frame to PresentManager.",
       "evidence": [
         {
-          "resource": "repo://src/video_core/renderer_vulkan/renderer_vulkan.cpp#L291-L312",
+          "resource": "repo://src/video_core/renderer_vulkan/renderer_vulkan.cpp#L275-L296",
           "version": "repo-lines-v1:sha256:e985facb51581f9ea45f244e3907c842b3db4ea03cf0f4c79452765eb081dbd1:eyJzZWxlY3RlZExpbmVDb3VudCI6MjIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRmZjQxNWMyNGJjM2M2MjQ1NDZlMzRlN2IwMTFmYzJjMzcxMTU0ODEwYzY1YjljYTk1M2I3OTBkN2U2YTA4OTIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjljZTFmZDhmNWM1NmI1YjhmZmUxNzMzMjgyN2MzYzQ3ZTkwOTFkYTdjZjFjNzdlN2I4MzhhOWMzZjU4OWIzNGYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI2MTliMThhYTFjZDM5NmYwNTZjYWExYjllNGYwNWYwOGE2YzdjNzBhYTQ3NmJhNDZiYjJkMTgxODRhMzM4MDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImNkNTY4NWU5NGFjZTg4YzA2YWMzYTc0MThkYzRlOTE1MzRjZjIyMDRiZDNiNGVhZmM1M2I1OWMxZGE3OTEzY2IifQ"
         },
         {
-          "resource": "repo://src/video_core/renderer_vulkan/renderer_vulkan.cpp#L333-L341",
+          "resource": "repo://src/video_core/renderer_vulkan/renderer_vulkan.cpp#L317-L325",
           "version": "repo-lines-v1:sha256:dbf249e1f21d9a4682b9df9ff67ff4007571bad94742b558fc5692048e0ac8be:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNzEyZmQzZjAwNDJiMTk4MmRjZGU4OTA1NWFjZjIyMjU1YWZkYmZkMjY3Yjc0NDhkYmJlNmEwMzQyYzEyNzc5NyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMWZiZWU2OGMwYzVjZWVlOTI5ODQ5NDExM2UwMjc0NWY4ZGE1MTY4NTMwN2M2ZGFjZTY0YTM2Zjc2MGQ3Y2IyMCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMDViOWYzYzg0OGZkMzA0OWZlOWUzZTZmNTBlNGFiMDU5ZWNmY2JjNTgzNWRmMTAzZTY1ZmE3ZmVmZWJlMzY2YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOTliNDNiMzJlMmJlZWM4ZjBkODRmYjFjYmE2NTkwMmE1NzEyODY3Zjg3MGVkM2U3ZGI0NWM4M2MyMGNhZDMzOCJ9"
         }
       ]
@@ -67,7 +67,7 @@
           "version": "repo-lines-v1:sha256:6dbe656b595af0ed6ccd31089c758a6a02128b1673a27bd7f3e593f2f6816db1:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM2MmVjZjU4ZmUxNDhiMTk2MmRjYzE4NmEwMzYyOWQ2ZmFhNDY1ZDhiYjE2NzA2ZThmNWQxODEzNTdlYTEyMGQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNjNGJmMzIwNWU2MTg0MzgxZmZmMzM0YThlZGZiYTgwMDY2NDdkNDg3NWIwOGRlOGI0OWUxNWU5OGJlYjNhYjMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYxNTEzZTRiNjJlNWRhMjc0ZGU2MGRkMDQzMzkwMWY4YmIzOGYzNWM4NTRkZGIxZGYwZjJkNjk3NGNhMWQzNzIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ1NDI4OGQ4MTZiODBkMDNmNGU4ZTc4MDRjZmNjODBhNGJmNTcyMDA0Y2UzYzAzNjczNTFlZTJiYTMxODVjODgifQ"
         },
         {
-          "resource": "repo://src/core/hle/service/nx2_gsv.h#L1713-L1726",
+          "resource": "repo://src/core/hle/service/nx2_gsv.h#L1708-L1721",
           "version": "repo-lines-v1:sha256:fbc981c1f2f2a82af6cfaca31fafb6ad6ed26bdf93b2377091416a2de62c8886:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI2MmM5YmIyYWI1NWY3NTAwMGE3ZTVjZTlhOWU5NjU2OTgwNWVjZjAxMmIwMWE0NWVjMjZhYmJjMDljNjBhN2MiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBhNDE4Y2E4ZjY5NzFhNWUzZGFmNzE5OWI3N2U3YzczMTE3MmEzYWQ5ZDRiMTIyMWIyMThlNTY4Nzk4MTVjNmEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjlkZmYwOTI1MmY5MWViNjA5M2E0NDRjNjNhM2ZhNDFhNjIwMzRmODU5NDkxYmUyOGJhOWIyMzM0NTFhYmFkYmUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM5N2E1MDk5MmU4ZGFlOWQ5MTFkZmEwYzhlODg0NmQzMTNiNzhjNDU3YzRjM2MzZjZiZjM0MTgzNjU4ZjE2N2IifQ"
         }
       ]
@@ -75,6 +75,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-26T22:05:23.195Z"
+    "at": "2026-12-05T18:12:32.525Z"
   }
 }

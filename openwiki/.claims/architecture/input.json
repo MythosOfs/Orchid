@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:f569b4ee2eed01947313043c26f8d1e24737f2e842e884280ff137f05936c827",
+  "pageVersion": "sha256:fa122ab48c1b284197819e1b6f99a2509dc1a848ac0fd6bab26824dd767335fc",
   "claims": [
     {
       "id": "claim_52bd74138d624946ac6f43d9533f3e5f",
@@ -11,8 +11,8 @@
           "version": "repo-lines-v1:sha256:be27c4cb3c9d240e58150944c076deeb361f0868ab630e0f9abe91d7a94b02a9:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY0ZTlkOTNhMTAzYjQ1ZmQ1NGFkOGUzZTIzNjJlZGE5MDk0MWUwODdhM2RjYmMzZmQ2ZGEyNzg2Mzk4MWVjM2EiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhhYzVkMDI1YTgyOTczNzJiY2UxNDg2ZTJiZGIyMDg4MDg5MDk4OTc0YTNiMTQ0MzIzOWFkNWY3Mzc1NTQ5NDAifQ"
         },
         {
-          "resource": "repo://src/input_common/main.cpp#L61-L96",
-          "version": "repo-lines-v1:sha256:fc8d94e2be60bce3ef066a632273720ee2f4783641355dbc969835b0254ef1a9:eyJzZWxlY3RlZExpbmVDb3VudCI6MzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA2YTQ2OWI0ZmM2MmQ4OTdmNzg1ODgyNGFiZTlmMjhiYmFlOWIzMjhhNjhiMmY5ZDYzNzg0YjllYjI1ODlkODIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlhMzQ5YmJkMWEyMTEwNGYwNTFlMzRiMmM4YTllNzBjYzdmYmI1MGJjMTlhNjc3ODFmMmExNDBjMzg2ZDk0MzgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA0YTY1ZmZiZjEzMTYwNmMyODMwZjFhZTA3MjBjNDRkN2Y0MmRkZjc2ZmNjOGY3NDIxYWFhM2JhOGQyYjNkYmIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY5NjgwNTIxZjk2MjVmMzg0ODE4NDFlNzJlODliNmJjZTFmOWU2M2YyMTEyZDM3YzI2ZWYwYWUxMzJjM2UzZGQifQ"
+          "resource": "repo://src/input_common/main.cpp#L57-L96",
+          "version": "repo-lines-v1:sha256:d5aa1bf31e368d3c3fc86cb26c0d27bed0af192a20c91e75aad0593576708831:eyJzZWxlY3RlZExpbmVDb3VudCI6NDAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA2YTQ2OWI0ZmM2MmQ4OTdmNzg1ODgyNGFiZTlmMjhiYmFlOWIzMjhhNjhiMmY5ZDYzNzg0YjllYjI1ODlkODIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjA0YTY1ZmZiZjEzMTYwNmMyODMwZjFhZTA3MjBjNDRkN2Y0MmRkZjc2ZmNjOGY3NDIxYWFhM2JhOGQyYjNkYmIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY1OTI4ZTQxMzdkYWZiMzk5MDZlM2I3MzJiODBjZDZlYTYwODM1ZDUwYTU2OTE3YzA4MDc2Y2FjYzgzYzYyMmIifQ"
         }
       ]
     },
@@ -21,7 +21,7 @@
       "statement": "EmulatedController reloads its devices and installs per-binding callbacks. Button and stick closures capture the mapping index and source UUID, and ForceUpdate applies current state after callback installation. This is the seam between a settings change and the emulated controller state.",
       "evidence": [
         {
-          "resource": "repo://src/hid_core/frontend/emulated_controller.cpp#L344-L373",
+          "resource": "repo://src/hid_core/frontend/emulated_controller.cpp#L338-L367",
           "version": "repo-lines-v1:sha256:cadef909fd4e388eabb8921a933c46bd4dac3301add928a687777c0b3a9b1708:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhmZDZhYWExM2I1NWQxOTRiZjViMDY1MGM4ZTEyOGFjYzUzNjhkYjA3NTkxZjU3NThmOThhMjUxMTMwMzI5MjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYwNzBlOTMwNTQwZTExYzA1NGNjMjFhZmMwYmRmNWJmZGE2ZjNkYTdlZTVkYzliNmJlYjI5Y2NhOWVjMDQ1YjciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk3M2Q3NWZiZjRjZTJmNDcyZWY5ZjYwNzEwMzQ2YWU1M2I3M2JiYjgxMmFjY2RiM2U5MzVjN2M3MmE2ZDIxYjUifQ"
         }
       ]
@@ -65,6 +65,6 @@
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-26T21:54:46.723Z"
+    "at": "2026-12-05T18:12:32.525Z"
   }
 }

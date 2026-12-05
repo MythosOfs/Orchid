@@ -1,28 +1,28 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:1ef6d7f73723b843884123347501783e3e15d2680724295fedc0f25bb467fcb2",
+  "pageVersion": "sha256:10bb86d7af60c664932aae5be8d3ae2c64598aa12c3906f80cd6fafe3618f58d",
   "claims": [
     {
       "id": "claim_f305ee56c45140e2ba442322d8b2be01",
       "statement": "Core resolves the path through VirtualFilesystem before passing the resulting VirtualFile to the applet process creation code. The helper also recognizes split files and constructs a concatenated virtual file, so downstream loaders can consume a single file abstraction. Debug path opening at this boundary before changing a format loader.",
       "evidence": [
         {
-          "resource": "repo://src/core/core.cpp#L398-L415",
-          "version": "repo-lines-v1:sha256:519ed787f47f24e0dc6321fc78adc8b4e8f332a7c13d8c8ff670ca1ff5220f11:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI2ZGJhMGZlNDdhMjVlNmIxNjE4NmQzOTMzMDJiZjlmYjBlMWEyMDVmYWU1NmUxOThlNjRkMDlkNDZkMjBjZTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjVhY2Q4OWU5NWRiYzlhOGY0YjU4OTZhZWRhYzA4YWE5NjUyYWIyNjk2ODAxZDMyMmZiMWM5NzdmODM1N2VjNjIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJjYWIzMzRjM2Q4M2UzYjA3YTU3YWJmY2UyZmRhYTMyMzRiOGE2ZTg3MGE5MWMxYTIyNTJiNWM2ZTMwN2ZkNWMifQ"
+          "resource": "repo://src/core/core.cpp#L328-L330",
+          "version": "repo-lines-v1:sha256:96506fe92cd21b9e595e2cabdd1e35a2a0f264b7348e8392c5927cd1e9f93d43:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMmYzNmQ3OTdiYzFmMDRkYzllODE2ODUxNWI4ZGUzMjg0NDc0NmI5MDk0ZmE2Nzc4ODEyOGM2NWQ4OTU4NWNjYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMGJjYmU3ZGFmYjRlYmM0NjM2NTBiODVmZTFiZGQ3M2MxMzg3ZDY3YTU2YzQ0MTdmNTA5ZWJkOTI3MTNkOTA1OCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMDMyNTQ5YTBlNGFlNDVmMzEyODMwMmI2OGIxZjIwYjhkYzZmZmJhMjUxMTU3ODlhZDkxMDBjY2Y3YjY5NWYwZCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNjkzNDExYzA1Y2IzZTJiMDE0YWEzZjU4NjZkNGY1ODI3MzQ2YmU0YTg5MTg5OWQ0YzljZDgyZTUxOWEzZjVkYSJ9"
         },
         {
           "resource": "repo://src/core/core.cpp#L85-L122",
-          "version": "repo-lines-v1:sha256:b7f79603e41ce10c2cf2628c8e1308d8c984f0f7b636f1d11d0d3409f5f3f9ca:eyJzZWxlY3RlZExpbmVDb3VudCI6MzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5NTg5OGMwYmJlYjk5NGI1OTJmYjFlM2M4M2VmNjEwMDVmMWE0NDY2NzcyN2RlYTAwYWVkZTRiOWRkYWNlN2UiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk4YTZmMDNkMzMzNzUyMjk2MWZmM2RkMjhiNTczZmJlM2FlMTJkMDdlYzFjYjg2YmZhZTc5MDMyNDU1YzQyMzkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzMTFlYzM1NTlkZTJmNzViOWNhNzAwZTEyOWEwYWNlMTNlMjQ1OWEwMGZmNmI0NjU4ZjcxZTMxMzJjNjA3NDUifQ"
+          "version": "repo-lines-v1:sha256:000dd6f6f8cfb4cdc67d99b1d1667b12f73960930c52a79483806090c21ad365:eyJzZWxlY3RlZExpbmVDb3VudCI6MzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc5OTY4YTFmNjdlMWI3ZGZkZjIyMjU4MGYyMTQyMzExM2U5NTUyYzRjMzQyZGMzMjcwOGE3NzkzOWFiN2FlOWYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhkNGFkOTJkNTlhMjhmOTU1ZWFiMTk0Njg0Y2M2MmY1Nzc2MDE1MDUyYTU5NDVjNThkOWUzNDU3OGNjODk4YjUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY4MjUzYTZjMjcwNDc1NThiZTQzZDAwNGRlNzdjNjkxNWJkZTk0MjM1ODRhNjNkMGI1ODVlOTdiY2Y0MTVjY2QifQ"
         }
       ]
     },
     {
       "id": "claim_eec7389cb8624759bb9b44287cecae23",
-      "statement": "Loader::GetLoader first rejects a missing file and checks whether an indexed program can be resolved. It then identifies the file by content, consults the filename, and falls back to the filename type when content identification is unknown. A recognized deconstructed ExeFS directory can take precedence over interpreting its main binary as a lone NSO.",
+      "statement": "Loader::GetLoader delegates to ResolveProgramTarget, which first rejects a missing file and checks whether an indexed program can be resolved. It then identifies the file by content, consults the filename, and falls back to the filename type when content identification is unknown. A recognized deconstructed ExeFS directory can take precedence over interpreting its main binary as a lone NSO.",
       "evidence": [
         {
-          "resource": "repo://src/core/loader/loader.cpp#L465-L497",
-          "version": "repo-lines-v1:sha256:8ca3ce1feeff9e1c51f08626770357306e7231e44fb4cb4232cf175925dce9d8:eyJzZWxlY3RlZExpbmVDb3VudCI6MzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJhZTQ1Nzk5MWM2ZGY3YTQwNDdjYTE3YmVlY2U4ZWI1OWE5MTYzNTk0OGQ3Y2I2ZGU4OWZiOTMwZmU0OGVmODgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFjMGNmMDgyZWRmZGE0ZTMyMDEzMWM5OTQ4NDJiNTJhMmI5ZWM1YWQ2ZTUxN2ZjNjIwMzNjNWUzNjEyMDk3MWQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE5ZTc2MzU1Y2YxMTk5NDgwYzNmOTk4MzZiMTQ4NmM4NDFkODkxZmFhZDkwNGM2MDhlMDkzMDIyZDM3NTdhZWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImU5MDE2ODc3Njc4YzJiN2M3NDM3NjVlYTJiZWMxZGI3ZTVmNGEzZTQyMzAwMzUyZTFkNTBkN2QzYjg2NzAwNDEifQ"
+          "resource": "repo://src/core/loader/loader.cpp#L502-L545",
+          "version": "repo-lines-v1:sha256:19ff3f01ec3c8a9d7ee75de8e29ca654defda7db90d2be2dbb35ab4d5c22b82e:eyJzZWxlY3RlZExpbmVDb3VudCI6NDQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJhZTQ1Nzk5MWM2ZGY3YTQwNDdjYTE3YmVlY2U4ZWI1OWE5MTYzNTk0OGQ3Y2I2ZGU4OWZiOTMwZmU0OGVmODgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFjNmM2MjRmMDg3NDU4OTgzMzc1YjAyODdhZGY4Yjg1NGIzODliNWVmOGUyMTQ3Mzk4OTc2NGM2MjgxZmIzYTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE5ZTc2MzU1Y2YxMTk5NDgwYzNmOTk4MzZiMTQ4NmM4NDFkODkxZmFhZDkwNGM2MDhlMDkzMDIyZDM3NTdhZWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk5OWJkZWZlZWFjYTYzNDBlMDI5MGRjODZlODg5Yzg5ZDVlMTg5YWE1YmE0NGI1ODViM2I3MDczNGY0YTYyZDgifQ"
         }
       ]
     },
@@ -31,26 +31,26 @@
       "statement": "The applet process creation implementation obtains an AppLoader and initializes an AM process with it. This is the seam between file-format handling and process construction. Loader status is propagated to the core launch path, where failed loads are cleaned up.",
       "evidence": [
         {
-          "resource": "repo://src/core/core.cpp#L404-L415",
-          "version": "repo-lines-v1:sha256:477785d5423d82291c416b1fd9a31cc95c18651b5819385001da64cdb0563806:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE0N2VmNGJkMzY5NmI2OGQzMmQ2MDljMzI5NDhjYzg4Y2QxMmJhMjAwMjAxYzNhNWVhY2JlZGEyZmFlMjUzMDciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YjA0NDkxNDY5NzIyZTgzNjNhOTRlNDA0NDUzOGUwMTNhMmEyMTdlMzZiMWU1NjhiYTYwYWNiN2I0YzhmMmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMzOTczOTc1NTdjYTAzNjYxZjk1MGNmMTRmM2M2YjhhNWJkYWYzOTljM2I3MzMwYzE2OTE0YTQzNjRiNmVmYzMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjJjYWIzMzRjM2Q4M2UzYjA3YTU3YWJmY2UyZmRhYTMyMzRiOGE2ZTg3MGE5MWMxYTIyNTJiNWM2ZTMwN2ZkNWMifQ"
+          "resource": "repo://src/core/core.cpp#L376-L384",
+          "version": "repo-lines-v1:sha256:ccfeaf18e00d89e0de3fa4c9ae2413022d0cf8d055e61ae5d5b2bb28c9124d11:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTU3YWM0MjA0NWY2ZWI1ZWYxNGI1YWFkNzBhNmI3OWQzNDQwYzg3NTk5OWI4NGRmNzMxMWFjOGEwNTg3MTUzNyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTZiMDQ0OTE0Njk3MjJlODM2M2E5NGU0MDQ0NTM4ZTAxM2EyYTIxN2UzNmIxZTU2OGJhNjBhY2I3YjRjOGYyZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZmI3Y2Q0MTY3NjA3Y2Q0M2E1MjgzM2E4YTliMDQ0MGRjOTU4YjY3OWQ4MDdmMmFjM2VmZjE1NzllZGRhMWRmYiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMmNhYjMzNGMzZDgzZTNiMDdhNTdhYmZjZTJmZGFhMzIzNGI4YTZlODcwYTkxYzFhMjI1MmI1YzZlMzA3ZmQ1YyJ9"
         },
         {
-          "resource": "repo://src/core/hle/service/am/process_creation.cpp#L40-L68",
-          "version": "repo-lines-v1:sha256:9dc61974c6210bd8ca5b2513d502496a31f2cc197fec239958f9fe35808c2064:eyJzZWxlY3RlZExpbmVDb3VudCI6MjksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJlZTVmZTA0MjFkZTNjYWYzNTU0ZTE2MDY2YmM0MjhiMDBmOWNkNzAwZGRhMmJkMWVhOGZjMThmOTllYTRjMTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRkOWQ4NzVhNDE2M2NjNjg5YTBjNTE2ZWVhOTI1YWYyYWVkMGE5MDdhZjEzOTZjNWZmNmFkNTY2OGU4YWFkN2UiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjFjZDgzNjhlYTMwZDNjMWRiMjNlMGNiNTkzM2M2MDA5NzdiYTIwNTZmZTMzYzY3ZjlmYjg5YTAwNmU5YTJlY2QiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRmMDFiOGUyNjIyMDk4YmMxNTAwNDM3N2Q0NTc3MDljZDZmMGMxNzE4ZDMzNDRjZDM2NjdhMDZiNjk3NjZiMTgifQ"
+          "resource": "repo://src/core/hle/service/am/process_creation.cpp#L43-L58",
+          "version": "repo-lines-v1:sha256:ae0ebb19888fdebe2398fb8d098bfc3f5aa40432565deda2ce87328e2991a783:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMxMWQ4MWIyMDI3NzYzMTRmNDVmNGZlZDhlMGQ3NjRiYjI5NzBkYjNmNjBiZmVjN2QzMmQxMjgxNWFiNzI2N2MiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY1OTkxODhjZWEyN2U1MGU2YmVmYTAxZTZjYjc2NTgzM2NlZWI2MjEwZDY2MTg3NjFmMzI0NGNlZWU1NTY5YTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE5ZTc2MzU1Y2YxMTk5NDgwYzNmOTk4MzZiMTQ4NmM4NDFkODkxZmFhZDkwNGM2MDhlMDkzMDIyZDM3NTdhZWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImEyNDU3MmE3Mzc2NjIzNWJiODBhZGVlN2JkOGNjYmExZjRiMmZmOWNjYmFhODFjYTYwMDZiM2NjNTZkZWY2YjAifQ"
         }
       ]
     },
     {
       "id": "claim_c794e8d556574812aac65def51617d61",
-      "statement": "Core keeps a ContentProviderUnion and separately holds the loader for the current application. Its launch path uses PatchManager with the filesystem controller and content provider to obtain control metadata. For missing game metadata, trace provider selection and PatchManager separately from executable format recognition.",
+      "statement": "Core keeps a ContentProviderUnion and separately holds the loader for the current application. Control metadata (NACP) is read through the loader's ReadControlData while the AM process is created. For missing game metadata, trace provider selection and process creation separately from executable format recognition.",
       "evidence": [
         {
-          "resource": "repo://src/core/core.cpp#L491-L500",
-          "version": "repo-lines-v1:sha256:2ea1034cf113c00d025699389d1439f53c66babe7475e48f202ae64f873ff96e:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNkNTg0MzdmMTUxNGJjMzFkNmY1ODE2ZTI2NzA0MWFlNjk2YTM5NWViYzU3NDc2NjU4YzllNTEzNDJiMjFlY2UiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBkOTg2MDFhNzliMjBkNmQ1MzY1NWRjMzEyMmQ0NGQ1Nzc4MTcyNzlkYzRiZjJjODY0MDhhODUzZDlkZmU1M2EiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM1YjBmYjE2NWQ0NGM0OWYwYmZlOGUyNWI5ZmVkOTJiZGJiMDhjMDkxNGI4NWQ5YzFhMmU4NzFkMmIzYWU5MTEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhiNzc1YWQ0MjQxMjVlMDhiZTk2YzAzMDZlNjM4MmU2MGU3MWYzOGIwYTdhZmE3MjJlMzc5OWZjYzNjOTY2NGUifQ"
+          "resource": "repo://src/core/core.cpp#L620-L624",
+          "version": "repo-lines-v1:sha256:085c40b00310492c6d0995a5d4a028ef69e384845e7242d70bed2918c68dc592:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMzUxZGViYjNiOTEyZTgwNzcyMTIwZGI1MWNjY2QyZmNlMTE5ZDU5OGQ3NmFjNGUxNWUzZWViZjg0ZDFmNzJkNyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMWI4YzJhYTQ4NDlkYjdlZjFhODI1NWJmMWVmN2RkYzQzYjUxZTFmYzQyMDMwZDczYTA4ZjU2M2ExYzlmZTllOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMDdhNWZmOGVhMmQ3ZmE3ZDVmYWZmMDYzYzFhODgxZjFmOTUwNjA1NmU5M2RmY2Y3MzFjMjVhMjkzZDFiMWU5YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiODA3NGFiY2JkYzBkODQwNzZhZTA0MGUzNWIwYzMyMTE4MTliZjQxYjk4ODE5ZTk4ODA3NDlkNzQyNGVjMmQ2NCJ9"
         },
         {
-          "resource": "repo://src/core/core.cpp#L630-L638",
-          "version": "repo-lines-v1:sha256:11c82074cb70384fb3058063364555dadf8dd4cde7e8f08f8408985d88e2ae73:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMWExZGI5OWNjMDg2MjNkNmY2MDFiMzE5MGZjM2Y3YTk3ZWNhNDYyMTQ1NDNjMTllMzhlNTUxYTBiODk0MWQwZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMWI4YzJhYTQ4NDlkYjdlZjFhODI1NWJmMWVmN2RkYzQzYjUxZTFmYzQyMDMwZDczYTA4ZjU2M2ExYzlmZTllOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNzY2ZGQxZjk3YWMxOTg3YjJlYjZjZGE2NjBiNjhjYTg0NTFkZTU1YjNjNjQ3M2M5MTUyYzI2NTc5Y2E3NmRlOSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYjQ4NTViZjRjZTM3NmEzNzNhMmE1NDU2Y2JjODQ0M2U0OGRkNDI2NGE3MGVhZWNlMjc3ODk0ZWVjYTNjZGYwMSJ9"
+          "resource": "repo://src/core/hle/service/am/process_creation.cpp#L104-L130",
+          "version": "repo-lines-v1:sha256:cecd0840a23081323d3e2daf46bdff5c7a11d0bab87d7388919bbeea2d4fd048:eyJzZWxlY3RlZExpbmVDb3VudCI6MjcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUwZjlmODU4MmEyNDE1MzQ5MWM1Y2M2MjZmZGM3Y2NkNTZjYjA3OTQ2YmYyN2MxNmM0MGI1M2VmZTg1MjhkNmEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQ4NDBlMjNjMzgyZGFhMGY0NGVmZDNhMTYzMWQ0ZTBhMWFiMzI1MWVkYTQ3NGVjMTdlM2VkMDdkODk2NjQwNDYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJhYmJlZGY2MDhkNjc4NWY5OWI3YjZiZjFmNTJiYmVlODcxOWY3ZmM5ZTk1MDhjYmNhNWZlZmExZjVjZTZmZDEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjVjN2Q4ZTIyOGEzNjRkZWY5OTI2YTYzYmVlZTQ0YTc3MTQ2YTMxN2FlYWVjYWRhYmJmYjlhYzFhYTI5NmEzOGUifQ"
         }
       ]
     },
@@ -63,18 +63,18 @@
           "version": "repo-lines-v1:sha256:547284f03e6627ab26ddcbaf033ccc2f323da630c5a40c8a865307c64936240c:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNzA1YWNmNDM1OTU1ZmQ1NjBlOTgzOTZlZjVkY2IwODJmZTIxMzQyZDJlOWNiYThhMzRlMzdiOTBhODVlZjkzNiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOTliYWY4ZmUxMmRhZjc2NDk4ZTcxOTkzYzY4ZjBhYjgzM2M4Mzk2NjgxYWYzN2RhOWZhYjNmMTQ1YWEwOTg1NSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOWJhMGQ2OGRhMGMxOWRhZTk3MjdlOTkyMTM5YzdkMGUzY2EwNjdjZjk3Zjc3NmI1ZmQxM2Q1MTIwMTljNWYyYSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMzJiZmE3N2MzNGM5NGY4ZWU2NjlmYmFjOTIwZjYzNWQ3NTFkNGIwYjM0NTBiZDQ0MTA4YzFhYTUzOGYxNTQwZCJ9"
         },
         {
-          "resource": "repo://src/core/loader/loader.cpp#L130-L139",
+          "resource": "repo://src/core/loader/loader.cpp#L134-L143",
           "version": "repo-lines-v1:sha256:b19ee9c0fe318387f0fd9ab8088b3ab557b7a43ce84254e10d76de89548079e6:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc3ZWNjZTg5ZWEyN2IwZjEzNGFiMjFiN2FhZjdkYjY4NTkyMGM2OTMzZTQ3M2E5OGVhZGFkZDhlN2FiMzQxNzgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2M2E0NWE3ZDdiMjY0MDgwZTk5OTg4Yjk4NDIzNDhiNmI4ZDFjZGYwMDBiMDIzMGYyODc3Yzg0MjZmMmZlYmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImNhNTc3Y2JjNmE4ZDY3MzE2ZmVmOWEwZDdmNTVkMzMxNzliOGY2ODg5ZDQxYWRlNzk5YmFjOGFjNzg0NjllZDUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjAxMmM4ZmZkZmUwOTk3ZDU3YTdmYWU4ZTVjZTc3NjE0ZTQ3YjVlZDhhYmEzMjRmYjc4NDQ2ZmQyMmYyMTk1NmEifQ"
         },
         {
-          "resource": "repo://src/core/loader/loader.cpp#L446-L456",
-          "version": "repo-lines-v1:sha256:00d531bda07736b4a72e2e1d73563ce06a6842f8f4e941255680f4101cb6218e:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM0Y2U3MzVlOWI2ZjQ5MzVhNjkyNTg2NDBmNzliN2M2ZjJmZDZlNjE5ZjY2YzMxZjkwNDYyMjUxMjhhYmY1OTUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUwN2NmOWM2MzdmMWVkY2NlYTlhNWViYWQzMWUzZWEzMzk2ODk1ZmM3OTIxN2E2NWQyY2FjZjY5NDU2MWVkMDgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ3MWE1YzUwMWJlMDA4MDJjMGQ2MjQ3ZDBiZTNjOGFlOTIyN2FmYWJlMzA5ZjJhYzMxZjRmMzczOTE0N2Y2MWIifQ"
+          "resource": "repo://src/core/loader/loader.cpp#L468-L476",
+          "version": "repo-lines-v1:sha256:b64428a351624f0f143cbfb7425097be5f3a0e532ad67a473ea4a5dad24d16ad:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODBmMWM1ZWQ3MTA3MzBhZWM1Zjk2NmVkNzFhYTExZTI2ZDQzYzBjZjEzNDc0ZDc1ZmRjYjVkN2IwNTU3ZTY4NCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNTVhZWI4MjZiMzIyNWM2MmM0ZmM5ZWUyMTg1NDFiZmNmYjdmZTQ1NGViNmFhMzcwMzZmYjAxYzBlYzJiZDE3MiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiM2Y4Y2UyZWFiNWMzZjAwMDE3NmY5NDlhYWQ0ZWMwOGJkMDkzZjU4ODM3N2EyYjhiYzA1OTUxZGM1MTFhZGVhZSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMTBjZDI3YzE5ODY1ZmI0M2FjZjhjMmFhODhmNzg5YzdhNDY1MjY1MWRlYTQ4MGUxNWZkYWRiMWRkN2VmMGVmNCJ9"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-26T22:05:23.195Z"
+    "at": "2026-12-05T18:16:24.676Z"
   }
 }

@@ -5,7 +5,7 @@ description: Guest processes, scheduling and system calls.
 tags: [orchid, architecture]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T21:54:46.723Z
+    at: 2026-12-05T18:12:32.525Z
 sources:
   - id: openwiki-source-bdd0cf49717c7db456ccbad5
     resource: repo://src/core/hle/kernel/k_process.cpp

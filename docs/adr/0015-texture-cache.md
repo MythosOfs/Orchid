@@ -282,16 +282,16 @@ content and closed the 32-bit layer stride:
   layer_stride, and with it the trimmed upload's source offset per layer, the
   trimmed staging size and the base layer offset of CreateImageView. Rejecting
   is one check in front of every sampled image; carrying the stride in 64 bits
-  would touch ImageInfo, the trim helpers, MapSizeBytes and both upload paths,
-  while the guest size, CPU tracking and registration stay u32 anyway. The
+  would touch ImageInfo, the trim helpers, MapSizeBytes and both upload paths
+  for layers no game is known to use. The whole image is a different matter
+  (review R5 below). The
   rejected view is the null view. A BC6H array of 61440x61440, 2 layers,
   4 levels and 1-GOB blocks has a 0x12ad40000-byte layer (stored as
   0x2ad40000) and is rejected; 30720x30720 or one level fits. A 2048x2048
   RGBA32F volume with blocks 2 GOBs wide, 4 tall and 4 deep is rejected at
   depth 112 (7 GiB, stored as 3 GiB) and accepted at depth 56, so each GOB
   shift of the 64-bit sum is checked against a wrapped stride. Mario Kart
-  World's 8192x8192x68 array has a layer below 4 GiB and is still accepted;
-  its total size over all layers stays truncated as described below.
+  World's 8192x8192x68 array has a layer below 4 GiB and is still accepted.
 
 The alias model gained CPU writes and image replacement. A CPU write marks the
 image CpuModified (whole) or one written page (partial, for untrimmed tracked
@@ -328,7 +328,37 @@ AddImageAlias still gives extents in blocks, so larger levels copy only a
 sixteenth of the level (1/64 for ASTC 8x8 decoded to RGBA8). Changing it
 touches every compressed alias and needs a GPU check first.
 
-The guest, unswizzled and converted size helpers and ImageInfo::layer_stride are
-u32. The BC6H array's 0x16ad80000 bytes truncate to 0x6ad80000 (logged as
-1709 MiB), so CPU write tracking and registration cover only that part of the
-image. This predates issue 170 and stays open.
+Review R5 of item 170 (2026-12-05): a layer that fits 32 bits does not make
+the image fit. The guest, unswizzled and converted sizes were u32 products of
+layer_stride and layers, so arrays past 4 GiB wrapped: 64 layers of 64 MiB to
+zero, two layers of 0xe1000000 to 0xc2000000, and the 8192x8192x68 BC6H array
+(0x16aabe800 bytes with 1-GOB blocks; Mario Kart World logged 0x16ad80000) to
+0x6aabe800. Registration, CPU write tracking, the page table entries and the
+upload then covered only the wrapped part, or nothing. The sizes are now u64
+from the multiply on (CalculateGuestSizeInBytes, CalculateUnswizzledSizeBytes,
+CalculateConvertedSizeBytes, MapSizeBytes, the three ImageBase fields), and
+every consumer already took u64 or size_t (page iteration, region lookup,
+staging buffers, LockMapping, the sparse and continuity checks). The copy and
+conversion offsets that accumulate them (UnswizzleBlockLinearImage,
+FullDownloadCopies, ConvertImage) and the address differences of TryFindBase
+and the 3D right-overlap resolve are size_t or u64 too; the per-layer stride and
+the per-level offsets stay u32 behind LayerStrideFits. Widening instead of
+rejecting: a real game samples the 5.7 GiB array, and a reject would turn it
+into the null view. The trimmed host image stays small (MapSizeBytes counts the
+kept levels), so only the guest range grows, not the allocation; untrimmed
+arrays past 4 GiB now really allocate that much on the host instead of a
+wrapped size. Buffer views keep their u32 buffer_size as before.
+
+TicImageAddress is the one place that turns a TIC into the image's start
+address, used by IsValidEntry and CreateImageView. Buffer TICs keep their
+address (their layer bitfields overlap the width). Every other TIC must pass
+LayerStrideFits, its base layer offset (BaseLayer times layer_stride in 64 bits)
+must not exceed the TIC address, and the image from that start must end inside
+the 40-bit GPU address space. CreateImageView used to subtract a u32 product,
+so a base layer offset past 4 GiB wrapped to a wrong start; a base layer above
+address zero underflowed. Test "TextureCache: array descriptors keep their
+whole guest range past 4 GiB" covers the two wraps, the trimmed 8192x8192x68
+array (guest range, page count and the small trimmed host size), the underflow
+and a view at base layer 2 past 4 GiB; all five sections were red on
+307993fd95. Only checked on the CPU: a 5.7 GiB guest range now goes through
+CPU tracking and the page table at full length on real hardware.

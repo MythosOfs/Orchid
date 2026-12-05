@@ -110,9 +110,9 @@ struct ImageBase {
 
     ImageInfo info;
 
-    u32 guest_size_bytes = 0;
-    u32 unswizzled_size_bytes = 0;
-    u32 converted_size_bytes = 0;
+    u64 guest_size_bytes = 0;
+    u64 unswizzled_size_bytes = 0;
+    u64 converted_size_bytes = 0;
     u32 scale_rating = 0;
     u32 host_level_offset = 0; ///< Guest mip level held by host mip 0 (see TrimmedLevels).
     /// Pages (from the image's first page) the CPU wrote while the rest of a large image stays

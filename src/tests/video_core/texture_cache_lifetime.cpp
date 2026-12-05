@@ -126,7 +126,7 @@ struct TestImage : VideoCommon::ImageBase {
         return 1;
     }
     std::vector<u8> content;
-    std::array<u64, 4> level_version{};
+    std::array<u64, VideoCommon::MAX_MIP_LEVELS> level_version{};
     u32 host_format{};
     std::vector<VideoCommon::BufferImageCopy> uploaded_copies;
     u64 allocation_tick{};
@@ -282,20 +282,21 @@ VideoCommon::ImageInfo MakeImageInfo() {
     return info;
 }
 
-struct Fixture {
+template <u64 AddressSpaceBits = 32>
+struct BasicFixture {
     Core::System system;
     Core::DeviceMemory physical;
     Tegra::MaxwellDeviceMemoryManager device{physical};
     Tegra::GPU gpu{system, false, false};
     Null::RasterizerNull rasterizer{gpu};
     TestRuntime runtime;
-    Tegra::MemoryManager memory{system, device, 32, 1ULL << 31, 16};
+    Tegra::MemoryManager memory{system, device, AddressSpaceBits, 1ULL << 31, 16};
     Tegra::MemoryManager other_memory{system, device, 32, 1ULL << 31, 16};
     Cache cache{runtime, device};
     Tegra::Control::ChannelState channel{1};
     Tegra::Control::ChannelState other_channel{2};
 
-    Fixture() {
+    BasicFixture() {
         memory.BindRasterizer(&rasterizer);
         other_memory.BindRasterizer(&rasterizer);
     }
@@ -309,6 +310,8 @@ struct Fixture {
         cache.CreateChannel(other_channel);
     }
 };
+
+using Fixture = BasicFixture<>;
 
 struct LatchingRasterizer : Null::RasterizerNull {
     using RasterizerNull::RasterizerNull;
@@ -480,6 +483,14 @@ struct TextureCacheTestAccess {
 
     static auto& GetImage(Cache& cache, ImageId image_id) {
         return cache.slot_images[image_id];
+    }
+
+    static ImageViewId CreateView(Cache& cache, const Tegra::Texture::TICEntry& tic) {
+        return cache.CreateImageView(tic);
+    }
+
+    static auto& GetView(Cache& cache, ImageViewId view_id) {
+        return cache.slot_image_views[view_id];
     }
 
     static ImageId FindOrInsert(Cache& cache, const ImageInfo& info, GPUVAddr gpu_addr) {
@@ -1623,7 +1634,7 @@ struct AliasModel : ContentObserver {
         }
     }
 
-    void Verify(size_t image, const std::array<u64, 4>& before) {
+    void Verify(size_t image, const std::array<u64, VideoCommon::MAX_MIP_LEVELS>& before) {
         const auto& versions = Image(image).level_version;
         if (versions != before &&
             !Access::HasFlag(f.cache, ids[image], VideoCommon::ImageFlagBits::GpuModified)) {
@@ -1690,8 +1701,8 @@ struct AliasModel : ContentObserver {
     size_t created{};
     u64 uploads{};
     TestImage* syncing{};
-    std::optional<std::array<u64, 4>> uploaded;
-    std::array<u64, 4> newest{};
+    std::optional<std::array<u64, VideoCommon::MAX_MIP_LEVELS>> uploaded;
+    std::array<u64, VideoCommon::MAX_MIP_LEVELS> newest{};
     std::string log;
     std::string failure;
 };
@@ -1962,6 +1973,102 @@ TEST_CASE("TextureCache: descriptors whose layer stride needs more than 32 bits 
         tic.texture_type.Assign(Tegra::Texture::TextureType::Texture1DBuffer);
         tic.buffer_low_width_minus_one.Assign(63);
         CHECK(VideoCommon::IsValidEntry(f.memory, tic));
+    }
+}
+
+TEST_CASE("TextureCache: array descriptors keep their whole guest range past 4 GiB",
+          "[video_core][texture_cache][trimmed_copies]") {
+    using Access = VideoCommon::TextureCacheTestAccess;
+    constexpr u64 GpuPage = u64{1} << 20;
+    constexpr u64 FourGiB = u64{1} << 32;
+    BasicFixture<36> f;
+    f.CreateChannels();
+    f.cache.BindToChannel(1);
+    const auto bc6h_array = [](GPUVAddr address, u32 width, u32 depth, u32 levels, u32 base_layer) {
+        Tegra::Texture::TICEntry tic{};
+        tic.format.Assign(Tegra::Texture::TextureFormat::BC6H_U16);
+        tic.r_type.Assign(Tegra::Texture::ComponentType::FLOAT);
+        tic.g_type.Assign(Tegra::Texture::ComponentType::FLOAT);
+        tic.b_type.Assign(Tegra::Texture::ComponentType::FLOAT);
+        tic.a_type.Assign(Tegra::Texture::ComponentType::FLOAT);
+        tic.address_low = static_cast<u32>(address);
+        tic.address_high.Assign(static_cast<u32>(address >> 32));
+        tic.header_version.Assign(Tegra::Texture::TICHeaderVersion::BlockLinear);
+        tic.texture_type.Assign(Tegra::Texture::TextureType::Texture2DArray);
+        tic.width_minus_one.Assign(width - 1);
+        tic.height_minus_1.Assign(width - 1);
+        tic.depth_minus_1.Assign(depth - 1);
+        tic.max_mip_level.Assign(levels - 1);
+        tic.layer_base_0_2.Assign(base_layer & 7);
+        tic.layer_base_3_7.Assign((base_layer >> 3) & 31);
+        tic.layer_base_8_10.Assign(base_layer >> 8);
+        return tic;
+    };
+    const auto insert = [&](const Tegra::Texture::TICEntry& tic) -> auto& {
+        const VideoCommon::ImageInfo info{tic};
+        REQUIRE(VideoCommon::IsValidEntry(f.memory, tic));
+        return Access::GetImage(f.cache, Access::FindOrInsert(f.cache, info, tic.Address()));
+    };
+    constexpr GPUVAddr address = 0x400000;
+    f.memory.Map(address, 0x100000, 0x10000, Tegra::PTEKind::PITCH, false);
+
+    SECTION("two layers whose sum wraps 32 bits to a nonzero size") {
+        const auto tic = bc6h_array(address, 61440, 2, 1, 0);
+        const VideoCommon::ImageInfo info{tic};
+        REQUIRE(info.layer_stride == 0xe1000000U);
+        CHECK(VideoCommon::CalculateGuestSizeInBytes(info) == 0x1c2000000ULL);
+        CHECK(VideoCommon::CalculateUnswizzledSizeBytes(info) == 0x1c2000000ULL);
+        const auto& image = insert(tic);
+        CHECK(image.guest_size_bytes == 0x1c2000000ULL);
+        CHECK(Access::PagedImages(f.cache, 0) == 0x1c2000000ULL / GpuPage);
+    }
+    SECTION("64 layers whose sum wraps 32 bits to zero") {
+        const auto tic = bc6h_array(address, 8192, 64, 1, 0);
+        const VideoCommon::ImageInfo info{tic};
+        REQUIRE(info.layer_stride == (64U << 20));
+        CHECK(VideoCommon::CalculateGuestSizeInBytes(info) == FourGiB);
+        CHECK(VideoCommon::CalculateUnswizzledSizeBytes(info) == FourGiB);
+        const auto copies = VideoCommon::FullDownloadCopies(info);
+        REQUIRE(copies.size() == 1);
+        CHECK(copies[0].buffer_size == FourGiB);
+        const auto& image = insert(tic);
+        CHECK(image.guest_size_bytes == FourGiB);
+        CHECK(image.unswizzled_size_bytes == FourGiB);
+        CHECK(Access::PagedImages(f.cache, 0) == FourGiB / GpuPage);
+    }
+    SECTION("the 8192x8192x68 BC6H array the host trims to its last ten levels") {
+        const auto tic = bc6h_array(address, 8192, 68, 12, 0);
+        const VideoCommon::ImageInfo info{tic};
+        REQUIRE(info.layer_stride == 0x5555a00U);
+        constexpr u64 GuestBytes = u64{0x5555a00} * 68;
+        CHECK(VideoCommon::CalculateGuestSizeInBytes(info) == GuestBytes);
+        f.runtime.created_level_offset = 2;
+        const auto& image = insert(tic);
+        f.runtime.created_level_offset = 0;
+        REQUIRE(True(image.flags & VideoCommon::ImageFlagBits::TrimmedLevels));
+        CHECK(image.guest_size_bytes == GuestBytes);
+        CHECK(Access::PagedImages(f.cache, 0) == Common::DivCeil(GuestBytes, GpuPage));
+        u64 trimmed_blocks = 0;
+        for (u32 level = 2; level < 12; ++level) {
+            trimmed_blocks += u64{(8192U >> level) / 4} * ((8192U >> level) / 4);
+        }
+        CHECK(VideoCommon::MapSizeBytes(image) == trimmed_blocks * 16 * 68);
+    }
+    SECTION("a base layer that starts the image below address zero") {
+        CHECK_FALSE(VideoCommon::IsValidEntry(f.memory, bc6h_array(address, 8192, 1, 1, 1)));
+    }
+    SECTION("a base layer whose offset passes 4 GiB") {
+        constexpr GPUVAddr view_address = address + 2 * u64{0xe1000000};
+        f.memory.Map(view_address, 0x200000, 0x10000, Tegra::PTEKind::PITCH, false);
+        const auto tic = bc6h_array(view_address, 61440, 1, 1, 2);
+        REQUIRE(VideoCommon::IsValidEntry(f.memory, tic));
+        const VideoCommon::ImageViewId view = Access::CreateView(f.cache, tic);
+        REQUIRE(view);
+        const auto& image_view = Access::GetView(f.cache, view);
+        const auto& image = Access::GetImage(f.cache, image_view.image_id);
+        CHECK(image.gpu_addr == address);
+        CHECK(image.guest_size_bytes == 3 * u64{0xe1000000});
+        CHECK(image_view.range.base.layer == 2);
     }
 }
 

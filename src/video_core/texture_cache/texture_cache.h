@@ -2699,9 +2699,11 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config) {
         const ImageViewInfo view_info(config, 0);
         return slot_image_views.insert(runtime, info, view_info, config.Address());
     }
-    const u32 layer_offset = config.BaseLayer() * info.layer_stride;
-    const GPUVAddr image_gpu_addr = config.Address() - layer_offset;
-    const ImageId image_id = FindOrInsertImage(info, image_gpu_addr);
+    const std::optional<GPUVAddr> image_gpu_addr = TicImageAddress(info, config);
+    if (!image_gpu_addr) {
+        return NULL_IMAGE_VIEW_ID;
+    }
+    const ImageId image_id = FindOrInsertImage(info, *image_gpu_addr);
     if (!image_id) {
         return NULL_IMAGE_VIEW_ID;
     }

@@ -37,11 +37,11 @@ struct OverlapResult {
     SubresourceExtent resources;
 };
 
-[[nodiscard]] u32 CalculateGuestSizeInBytes(const ImageInfo& info) noexcept;
+[[nodiscard]] u64 CalculateGuestSizeInBytes(const ImageInfo& info) noexcept;
 
-[[nodiscard]] u32 CalculateUnswizzledSizeBytes(const ImageInfo& info) noexcept;
+[[nodiscard]] u64 CalculateUnswizzledSizeBytes(const ImageInfo& info) noexcept;
 
-[[nodiscard]] u32 CalculateConvertedSizeBytes(const ImageInfo& info) noexcept;
+[[nodiscard]] u64 CalculateConvertedSizeBytes(const ImageInfo& info) noexcept;
 
 /// True if no 16-byte ASTC block in `data` decodes to alpha below 1.
 [[nodiscard]] bool AstcDataLooksOpaque(std::span<const u8> data) noexcept;
@@ -75,6 +75,9 @@ struct OverlapResult {
 
 [[nodiscard]] boost::container::small_vector<ImageCopy, 16> MakeReinterpretImageCopies(
     const ImageInfo& src, u32 up_scale = 1, u32 down_shift = 0);
+
+[[nodiscard]] std::optional<GPUVAddr> TicImageAddress(const ImageInfo& info,
+                                                      const TICEntry& config);
 
 [[nodiscard]] bool IsValidEntry(const Tegra::MemoryManager& gpu_memory, const TICEntry& config);
 
@@ -205,7 +208,7 @@ struct RenderTargetClip {
 void DeduceBlitImages(ImageInfo& dst_info, ImageInfo& src_info, const ImageBase* dst,
                       const ImageBase* src);
 
-[[nodiscard]] u32 MapSizeBytes(const ImageBase& image);
+[[nodiscard]] u64 MapSizeBytes(const ImageBase& image);
 
 /// Largest scaled image the device takes, in texels.
 struct ScaledExtentLimit {

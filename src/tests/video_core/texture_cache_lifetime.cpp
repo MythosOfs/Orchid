@@ -1389,6 +1389,8 @@ TEST_CASE("TextureCache: a join into a trimmed image keeps a GPU-written source 
         return;
     }
     CHECK(source_registered);
+    CHECK(std::ranges::count(Access::GetImage(f.cache, source).overlapping_images, joined) == 1);
+    CHECK(std::ranges::count(Access::GetImage(f.cache, joined).overlapping_images, source) == 1);
     CHECK(counter.copies == 0);
     CHECK(Access::HasFlag(f.cache, source, ImageFlagBits::GpuModified));
     CHECK(Access::ModificationTick(f.cache, source) == source_tick);
@@ -1866,6 +1868,39 @@ TEST_CASE("TextureCache: alias syncs keep every trimmed level current or older t
     }
 }
 
+TEST_CASE("TextureCache: an alias the host skips because guest memory holds its data counts as "
+          "synced",
+          "[video_core][texture_cache][trimmed_copies]") {
+    using Access = VideoCommon::TextureCacheTestAccess;
+    const bool unwritten_sparse = GENERATE(false, true);
+    CAPTURE(unwritten_sparse);
+    Fixture f;
+    f.CreateChannels();
+    f.cache.BindToChannel(1);
+    constexpr GPUVAddr gpu_addr = 0x400000;
+    f.memory.Map(gpu_addr, 0x100000, 0x10000, Tegra::PTEKind::PITCH, false);
+    auto target_info = MakeImageInfo();
+    target_info.size.height = 64;
+    target_info.layer_stride = VideoCommon::CalculateLayerStride(target_info);
+    auto source_info = MakeImageInfo();
+    source_info.size.height = 62;
+    source_info.layer_stride = VideoCommon::CalculateLayerStride(source_info);
+    source_info.astc_opaque = !unwritten_sparse;
+    const auto target = Access::FindOrInsert(f.cache, target_info, gpu_addr);
+    if (unwritten_sparse) {
+        f.runtime.created_image_flags = VideoCommon::ImageFlagBits::UnwrittenSparse;
+    }
+    const auto source = Access::FindOrInsert(f.cache, source_info, gpu_addr);
+    f.runtime.created_image_flags = {};
+    REQUIRE(std::ranges::any_of(Access::GetImage(f.cache, target).aliased_images,
+                                [&](const auto& alias) { return alias.id == source; }));
+    f.cache.MarkModification(source);
+    const size_t copies_before = f.runtime.copied_regions;
+    Access::Prepare(f.cache, target);
+    CHECK(f.runtime.copied_regions == copies_before);
+    CHECK(Access::ModificationTick(f.cache, target) == Access::ModificationTick(f.cache, source));
+}
+
 TEST_CASE("TextureCache: descriptors whose layer stride needs more than 32 bits are rejected",
           "[video_core][texture_cache][trimmed_copies]") {
     Fixture f;
@@ -1895,6 +1930,24 @@ TEST_CASE("TextureCache: descriptors whose layer stride needs more than 32 bits 
         REQUIRE(info.block.height == 0);
         CAPTURE(info.layer_stride);
         CHECK(VideoCommon::IsValidEntry(f.memory, tic) == (width == 30720 || levels == 1));
+    }
+    SECTION("a block-linear volume with blocks several GOBs wide, tall and deep") {
+        const u32 depth = GENERATE(112U, 56U);
+        CAPTURE(depth);
+        tic.format.Assign(Tegra::Texture::TextureFormat::R32G32B32A32);
+        tic.header_version.Assign(Tegra::Texture::TICHeaderVersion::BlockLinear);
+        tic.texture_type.Assign(Tegra::Texture::TextureType::Texture3D);
+        tic.width_minus_one.Assign(2047);
+        tic.height_minus_1.Assign(2047);
+        tic.depth_minus_1.Assign(depth - 1);
+        tic.block_width.Assign(1);
+        tic.block_height.Assign(2);
+        tic.block_depth.Assign(2);
+        const VideoCommon::ImageInfo info{tic};
+        REQUIRE(info.type == VideoCommon::ImageType::e3D);
+        REQUIRE(info.size.depth == depth);
+        CAPTURE(info.layer_stride);
+        CHECK(VideoCommon::IsValidEntry(f.memory, tic) == (depth == 56));
     }
     SECTION("a pitch-linear texture") {
         tic.header_version.Assign(Tegra::Texture::TICHeaderVersion::Pitch);

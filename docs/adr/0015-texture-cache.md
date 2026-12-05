@@ -286,7 +286,10 @@ content and closed the 32-bit layer stride:
   while the guest size, CPU tracking and registration stay u32 anyway. The
   rejected view is the null view. A BC6H array of 61440x61440, 2 layers,
   4 levels and 1-GOB blocks has a 0x12ad40000-byte layer (stored as
-  0x2ad40000) and is rejected; 30720x30720 or one level fits. Mario Kart
+  0x2ad40000) and is rejected; 30720x30720 or one level fits. A 2048x2048
+  RGBA32F volume with blocks 2 GOBs wide, 4 tall and 4 deep is rejected at
+  depth 112 (7 GiB, stored as 3 GiB) and accepted at depth 56, so each GOB
+  shift of the 64-bit sum is checked against a wrapped stride. Mario Kart
   World's 8192x8192x68 array has a layer below 4 GiB and is still accepted;
   its total size over all layers stays truncated as described below.
 
@@ -309,8 +312,16 @@ image keeps a cap set by a source that was deleted since, until its next write
 or sync changes its tick, so the lower tick bound is not checked in between.
 Red on ea89999c35 in the full and the partial upload sequences and in a random
 seed; also red with only the RefreshContents call removed. The model drives
-neither async decode nor async unswizzle, so the two landing calls are not
-covered by a unit test.
+neither async decode nor async unswizzle; two separate sections land a
+finished decode and an unswizzle batch through TickAsyncDecode and
+TickAsyncUnswizzle directly (the test runtime's AsyncBuffer is its staging
+map) after a sync copied the alias, and expect the next sync to copy it again.
+CopyImage reports success without copying when either image is an unwritten
+sparse image or only one side holds opaque ASTC: guest memory holds the data,
+so the target takes the source's tick instead of being capped below it (own
+test case). A join whose GPU-written source cannot be copied completely lists
+both images in each other's overlapping_images (checked in the trimmed join
+test).
 
 Still open from before issue 170: between untrimmed compressed aliases
 AddImageAlias still gives extents in blocks, so larger levels copy only a

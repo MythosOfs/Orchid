@@ -86,7 +86,9 @@ exchange, so the other hosts do not use it.
   AMD/RADV):
   - Drivers that run divergent barriers natively (NVIDIA Volta and newer,
     `HostTranslateInfo::native_divergent_barriers`) keep the shader as it is and log "keeps
-    barriers in divergent control flow" (`Info::keeps_divergent_barriers`).
+    barriers in divergent control flow" (`Info::keeps_divergent_barriers`). The Vulkan pipeline
+    cache decides this with `KeepsDivergentBarriersNatively(is_nvidia, architecture)`, a free
+    function so a CPU test pins the Volta threshold without a device.
   - All other hosts, in particular RADV/AMD and Intel, replace every divergent barrier with
     `Identity` and log a warning per shader hash with the count
     (`Info::removed_divergent_barriers`). A possible race or rendering error is preferred to a

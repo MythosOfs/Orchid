@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <clocale>
+
 #include <QCoreApplication>
 #include <QTimer>
 
@@ -24,6 +26,7 @@ TEST_CASE("Frontend input polling follows the emulation lifecycle", "[input_upda
     char name[] = "tests";
     char* argv[] = {name, nullptr};
     QCoreApplication app{argc, argv};
+    std::setlocale(LC_ALL, "C");
     EmulationRunning emulation_running;
     emulation_running.input_timer.start();
 

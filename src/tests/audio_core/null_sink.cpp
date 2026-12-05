@@ -5,6 +5,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <latch>
+#include <memory>
 #include <mutex>
 #include <stop_token>
 #include <thread>
@@ -176,7 +177,8 @@ void FillPastRing(SilentDeviceStream& stream) {
 TEST_CASE("Sink stream drops audio once its device stops calling back",
           "[audio_core][sink_stall]") {
     Core::System system;
-    SilentDeviceStream stream{system};
+    const auto owned_stream = std::make_unique<SilentDeviceStream>(system);
+    SilentDeviceStream& stream = *owned_stream;
     FillPastRing(stream);
 
     std::stop_source stop;
@@ -210,7 +212,8 @@ TEST_CASE("Sink stream drops audio once its device stops calling back",
 TEST_CASE("Sink stream keeps waiting while its device still calls back",
           "[audio_core][sink_stall]") {
     Core::System system;
-    SilentDeviceStream stream{system};
+    const auto owned_stream = std::make_unique<SilentDeviceStream>(system);
+    SilentDeviceStream& stream = *owned_stream;
     FillPastRing(stream);
 
     std::stop_source stop;

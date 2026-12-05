@@ -1,2 +1,2 @@
-# Generated expect test references: whitespace is part of the compared output.
-* -whitespace
+# Generated expect test references: whitespace is part of the compared output, also its line endings.
+* -whitespace -text

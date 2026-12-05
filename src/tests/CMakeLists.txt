@@ -112,6 +112,7 @@ target_compile_definitions(tests PRIVATE
 
 add_test(NAME tests COMMAND tests)
 add_test(NAME service_auto_stub COMMAND tests "[service]")
+add_test(NAME game_log COMMAND tests "[game_log]")
 add_test(NAME kernel_finish_termination COMMAND tests "[finish_termination]")
 set_tests_properties(kernel_finish_termination PROPERTIES TIMEOUT 15)
 add_test(NAME debugger_stop_reply COMMAND tests "[debugger_stop_reply]")

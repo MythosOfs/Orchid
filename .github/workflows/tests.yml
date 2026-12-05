@@ -96,7 +96,10 @@ jobs:
       - name: Run tests in their own process
         if: ${{ !cancelled() }}
         shell: bash
-        run: build/tests/bin/tests.exe "[service]" --reporter console --durations yes
+        run: |
+          for tag in service game_log; do
+            build/tests/bin/tests.exe "[$tag]" --reporter console --durations yes || exit 1
+          done
 
       - name: Run the key manager tests, each in its own process
         if: ${{ !cancelled() }}

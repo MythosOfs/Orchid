@@ -12,7 +12,7 @@
 #include "common/scope_exit.h"
 
 TEST_CASE("SetGameLog copies startup header, reopens the same game log, and recovers on error",
-          "[common][logging]") {
+          "[.][game_log]") {
     namespace fs = std::filesystem;
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
     const fs::path log_dir = fs::temp_directory_path() / ("orchid_game_log_test_" + std::to_string(stamp));

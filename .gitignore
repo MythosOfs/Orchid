@@ -59,6 +59,7 @@ Thumbs.db
 # Artifacts
 eden-windows-msvc
 artifacts
+.artifacts
 *.AppImage*
 /install*
 vulkansdk*.exe

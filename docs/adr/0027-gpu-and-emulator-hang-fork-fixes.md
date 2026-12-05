@@ -144,7 +144,8 @@ red (or hangs under `timeout`) on main through the same route.
   callback.
 - The compute descriptor half of `6d3a9600d4` stays open for `gpu_fence_behavior=Accurate` with
   indirect dispatches (see Decision).
-- The MKW async-off hang fix (Djihads80/Eglantine `1b4e0ca8ba`) is deferred, neither ported nor
-  skipped. With async GPU off, base and candidate both hit the 2 GiB VRAM reserve on the map
-  loading screen before any race, so its effect cannot be checked. The async-off race check
-  belongs to the follow-up item "MKW lädt ~6 GiB VRAM am Ladebildschirm".
+- The MKW async-off hang fix (Djihads80/Eglantine `1b4e0ca8ba`) is skipped. After the VRAM fix of
+  item 170, main with async GPU off reached the Mario Bros. Circuit race and drove about 60 s
+  without a deadlock (harness run 20261205-232639-7e46db30, `be37eb8035`).
+  `Nx2GpuCommandScope` already routes the nvhost_as_gpu map/unmap calls through
+  RunInOrder/MapInOrder, so the blocking call the fork removes does not deadlock on main.

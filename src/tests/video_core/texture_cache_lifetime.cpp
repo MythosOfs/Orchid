@@ -1981,7 +1981,7 @@ TEST_CASE("TextureCache: array descriptors keep their whole guest range past 4 G
     using Access = VideoCommon::TextureCacheTestAccess;
     constexpr u64 GpuPage = u64{1} << 20;
     constexpr u64 FourGiB = u64{1} << 32;
-    BasicFixture<36> f;
+    BasicFixture<40> f;
     f.CreateChannels();
     f.cache.BindToChannel(1);
     const auto bc6h_array = [](GPUVAddr address, u32 width, u32 depth, u32 levels, u32 base_layer) {
@@ -2053,6 +2053,18 @@ TEST_CASE("TextureCache: array descriptors keep their whole guest range past 4 G
             trimmed_blocks += u64{(8192U >> level) / 4} * ((8192U >> level) / 4);
         }
         CHECK(VideoCommon::MapSizeBytes(image) == trimmed_blocks * 16 * 68);
+    }
+    SECTION("an image that ends past the 40-bit GPU address space") {
+        constexpr GPUVAddr AddressSpaceEnd = u64{1} << 40;
+        constexpr u64 GuestBytes = 2 * u64{0xe1000000};
+        constexpr GPUVAddr last_page = AddressSpaceEnd - GpuPage;
+        constexpr GPUVAddr ends_at_limit = AddressSpaceEnd - GuestBytes;
+        f.memory.Map(last_page, 0x200000, GpuPage, Tegra::PTEKind::PITCH, false);
+        f.memory.Map(ends_at_limit, 0x300000, GpuPage, Tegra::PTEKind::PITCH, false);
+        CHECK_FALSE(VideoCommon::IsValidEntry(f.memory, bc6h_array(last_page, 61440, 2, 1, 0)));
+        CHECK(VideoCommon::IsValidEntry(f.memory, bc6h_array(ends_at_limit, 61440, 2, 1, 0)));
+        CHECK_FALSE(VideoCommon::IsValidEntry(f.memory,
+                                              bc6h_array(ends_at_limit + 0x10000, 61440, 2, 1, 0)));
     }
     SECTION("a base layer that starts the image below address zero") {
         CHECK_FALSE(VideoCommon::IsValidEntry(f.memory, bc6h_array(address, 8192, 1, 1, 1)));

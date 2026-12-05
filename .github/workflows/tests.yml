@@ -57,8 +57,8 @@ jobs:
           restore-keys: |
             cpm-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Cache compiler objects
-        uses: actions/cache@v4
+      - name: Restore compiler objects
+        uses: actions/cache/restore@v4
         with:
           path: .sccache
           key: tests-objects-windows-x86_64-${{ github.sha }}
@@ -119,3 +119,10 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         run: build/tests/bin/tests.exe "[gpu_split]" --reporter console --durations yes
+
+      - name: Save compiler objects, also after a failed build
+        if: ${{ always() }}
+        uses: actions/cache/save@v4
+        with:
+          path: .sccache
+          key: tests-objects-windows-x86_64-${{ github.sha }}

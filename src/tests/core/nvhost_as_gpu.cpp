@@ -504,18 +504,18 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
                 switch (rng() % 5) {
                 case 0: {
                     const bool big = rng() % 2 == 0;
-                    Access::AllocSpace params{};
-                    params.pages = rng() % 9;
-                    params.page_size = big ? big_size : 0x1000;
+                    Access::AllocSpace alloc{};
+                    alloc.pages = rng() % 9;
+                    alloc.page_size = big ? big_size : 0x1000;
                     const bool sparse = big && rng() % 2 == 0;
                     const bool fixed = rng() % 2 == 0;
-                    params.flags = (sparse ? Devices::MappingFlags::Sparse
+                    alloc.flags = (sparse ? Devices::MappingFlags::Sparse
                                            : Devices::MappingFlags::None) |
                                    (fixed ? Devices::MappingFlags::Fixed
                                           : Devices::MappingFlags::None);
                     const u64 span = used[big].size() + 2;
                     u64 page = begin_of(big) - 1 + rng() % span;
-                    if (params.pages == 0 && !reservations.empty()) {
+                    if (alloc.pages == 0 && !reservations.empty()) {
                         const auto& [offset, reservation] = *std::next(
                             reservations.begin(), static_cast<s64>(rng() % reservations.size()));
                         if (reservation.big == big) {
@@ -526,28 +526,28 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
                     if (kind == 0) {
                         page += u64{1} << 32;
                     }
-                    params.offset = (page << bits(big)) + (kind == 1 ? 0x800 : 0);
+                    alloc.offset = (page << bits(big)) + (kind == 1 ? 0x800 : 0);
                     log += fmt::format("alloc {} {} {:#x}+{}{}; ", big ? "big" : "small",
-                                       fixed ? "fixed" : "dynamic", params.offset, params.pages,
+                                       fixed ? "fixed" : "dynamic", alloc.offset, alloc.pages,
                                        sparse ? " sparse" : "");
-                    const NvResult result = ioctl(0xc0184102, params);
-                    log += fmt::format("-> {:#x}; ", params.offset);
+                    const NvResult result = ioctl(0xc0184102, alloc);
+                    log += fmt::format("-> {:#x}; ", alloc.offset);
                     INFO(log);
-                    if (params.pages == 0) {
+                    if (alloc.pages == 0) {
                         REQUIRE(result != NvResult::Success);
                     } else if (fixed) {
-                        const bool valid = kind != 1 && range_free(big, page, params.pages);
+                        const bool valid = kind != 1 && range_free(big, page, alloc.pages);
                         REQUIRE((result == NvResult::Success) == valid);
                     } else if (result != NvResult::Success) {
-                        REQUIRE_FALSE(has_hole(big, params.pages));
+                        REQUIRE_FALSE(has_hole(big, alloc.pages));
                     } else {
-                        page = params.offset >> bits(big);
-                        REQUIRE(page << bits(big) == params.offset);
-                        REQUIRE(range_free(big, page, params.pages));
+                        page = alloc.offset >> bits(big);
+                        REQUIRE(page << bits(big) == alloc.offset);
+                        REQUIRE(range_free(big, page, alloc.pages));
                     }
                     if (result == NvResult::Success) {
-                        mark(big, page, params.pages, true);
-                        reservations[params.offset] = {params.pages, big, {}};
+                        mark(big, page, alloc.pages, true);
+                        reservations[alloc.offset] = {alloc.pages, big, {}};
                     }
                     break;
                 }
@@ -574,23 +574,23 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
                     break;
                 }
                 case 2: {
-                    Access::Map params{};
-                    params.handle = handle->id;
-                    params.mapping_size = 0x1000 * (1 + rng() % 4) - (rng() % 2 ? 0x800 : 0);
-                    const u32 pages = static_cast<u32>(Common::AlignUp(params.mapping_size, 0x1000) >> 12);
-                    log += fmt::format("map {:#x}; ", params.mapping_size);
-                    const NvResult result = map(params);
-                    log += fmt::format("-> {:#x}; ", params.offset);
+                    Access::Map request{};
+                    request.handle = handle->id;
+                    request.mapping_size = 0x1000 * (1 + rng() % 4) - (rng() % 2 ? 0x800 : 0);
+                    const u32 pages = static_cast<u32>(Common::AlignUp(request.mapping_size, 0x1000) >> 12);
+                    log += fmt::format("map {:#x}; ", request.mapping_size);
+                    const NvResult result = map(request);
+                    log += fmt::format("-> {:#x}; ", request.offset);
                     INFO(log);
                     if (result != NvResult::Success) {
                         REQUIRE_FALSE(has_hole(false, pages));
                         break;
                     }
-                    const u64 page = static_cast<u64>(params.offset) >> 12;
+                    const u64 page = static_cast<u64>(request.offset) >> 12;
                     REQUIRE(range_free(false, page, pages));
                     mark(false, page, pages, true);
-                    dynamic_maps[static_cast<u64>(params.offset)] = pages;
-                    publish(static_cast<u64>(params.offset), pages, true);
+                    dynamic_maps[static_cast<u64>(request.offset)] = pages;
+                    publish(static_cast<u64>(request.offset), pages, true);
                     break;
                 }
                 case 3: {
@@ -613,26 +613,26 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
                     }
                     const u32 room = (std::min)(
                         4U, reservation.pages - static_cast<u32>((target - start) >> 12));
-                    Access::Map params{};
-                    params.handle = handle->id;
-                    params.flags = Devices::MappingFlags::Fixed;
-                    params.mapping_size = 0x1000 * (1 + rng() % room);
-                    params.offset = static_cast<s64>(target);
+                    Access::Map request{};
+                    request.handle = handle->id;
+                    request.flags = Devices::MappingFlags::Fixed;
+                    request.mapping_size = 0x1000 * (1 + rng() % room);
+                    request.offset = static_cast<s64>(target);
                     const bool beyond_device = rng() % 4 == 0;
-                    params.buffer_offset = beyond_device ? static_cast<s64>(device_limit) : 0;
-                    log += fmt::format("map fixed {:#x}+{:#x}{}; ", params.offset,
-                                       params.mapping_size, beyond_device ? " beyond device" : "");
+                    request.buffer_offset = beyond_device ? static_cast<s64>(device_limit) : 0;
+                    log += fmt::format("map fixed {:#x}+{:#x}{}; ", request.offset,
+                                       request.mapping_size, beyond_device ? " beyond device" : "");
                     INFO(log);
                     if (beyond_device) {
-                        REQUIRE(map(params) == NvResult::BadValue);
+                        REQUIRE(map(request) == NvResult::BadValue);
                         break;
                     }
-                    REQUIRE(map(params) == NvResult::Success);
+                    REQUIRE(map(request) == NvResult::Success);
                     if (const auto old = reservation.fixed_maps.find(target);
                         old != reservation.fixed_maps.end()) {
                         publish(target, old->second, false);
                     }
-                    const u32 pages = static_cast<u32>(params.mapping_size >> 12);
+                    const u32 pages = static_cast<u32>(request.mapping_size >> 12);
                     reservation.fixed_maps[target] = pages;
                     publish(target, pages, true);
                     break;
@@ -806,7 +806,7 @@ TEST_CASE("nvhost-as-gpu publishes only accepted mappings", "[nvhost_as_gpu]") {
         command.raw = 0xc0144114;
         CHECK(module.Ioctl1(fd, command, bytes, bytes) == NvResult::BadValue);
         CHECK(handle->pins == 1);
-        CHECK(memory->GpuToCpuAddress(address) == 0x20000);
+        CHECK(memory->GpuToCpuAddress(address) == 0x20000U);
         entry.handle = 0;
         CHECK(module.Ioctl1(fd, command, bytes, bytes) == NvResult::Success);
         CHECK_FALSE(memory->GpuToCpuAddress(address));

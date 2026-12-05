@@ -557,7 +557,7 @@ TEST_CASE("KeplerCompute: DLSS dispatch chain ticks on the native launch path",
         CHECK(*crossing.next_word == 0xabcd000000001234ULL);
         REQUIRE(entries[2].ssbo_count == 5);
         CHECK(entries[2].ssbos[0].declared_word == 0x2468);
-        CHECK(entries[2].ssbos[0].next_word == 0x2468);
+        CHECK(entries[2].ssbos[0].next_word == 0x2468U);
         CHECK(entries[2].ssbos[1].declared_word == 0x2468);
         CHECK(entries[2].ssbos[2].declared_word == 0);
         CHECK(entries[2].ssbos[2].cbuf_offset == 0x50);
@@ -2385,12 +2385,12 @@ TEST_CASE("BufferCache: DMACopy zero-fills hole pieces without touching unaligne
         CHECK(dst->bytes[dst_off - 1] == 0xEE);
         CHECK(dst->bytes[dst_off + page + 3] == 0x77);
         CHECK(dst->bytes[dst_off + page + 4] == 0x77);
-        const auto guest = guest_bytes(dst_dev, page + 8);
-        CHECK(std::all_of(guest.begin(), guest.begin() + page + 3,
+        const auto guest_copy = guest_bytes(dst_dev, page + 8);
+        CHECK(std::all_of(guest_copy.begin(), guest_copy.begin() + page + 3,
                           [](u8 v) { return v == 0; }));
-        CHECK(guest[page + 3] == 0x77);
-        CHECK(guest[page + 4] == 0x77);
-        CHECK(guest[page + 5] == 0x77);
+        CHECK(guest_copy[page + 3] == 0x77);
+        CHECK(guest_copy[page + 4] == 0x77);
+        CHECK(guest_copy[page + 5] == 0x77);
     }
     SECTION("unaligned hole tail next to an aliased copy") {
         address_space.Map(src_gpu, dst_dev, page, Tegra::PTEKind::PITCH, false);
@@ -2408,12 +2408,12 @@ TEST_CASE("BufferCache: DMACopy zero-fills hole pieces without touching unaligne
         CHECK(dst->bytes[dst_off + page + 3] == 0x5A);
         CHECK(dst->bytes[dst_off + page + 4] == 0x5A);
         CHECK(std::ranges::any_of(runtime.copied, [](const auto& op) { return op.first == 0; }));
-        const auto guest = guest_bytes(dst_dev, page + 8);
-        CHECK(std::all_of(guest.begin(), guest.begin() + page,
+        const auto guest_copy = guest_bytes(dst_dev, page + 8);
+        CHECK(std::all_of(guest_copy.begin(), guest_copy.begin() + page,
                           [](u8 v) { return v == 0x5A; }));
-        CHECK(std::all_of(guest.begin() + page, guest.begin() + page + 3,
+        CHECK(std::all_of(guest_copy.begin() + page, guest_copy.begin() + page + 3,
                           [](u8 v) { return v == 0; }));
-        CHECK(guest[page + 3] == 0x5A);
+        CHECK(guest_copy[page + 3] == 0x5A);
         REQUIRE(runtime.deferred_stages.size() == 1);
         CHECK(runtime.deferred_stages[0].last_use_tick == runtime.current_tick);
         CHECK_FALSE(runtime.IsFree(runtime.deferred_stages[0].last_use_tick));
@@ -2428,10 +2428,10 @@ TEST_CASE("BufferCache: DMACopy zero-fills hole pieces without touching unaligne
                           [](u8 v) { return v == 0; }));
         CHECK(dst->bytes[dst_off - 1] == 0xEE);
         CHECK(dst->bytes[dst_off + page + 3] == 0x77);
-        const auto guest = guest_bytes(dst_dev, page + 8);
-        CHECK(std::all_of(guest.begin(), guest.begin() + page + 3,
+        const auto guest_copy = guest_bytes(dst_dev, page + 8);
+        CHECK(std::all_of(guest_copy.begin(), guest_copy.begin() + page + 3,
                           [](u8 v) { return v == 0; }));
-        CHECK(guest[page + 3] == 0x77);
+        CHECK(guest_copy[page + 3] == 0x77);
     }
     SECTION("unflushed stage contents never reach the GPU copy") {
         runtime.noncoherent_uploads = true;

@@ -2949,9 +2949,9 @@ TEST_CASE("Home Menu launch ownership survives child and same-title relaunch", "
                 system.RegisterExitCallback({});
                 system.RegisterHomeMenuReturnCallback(nullptr);
                 std::shared_ptr<Applet> overlay;
-                std::shared_ptr<Applet> game;
+                std::shared_ptr<Applet> game_applet;
                 SCOPE_EXIT {
-                    for (const auto& applet : {overlay, game}) {
+                    for (const auto& applet : {overlay, game_applet}) {
                         if (applet) {
                             finish_guest_threads(*applet->process);
                         }
@@ -2968,9 +2968,9 @@ TEST_CASE("Home Menu launch ownership survives child and same-title relaunch", "
                 }
                 auto game_process = create(open(t.path / "Legacy/exefs/main"), legacy_id);
                 REQUIRE(game_process);
-                game = std::make_shared<Applet>(system, std::move(game_process), true);
-                game->applet_id = AppletId::Application;
-                lifecycle_window.TrackApplet(game, true);
+                game_applet = std::make_shared<Applet>(system, std::move(game_process), true);
+                game_applet->applet_id = AppletId::Application;
+                lifecycle_window.TrackApplet(game_applet, true);
                 system.StartFrontendSession(
                     {
                         .exit = [&exits] { ++exits; },
@@ -2979,15 +2979,15 @@ TEST_CASE("Home Menu launch ownership survives child and same-title relaunch", "
                                                 : nullptr,
                     },
                     [&] {
-                        REQUIRE(game->process->Run());
+                        REQUIRE(game_applet->process->Run());
                         if (exits_at_startup) {
-                            finish_guest_threads(*game->process);
+                            finish_guest_threads(*game_applet->process);
                         }
                         lifecycle_window.Update();
                     });
                 if (!exits_at_startup) {
                     CHECK(exits == 0);
-                    finish_guest_threads(*game->process);
+                    finish_guest_threads(*game_applet->process);
                     lifecycle_window.Update();
                 }
                 CHECK(exits == (with_overlay && !returns_to_home_menu ? 0 : 1));
@@ -4975,7 +4975,7 @@ TEST_CASE("Native index zero retains the selected control and volume", "[nup][r5
             CHECK(id == target);
             FileSys::NACP control;
             REQUIRE(loader.ReadControlData(control) == Loader::ResultStatus::Success);
-            CHECK(control.GetTitleId() == (id == TitleId ? 0x2222 : 0x1111));
+            CHECK(control.GetTitleId() == (id == TitleId ? 0x2222U : 0x1111U));
             FileSys::VirtualFile romfs;
             REQUIRE(loader.ReadRomFS(romfs) == Loader::ResultStatus::Success);
             const auto tree = PackedTree(FileSys::ExtractRomFS(romfs));
@@ -5584,7 +5584,7 @@ static void CheckLaunchContract(bool review_cases) {
             versioned(TitleId, installed);
             const auto preferred = patches.SelectUpdate(type, update);
             CHECK(preferred.file == installed);
-            CHECK(preferred.version == 65536);
+            CHECK(preferred.version == 65536U);
             settings[MatrixLegacy] = {"ExternalUpdate@65536"};
             CHECK_FALSE(patches.SelectUpdate(type, update).file);
             settings.clear();
@@ -5772,7 +5772,7 @@ static void CheckLaunchContract(bool review_cases) {
             std::string old_version, new_version;
             REQUIRE(before->ReadDisplayVersion(old_version) == Loader::ResultStatus::Success);
             auto rows = before->ReadEmbeddedPatches();
-            const auto row = std::ranges::find(rows, 131072, &FileSys::Patch::numeric_version);
+            const auto row = std::ranges::find(rows, 131072U, &FileSys::Patch::numeric_version);
             REQUIRE(row != rows.end());
             CHECK(row->explicitly_disabled);
             CHECK_FALSE(row->enabled);

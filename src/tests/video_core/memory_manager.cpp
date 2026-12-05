@@ -85,8 +85,8 @@ TEST_CASE("MemoryManager: in-range maps resolve to their device address",
     Fixture f;
     f.memory.Map(0x100000, 0x40000, 0x10000);
     f.memory.Map(0x300000, 0x80000, 0x2000, Tegra::PTEKind::INVALID, false);
-    CHECK(f.memory.GpuToCpuAddress(0x100000) == 0x40000);
-    CHECK(f.memory.GpuToCpuAddress(0x301000) == 0x81000);
+    CHECK(f.memory.GpuToCpuAddress(0x100000) == 0x40000U);
+    CHECK(f.memory.GpuToCpuAddress(0x301000) == 0x81000U);
     f.memory.Unmap(0x300000, 0x2000);
     CHECK_FALSE(f.memory.GpuToCpuAddress(0x300000).has_value());
 }
@@ -95,10 +95,10 @@ TEST_CASE("MemoryManager: maps reaching the address-space end are accepted",
           "[video_core][memory_manager]") {
     Fixture f;
     f.memory.Map(ADDRESS_SPACE - 0x2000, 0x80000, 0x2000, Tegra::PTEKind::INVALID, false);
-    CHECK(f.memory.GpuToCpuAddress(ADDRESS_SPACE - 0x2000) == 0x80000);
+    CHECK(f.memory.GpuToCpuAddress(ADDRESS_SPACE - 0x2000) == 0x80000U);
     f.memory.Unmap(ADDRESS_SPACE - 0x2000, 0x2000);
     CHECK(f.memory.Map(ADDRESS_SPACE - 0x10000, 0x40000, 0x10000));
-    CHECK(f.memory.GpuToCpuAddress(ADDRESS_SPACE - 0x10000) == 0x40000);
+    CHECK(f.memory.GpuToCpuAddress(ADDRESS_SPACE - 0x10000) == 0x40000U);
 }
 
 TEST_CASE("MemoryManager: out-of-range page table ops leave the table and listeners alone",
@@ -125,7 +125,7 @@ TEST_CASE("MemoryManager: out-of-range page table ops leave the table and listen
     CHECK(f.rasterizer.calls.empty());
     CHECK(f.memory.GetPageKind(ADDRESS_SPACE + 0x800) == Tegra::PTEKind::INVALID);
     CHECK(f.memory.GetPageKind(ADDRESS_SPACE + 0x4000) == Tegra::PTEKind::INVALID);
-    CHECK(f.memory.GpuToCpuAddress(0x100000) == 0x40000);
+    CHECK(f.memory.GpuToCpuAddress(0x100000) == 0x40000U);
     CHECK_FALSE(f.memory.GpuToCpuAddress(ADDRESS_SPACE + 0x100000).has_value());
 }
 
@@ -543,7 +543,7 @@ TEST_CASE("MemoryManager: device-span maps reject backing outside the device spa
     SECTION("a refused map keeps the existing mapping") {
         f.memory.Map(gpu_base, 0x40000, 0x2000, Tegra::PTEKind::PITCH, false);
         f.memory.Map(gpu_base, device_limit, 0x2000, Tegra::PTEKind::Z16, false);
-        CHECK(f.memory.GpuToCpuAddress(gpu_base) == 0x40000);
+        CHECK(f.memory.GpuToCpuAddress(gpu_base) == 0x40000U);
         CHECK(f.memory.GetPageKind(gpu_base) == Tegra::PTEKind::PITCH);
         std::scoped_lock lock(f.rasterizer.calls_mutex);
         REQUIRE(f.rasterizer.calls.size() == 1);

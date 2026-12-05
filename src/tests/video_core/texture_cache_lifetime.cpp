@@ -58,6 +58,7 @@ struct TestStagingMap {
 struct TestImage;
 
 struct ContentObserver {
+    virtual ~ContentObserver() = default;
     virtual void Uploaded(TestImage& image) = 0;
     virtual void Copied() = 0;
     virtual void Downloaded() {}

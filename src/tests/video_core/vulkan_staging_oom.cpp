@@ -23,6 +23,16 @@
 
 namespace {
 
+#ifdef _WIN32
+int setenv(const char* name, const char* value, int) {
+    return _putenv_s(name, value);
+}
+
+int unsetenv(const char* name) {
+    return _putenv_s(name, "");
+}
+#endif
+
 using namespace Vulkan;
 using namespace Common::Literals;
 

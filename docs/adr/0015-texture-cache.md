@@ -245,8 +245,8 @@ GpuModified; the tick is not below the lower of the newest version held and
 the oldest image with other content minus one; a repeated sync copies nothing.
 The model's images carry real layer strides: TrimmedLevelsInfo subtracts the
 trimmed levels from layer_stride and wraps at zero (a 4 GiB upload read), which
-only a hand-built ImageInfo reaches, since TIC images always set the stride and
-render targets have one level. With real strides, images of different level
+a hand-built ImageInfo with stride 0 reaches, and a TIC whose layer needs more
+than 32 bits (see review R4 below). With real strides, images of different level
 counts are bad overlaps (IsLayerStrideCompatible), not aliases, so each random
 seed uses one level count. Red on 1f6273f82a (R3 findings)
 and on 7f7d40fb99 (R1/R2 findings); each part of the fix reverted alone turns
@@ -255,6 +255,62 @@ AddImageAlias checks the trimmed case in one branch: different block extents
 refuse the alias, equal ones clear the compressed flags so copies use texels.
 The R1 form folded `!trimmed &&` into the block-size test and left six
 equivalent mutants.
+
+Review R4 of item 170 (2026-12-05) tied the cached copy to the target's
+content and closed the 32-bit layer stride:
+
+- copied_tick said "this source's content is in the target" and survived every
+  rewrite of the target. A CPU upload into the target (full or partial) after
+  a complete copy from A, with an older vetoed B capping the target's tick,
+  overwrote A's levels from guest memory, and the next sync skipped A because
+  copied_tick still matched. ImageBase::ForgetAliasCopies zeroes copied_tick of
+  every alias of an image; RefreshContents calls it before any upload path
+  (partial pages, sparse layers and tiles, chunked, trimmed and accelerated
+  uploads, and the queue of an async decode or unswizzle), and TickAsyncDecode
+  and TickAsyncUnswizzle call it again when the deferred data lands, since a
+  sync can copy in between. Zeroing instead of storing a target version: the
+  only reader is the `copied_tick < tick` test, and zero makes every source
+  newer than the target a copy candidate again, which a version compare would
+  also do, with one field fewer. Paths that rewrite the target and also bump its
+  tick (DMA image copies through PrepareImage, render target writes through
+  MarkModification) need nothing: a newer target skips older sources anyway.
+  DeleteImage erases the aliases of the removed image from every partner, so
+  a replacement in the same slot starts with fresh entries.
+- IsValidEntry rejects a block-linear TIC whose single layer needs more than
+  32 bits (LayerStrideFits: the level sizes summed in 64 bits exceed the u32
+  layer_stride the ImageInfo constructor computed). Such a layer wraps
+  layer_stride, and with it the trimmed upload's source offset per layer, the
+  trimmed staging size and the base layer offset of CreateImageView. Rejecting
+  is one check in front of every sampled image; carrying the stride in 64 bits
+  would touch ImageInfo, the trim helpers, MapSizeBytes and both upload paths,
+  while the guest size, CPU tracking and registration stay u32 anyway. The
+  rejected view is the null view. A BC6H array of 61440x61440, 2 layers,
+  4 levels and 1-GOB blocks has a 0x12ad40000-byte layer (stored as
+  0x2ad40000) and is rejected; 30720x30720 or one level fits. Mario Kart
+  World's 8192x8192x68 array has a layer below 4 GiB and is still accepted;
+  its total size over all layers stays truncated as described below.
+
+The alias model gained CPU writes and image replacement. A CPU write marks the
+image CpuModified (whole) or one written page (partial, for untrimmed tracked
+images); the next sync must upload exactly the levels the written range
+touches, stamped with a new upload version. Removal goes through UntrackImage,
+UnregisterImage and DeleteImage; an older, not GPU-modified alias must then
+be re-read from guest memory (DeleteImage marks it CpuModified). Model limits:
+a CPU write reaches only the one image, not every image over the same pages,
+so the model settles pending CPU writes before it creates or removes an image
+(a new image reads guest memory, which holds them already). An upload is guest
+content, not a GPU version: aliases do not copy it, so it does not raise the
+newest version others must hold, and a level whose version is at least as old
+as the newest counts as current. Two more tick facts of the production cap are
+accepted: a holder of the newest version whose format this image cannot copy
+and whose tick is exactly this image's tick minus one was capped by this image
+(both are behind each other, which one tick per image cannot express); and an
+image keeps a cap set by a source that was deleted since, until its next write
+or sync changes its tick, so the lower tick bound is not checked in between.
+Red on ea89999c35 in the full and the partial upload sequences and in a random
+seed; also red with only the RefreshContents call removed. The model drives
+neither async decode nor async unswizzle, so the two landing calls are not
+covered by a unit test.
 
 Still open from before issue 170: between untrimmed compressed aliases
 AddImageAlias still gives extents in blocks, so larger levels copy only a

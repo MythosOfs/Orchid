@@ -848,6 +848,22 @@ boost::container::small_vector<ImageCopy, 16> MakeReinterpretImageCopies(const I
     return copies;
 }
 
+[[nodiscard]] static bool LayerStrideFits(const ImageInfo& info) {
+    if (info.type == ImageType::Linear || info.type == ImageType::Buffer) {
+        return true;
+    }
+    const LevelInfo level_info = MakeLevelInfo(info);
+    u64 layer_bytes = 0;
+    for (s32 level = 0; level < info.resources.levels; ++level) {
+        const Extent3D tile_shift = TileShift(level_info, level);
+        const Extent3D tiles = LevelTiles(level_info, level);
+        layer_bytes +=
+            (u64{tiles.width} * tiles.height * tiles.depth)
+            << (GOB_SIZE_SHIFT + tile_shift.width + tile_shift.height + tile_shift.depth);
+    }
+    return layer_bytes <= info.layer_stride;
+}
+
 bool IsValidEntry(const Tegra::MemoryManager& gpu_memory, const TICEntry& config) {
     const GPUVAddr address = config.Address();
     if (address == 0 || config.HasNoFormat()) {
@@ -856,10 +872,13 @@ bool IsValidEntry(const Tegra::MemoryManager& gpu_memory, const TICEntry& config
     if (address >= (1ULL << 40)) {
         return false;
     }
+    const ImageInfo info{TextureViewHeader(config, gpu_memory.UsesNativeTiling())};
+    if (!LayerStrideFits(info)) {
+        return false;
+    }
     if (gpu_memory.GpuToCpuAddress(address).has_value()) {
         return true;
     }
-    const ImageInfo info{TextureViewHeader(config, gpu_memory.UsesNativeTiling())};
     const size_t guest_size_bytes = CalculateGuestSizeInBytes(info);
     return gpu_memory.GpuToCpuAddress(address, guest_size_bytes).has_value();
 }

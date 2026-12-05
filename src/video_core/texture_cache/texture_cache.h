@@ -2236,6 +2236,7 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
         runtime.TransitionImageLayout(image);
         return;
     }
+    image.ForgetAliasCopies();
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::TextureUpload};
 
     if (!image.partial_dirty_pages.empty() || !image.partial_remapped.empty()) {
@@ -2987,6 +2988,7 @@ void TextureCache<P>::TickAsyncDecode() {
         std::memcpy(staging.mapped_span.data(), async_decode->decoded_data.data(),
                     async_decode->decoded_data.size());
         image.UploadMemory(staging, async_decode->copies);
+        image.ForgetAliasCopies();
         image.flags &= ~ImageFlagBits::IsDecoding;
         has_uploads = true;
         i = async_decodes.erase(i);
@@ -3055,6 +3057,7 @@ void TextureCache<P>::TickAsyncUnswizzle() {
         if (z_count > 0) {
             const auto uploads = FullUploadSwizzles(task.info);
             runtime.AccelerateImageUpload(image, task.staging_buffer, uploads, z_start, z_count);
+            image.ForgetAliasCopies();
             task.last_submitted_offset += (static_cast<size_t>(z_count) * task.bytes_per_slice);
         }
     }

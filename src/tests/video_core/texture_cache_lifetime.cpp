@@ -66,6 +66,7 @@ struct ContentObserver {
 };
 
 ContentObserver* content_observer{};
+u64 upload_version{};
 
 struct TestImage : VideoCommon::ImageBase {
     explicit TestImage(const VideoCommon::NullImageParams& params) : ImageBase(params) {}
@@ -94,7 +95,9 @@ struct TestImage : VideoCommon::ImageBase {
     template <class Copies>
     void UploadMemory(TestStagingMap& map, const Copies& copies) {
         content.assign(map.mapped_span.begin(), map.mapped_span.end());
-        level_version.fill(0);
+        for (const VideoCommon::BufferImageCopy& copy : copies) {
+            level_version[copy.image_subresource.base_level + host_level_offset] = upload_version;
+        }
         uploaded_copies.assign(std::begin(copies), std::end(copies));
         if (content_observer) {
             content_observer->Uploaded(*this);
@@ -423,6 +426,22 @@ struct TextureCacheTestAccess {
     static bool MarkPartialRemap(Cache& cache, ImageId image_id, Tegra::MemoryManager& memory,
                                  GPUVAddr address, size_t size) {
         return cache.MarkPartialRemap(cache.slot_images[image_id], memory, address, size);
+    }
+
+    static void MarkPageWritten(Cache& cache, ImageId image_id, u32 page) {
+        ImageBase& image = cache.slot_images[image_id];
+        cache.device_memory.UpdatePagesCachedCount(
+            image.cpu_addr + (u64{page} << Core::DEVICE_PAGEBITS), Core::DEVICE_PAGESIZE, -1);
+        image.partial_dirty_pages.assign(1, page);
+        image.flags |= ImageFlagBits::CpuModified;
+    }
+
+    static void Remove(Cache& cache, ImageId image_id) {
+        if (True(cache.slot_images[image_id].flags & ImageFlagBits::Tracked)) {
+            cache.UntrackImage(cache.slot_images[image_id], image_id);
+        }
+        cache.UnregisterImage(image_id);
+        cache.DeleteImage(image_id);
     }
 
     static void Prepare(Cache& cache, ImageId image_id) {
@@ -1355,7 +1374,7 @@ TEST_CASE("TextureCache: a join into a trimmed image keeps a GPU-written source 
     CHECK(Access::ModificationTick(f.cache, joined) != source_tick);
 }
 
-struct AliasModel {
+struct AliasModel : ContentObserver {
     using Access = VideoCommon::TextureCacheTestAccess;
     using ImageId = VideoCommon::ImageId;
 
@@ -1365,16 +1384,32 @@ struct AliasModel {
         u32 host_format;
     };
 
+    struct PendingUpload {
+        u64 version;
+        std::array<bool, 4> levels;
+    };
+
     static constexpr std::array<u32, 3> heights{64, 62, 60};
     static constexpr u64 stride = 0x10000;
+    static constexpr u32 serial_bits = 16;
+
+    static u64 Version(u64 age, u64 serial) {
+        return age << serial_bits | serial;
+    }
+
+    static u64 Age(u64 version) {
+        return version >> serial_bits;
+    }
 
     AliasModel(Fixture& f_, u64 slot, std::vector<Spec> specs_)
-        : f{f_}, gpu_addr{0x400000 + slot * stride}, specs{std::move(specs_)} {
+        : f{f_}, gpu_addr{0x400000 + slot * stride}, specs{std::move(specs_)}, ids(specs.size()),
+          alive(specs.size()), pending(specs.size()), capped_before_removal(specs.size()) {
         f.memory.Map(gpu_addr, 0x100000 + slot * stride, stride, Tegra::PTEKind::PITCH, false);
     }
 
     bool Present(size_t image, s32 level) const {
-        return level >= static_cast<s32>(specs[image].level_offset) && level < specs[image].levels;
+        return alive[image] && level >= static_cast<s32>(specs[image].level_offset) &&
+               level < specs[image].levels;
     }
 
     TestImage& Image(size_t image) {
@@ -1386,7 +1421,19 @@ struct AliasModel {
     }
 
     void Create() {
-        const size_t image = ids.size();
+        Create(created++);
+    }
+
+    void SettleCpuWrites() {
+        for (size_t image = 0; image < created; ++image) {
+            if (pending[image]) {
+                Sync(image);
+            }
+        }
+    }
+
+    void Create(size_t image) {
+        SettleCpuWrites();
         auto info = MakeImageInfo();
         info.size.height = heights[image];
         info.resources.levels = specs[image].levels;
@@ -1397,10 +1444,15 @@ struct AliasModel {
         log +=
             fmt::format("create {} ({} levels, from level {}, host format {}); ", image,
                         specs[image].levels, specs[image].level_offset, specs[image].host_format);
-        ids.push_back(Access::FindOrInsert(f.cache, info, gpu_addr));
+        ids[image] = Access::FindOrInsert(f.cache, info, gpu_addr);
+        alive[image] = true;
+        capped_before_removal[image].reset();
         f.runtime.created_level_offset = 0;
         f.runtime.created_host_format = 0;
-        for (size_t other = 0; other < image; ++other) {
+        for (size_t other = 0; other < created; ++other) {
+            if (other == image || !alive[other]) {
+                continue;
+            }
             REQUIRE(ids[other] != ids[image]);
             const auto& aliases = Image(image).aliased_images;
             const bool linked =
@@ -1419,22 +1471,122 @@ struct AliasModel {
         Verify(image, {});
     }
 
+    void Remove(size_t image) {
+        SettleCpuWrites();
+        log += fmt::format("remove {}; ", image);
+        std::vector<bool> reread(specs.size());
+        for (size_t other = 0; other < created; ++other) {
+            reread[other] =
+                other != image && alive[other] && !pending[other] && Tick(other) < Tick(image) &&
+                !Access::HasFlag(f.cache, ids[other], VideoCommon::ImageFlagBits::GpuModified);
+        }
+        for (size_t other = 0; other < created; ++other) {
+            capped_before_removal[other] = Tick(other);
+        }
+        Access::Remove(f.cache, ids[image]);
+        alive[image] = false;
+        pending[image].reset();
+        for (size_t other = 0; other < created; ++other) {
+            if (!reread[other]) {
+                continue;
+            }
+            if (!Access::HasFlag(f.cache, ids[other], VideoCommon::ImageFlagBits::CpuModified)) {
+                Fail(fmt::format("image {} keeps content older than removed image {}", other,
+                                 image));
+            }
+            PendingUpload upload{Version(Tick(other), ++uploads), {}};
+            for (s32 level = 0; level < specs[other].levels; ++level) {
+                upload.levels[level] = Present(other, level);
+            }
+            pending[other] = upload;
+        }
+        for (s32 level = 0; level < 4; ++level) {
+            newest[level] = 0;
+            for (size_t other = 0; other < created; ++other) {
+                const u64 version = Present(other, level) ? Image(other).level_version[level] : 0;
+                if (version % (u64{1} << serial_bits) == 0 && Age(version) > Age(newest[level])) {
+                    newest[level] = version;
+                }
+            }
+        }
+    }
+
     void Write(size_t image) {
         Sync(image);
         f.cache.MarkModification(ids[image]);
         log += fmt::format("write {} at {}; ", image, Tick(image));
         for (s32 level = 0; level < specs[image].levels; ++level) {
             if (Present(image, level)) {
-                Image(image).level_version[level] = Tick(image);
-                newest[level] = Tick(image);
+                Image(image).level_version[level] = Version(Tick(image), 0);
+                newest[level] = Version(Tick(image), 0);
             }
         }
     }
 
+    void CpuWrite(size_t image, std::optional<u32> page) {
+        if (pending[image]) {
+            return;
+        }
+        PendingUpload upload{Version(Tick(image), ++uploads), {}};
+        if (page && specs[image].level_offset == 0 &&
+            Access::HasFlag(f.cache, ids[image], VideoCommon::ImageFlagBits::Tracked)) {
+            const auto offsets = VideoCommon::CalculateMipLevelOffsets(Image(image).info);
+            const auto sizes = VideoCommon::CalculateMipLevelSizes(Image(image).info);
+            const u64 begin = u64{*page} << Core::DEVICE_PAGEBITS;
+            for (s32 level = 0; level < specs[image].levels; ++level) {
+                upload.levels[level] = offsets[level] < begin + Core::DEVICE_PAGESIZE &&
+                                       begin < offsets[level] + sizes[level];
+            }
+            Access::MarkPageWritten(f.cache, ids[image], *page);
+            log += fmt::format("cpu write page {} of {}; ", *page, image);
+        } else {
+            Access::SetFlag(f.cache, ids[image], VideoCommon::ImageFlagBits::CpuModified);
+            log += fmt::format("cpu write {}; ", image);
+        }
+        if (std::ranges::none_of(upload.levels, std::identity{})) {
+            for (s32 level = 0; level < specs[image].levels; ++level) {
+                upload.levels[level] = Present(image, level);
+            }
+        }
+        pending[image] = upload;
+    }
+
+    void Uploaded(TestImage& image) override {
+        if (&image == syncing) {
+            uploaded = image.level_version;
+        }
+    }
+
+    void Copied() override {}
+
     void Sync(size_t image) {
         log += fmt::format("sync {}; ", image);
-        const auto before = Image(image).level_version;
+        auto before = Image(image).level_version;
+        uploaded.reset();
+        syncing = &Image(image);
+        upload_version = pending[image] ? pending[image]->version : 0;
+        content_observer = this;
         Access::Prepare(f.cache, ids[image]);
+        content_observer = nullptr;
+        upload_version = 0;
+        syncing = nullptr;
+        if (const auto upload = std::exchange(pending[image], std::nullopt)) {
+            if (!uploaded) {
+                Fail(fmt::format("image {} was not uploaded", image));
+                return;
+            }
+            for (s32 level = 0; level < specs[image].levels; ++level) {
+                if (!Present(image, level)) {
+                    continue;
+                }
+                const u64 expected = upload->levels[level] ? upload->version : before[level];
+                if ((*uploaded)[level] != expected) {
+                    Fail(fmt::format("the upload left level {} of image {} at {:#x}, not {:#x}",
+                                     level, image, (*uploaded)[level], expected));
+                }
+            }
+            before = *uploaded;
+        }
         Verify(image, before);
         const size_t regions = f.runtime.copied_regions;
         const auto synced = Image(image).level_version;
@@ -1454,24 +1606,26 @@ struct AliasModel {
             Fail(fmt::format("image {} took GPU content but is not marked GPU-modified", image));
         }
         for (s32 level = 0; level < specs[image].levels; ++level) {
-            if (!Present(image, level) || versions[level] == newest[level]) {
+            if (!Present(image, level) || Age(versions[level]) >= Age(newest[level])) {
                 continue;
             }
             bool newer_holder = false;
-            for (size_t other = 0; other < ids.size(); ++other) {
+            for (size_t other = 0; other < created; ++other) {
                 if (other == image || !Present(other, level) ||
-                    Image(other).level_version[level] != newest[level]) {
+                    Age(Image(other).level_version[level]) != Age(newest[level])) {
                     continue;
                 }
-                if (specs[other].host_format == specs[image].host_format) {
-                    Fail(fmt::format("level {} of image {} lacks version {} that image {} can "
+                const bool copyable = specs[other].host_format == specs[image].host_format;
+                if (copyable && !pending[other]) {
+                    Fail(fmt::format("level {} of image {} lacks version {:#x} that image {} can "
                                      "copy",
                                      level, image, newest[level], other));
                 }
-                newer_holder |= Tick(other) > Tick(image);
+                newer_holder |=
+                    Tick(other) > Tick(image) || (!copyable && Tick(other) + 1 == Tick(image));
             }
             if (!newer_holder) {
-                Fail(fmt::format("level {} of image {} at tick {} lacks version {} but no image "
+                Fail(fmt::format("level {} of image {} at tick {} lacks version {:#x} but no image "
                                  "holding it is newer",
                                  level, image, Tick(image), newest[level]));
             }
@@ -1482,15 +1636,16 @@ struct AliasModel {
             if (!Present(image, level)) {
                 continue;
             }
-            held = (std::max)(held, versions[level]);
-            for (size_t other = 0; other < ids.size(); ++other) {
+            held = (std::max)(held, Age(versions[level]));
+            for (size_t other = 0; other < created; ++other) {
                 if (other != image && Present(other, level) &&
-                    Image(other).level_version[level] != versions[level]) {
+                    Age(Image(other).level_version[level]) != Age(versions[level])) {
                     oldest_differing = (std::min)(oldest_differing, Tick(other));
                 }
             }
         }
-        if (Tick(image) < (std::min)(held, oldest_differing - 1)) {
+        if (capped_before_removal[image] != Tick(image) &&
+            Tick(image) < (std::min)(held, oldest_differing - 1)) {
             Fail(fmt::format("image {} at tick {} is older than both the version {} it holds "
                              "and every image {} with other content",
                              image, Tick(image), held, oldest_differing));
@@ -1505,6 +1660,13 @@ struct AliasModel {
     GPUVAddr gpu_addr;
     std::vector<Spec> specs;
     std::vector<ImageId> ids;
+    std::vector<bool> alive;
+    std::vector<std::optional<PendingUpload>> pending;
+    std::vector<std::optional<u64>> capped_before_removal;
+    size_t created{};
+    u64 uploads{};
+    TestImage* syncing{};
+    std::optional<std::array<u64, 4>> uploaded;
     std::array<u64, 4> newest{};
     std::string log;
     std::string failure;
@@ -1567,6 +1729,47 @@ TEST_CASE("TextureCache: alias syncs keep every trimmed level current or older t
         INFO(model.failure);
         CHECK(model.failure.empty());
     }
+    SECTION("a CPU upload overwrites a copied alias while an older one is vetoed") {
+        AliasModel model{f, 0, {{3, 0, 0}, {3, 0, 0}, {3, 0, 1}}};
+        model.Create();
+        model.Create();
+        model.Create();
+        model.Write(2);
+        model.Write(1);
+        model.Sync(0);
+        model.CpuWrite(0, std::nullopt);
+        model.Sync(0);
+        INFO(model.failure);
+        CHECK(model.failure.empty());
+    }
+    SECTION("a partial CPU upload overwrites one level of a copied alias") {
+        AliasModel model{f, 0, {{3, 0, 0}, {3, 0, 0}, {3, 0, 1}}};
+        model.Create();
+        model.Create();
+        model.Create();
+        model.Write(2);
+        model.Write(1);
+        model.Sync(0);
+        model.CpuWrite(0, 0);
+        model.Sync(0);
+        INFO(model.failure);
+        CHECK(model.failure.empty());
+    }
+    SECTION("an alias replaced after its copy") {
+        AliasModel model{f, 0, {{3, 0, 0}, {3, 0, 0}, {3, 0, 1}}};
+        model.Create();
+        model.Create();
+        model.Create();
+        model.Write(2);
+        model.Write(1);
+        model.Sync(0);
+        model.Remove(1);
+        model.Create(1);
+        model.Write(1);
+        model.Sync(0);
+        INFO(model.failure);
+        CHECK(model.failure.empty());
+    }
     SECTION("random sequences") {
         std::string failure;
         for (u32 seed = 1; seed <= 300 && failure.empty(); ++seed) {
@@ -1581,15 +1784,25 @@ TEST_CASE("TextureCache: alias syncs keep every trimmed level current or older t
             }
             AliasModel model{f, seed, specs};
             model.Create();
-            for (int step = 0; step < 12 && model.failure.empty(); ++step) {
-                const size_t created = model.ids.size();
-                const u32 op = pick(5);
-                if (op == 0 && created < specs.size()) {
+            for (int step = 0; step < 16 && model.failure.empty(); ++step) {
+                const u32 op = pick(8);
+                const size_t image = pick(static_cast<u32>(model.created));
+                if (op == 0 && model.created < specs.size()) {
                     model.Create();
+                } else if (!model.alive[image]) {
+                    model.Create(image);
                 } else if (op < 3) {
-                    model.Write(pick(static_cast<u32>(created)));
-                } else {
-                    model.Sync(pick(static_cast<u32>(created)));
+                    model.Write(image);
+                } else if (op < 5) {
+                    model.Sync(image);
+                } else if (op == 5) {
+                    model.CpuWrite(image, std::nullopt);
+                } else if (op == 6) {
+                    const u64 pages =
+                        Common::DivCeil(model.Image(image).guest_size_bytes, Core::DEVICE_PAGESIZE);
+                    model.CpuWrite(image, pick(static_cast<u32>(pages)));
+                } else if (std::ranges::count(model.alive, true) > 1) {
+                    model.Remove(image);
                 }
             }
             if (!model.failure.empty()) {
@@ -1598,6 +1811,52 @@ TEST_CASE("TextureCache: alias syncs keep every trimmed level current or older t
         }
         INFO(failure);
         CHECK(failure.empty());
+    }
+}
+
+TEST_CASE("TextureCache: descriptors whose layer stride needs more than 32 bits are rejected",
+          "[video_core][texture_cache][trimmed_copies]") {
+    Fixture f;
+    constexpr GPUVAddr address = 0x400000;
+    f.memory.Map(address, 0x100000, 0x10000, Tegra::PTEKind::PITCH, false);
+    Tegra::Texture::TICEntry tic{};
+    tic.format.Assign(Tegra::Texture::TextureFormat::BC6H_U16);
+    tic.r_type.Assign(Tegra::Texture::ComponentType::FLOAT);
+    tic.g_type.Assign(Tegra::Texture::ComponentType::FLOAT);
+    tic.b_type.Assign(Tegra::Texture::ComponentType::FLOAT);
+    tic.a_type.Assign(Tegra::Texture::ComponentType::FLOAT);
+    tic.address_low = static_cast<u32>(address);
+    tic.address_high.Assign(static_cast<u32>(address >> 32));
+    SECTION("a block-linear BC6H array") {
+        const u32 width = GENERATE(61440U, 30720U);
+        const u32 levels = GENERATE(4U, 1U);
+        CAPTURE(width, levels);
+        tic.header_version.Assign(Tegra::Texture::TICHeaderVersion::BlockLinear);
+        tic.texture_type.Assign(Tegra::Texture::TextureType::Texture2DArray);
+        tic.width_minus_one.Assign(width - 1);
+        tic.height_minus_1.Assign(width - 1);
+        tic.depth_minus_1.Assign(1);
+        tic.max_mip_level.Assign(levels - 1);
+        const VideoCommon::ImageInfo info{tic};
+        REQUIRE(info.format == VideoCore::Surface::PixelFormat::BC6H_UFLOAT);
+        REQUIRE(info.resources.layers == 2);
+        REQUIRE(info.block.height == 0);
+        CAPTURE(info.layer_stride);
+        CHECK(VideoCommon::IsValidEntry(f.memory, tic) == (width == 30720 || levels == 1));
+    }
+    SECTION("a pitch-linear texture") {
+        tic.header_version.Assign(Tegra::Texture::TICHeaderVersion::Pitch);
+        tic.texture_type.Assign(Tegra::Texture::TextureType::Texture2D);
+        tic.pitch_high.Assign(1);
+        tic.width_minus_one.Assign(7);
+        tic.height_minus_1.Assign(7);
+        CHECK(VideoCommon::IsValidEntry(f.memory, tic));
+    }
+    SECTION("a buffer texture") {
+        tic.header_version.Assign(Tegra::Texture::TICHeaderVersion::OneDBuffer);
+        tic.texture_type.Assign(Tegra::Texture::TextureType::Texture1DBuffer);
+        tic.buffer_low_width_minus_one.Assign(63);
+        CHECK(VideoCommon::IsValidEntry(f.memory, tic));
     }
 }
 

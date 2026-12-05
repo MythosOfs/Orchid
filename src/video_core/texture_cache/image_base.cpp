@@ -167,6 +167,12 @@ void ImageBase::CheckAliasState() {
     flags &= ~ImageFlagBits::Alias;
 }
 
+void ImageBase::ForgetAliasCopies() noexcept {
+    for (AliasedImage& alias : aliased_images) {
+        alias.copied_tick = 0;
+    }
+}
+
 bool AddImageAlias(ImageBase& lhs, ImageBase& rhs, ImageId lhs_id, ImageId rhs_id) {
     static constexpr auto OPTIONS = RelaxedOptions::Size | RelaxedOptions::Format;
     ASSERT(lhs.info.type == rhs.info.type);

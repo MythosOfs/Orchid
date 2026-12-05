@@ -102,6 +102,7 @@ struct ImageBase {
 
     void CheckBadOverlapState();
     void CheckAliasState();
+    void ForgetAliasCopies() noexcept;
 
     bool HasScaled() const {
         return has_scaled;

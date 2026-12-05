@@ -210,9 +210,9 @@ struct Fixture {
         node.data.break_node.skip = skip;
     }
 
-    void Repeat(IR::Block* header, IR::Block* merge) {
+    void Repeat(IR::Block* header, IR::Block* merge, IR::U1 cond = IR::U1{IR::Value{true}}) {
         auto& node{Push(NodeType::Repeat)};
-        node.data.repeat.cond = IR::U1{IR::Value{true}};
+        node.data.repeat.cond = cond;
         node.data.repeat.loop_header = header;
         node.data.repeat.merge = merge;
     }
@@ -547,11 +547,15 @@ private:
 bool BlocksReachTheirMerge(const IR::Program& program) {
     const IR::AbstractSyntaxList& list{program.syntax_list};
     for (size_t index = 0; index + 1 < list.size(); ++index) {
-        if (list[index].type != NodeType::Block || list[index + 1].type != NodeType::EndIf) {
+        const IR::AbstractSyntaxNode& next{list[index + 1]};
+        if (list[index].type != NodeType::Block ||
+            (next.type != NodeType::EndIf && next.type != NodeType::If)) {
             continue;
         }
+        const IR::Block* const merge{next.type == NodeType::If ? next.data.if_node.merge
+                                                               : next.data.end_if.merge};
         const auto& successors{list[index].data.block->ImmSuccessors()};
-        if (std::ranges::find(successors, list[index + 1].data.end_if.merge) == successors.end()) {
+        if (std::ranges::find(successors, merge) == successors.end()) {
             return false;
         }
     }
@@ -912,6 +916,162 @@ void BuildBarrierOnSharedValueAfterPartialReturn(Fixture& f) {
     f.Return();
 }
 
+void LoadStorage(IR::IREmitter& ir, const IR::U32& offset) {
+    static_cast<void>(ir.Inst<IR::U32>(IR::Opcode::LoadStorage32, ir.Imm32(0), offset));
+}
+
+void BuildForcedIfBetweenUniformConstructs(Fixture& f) {
+    IR::Block* const head{f.Place()};
+    IR::Block* const uniform_merge{f.New()};
+    IR::Block* const forced_merge{f.New()};
+    IR::Block* const loop_body{f.New()};
+    IR::Block* const skip{f.New()};
+    IR::Block* const if_merge{f.New()};
+    IR::Block* const continue_block{f.New()};
+    IR::Block* const loop_merge{f.New()};
+    IR::IREmitter ir{*head};
+    const IR::U32 lid{Lid(ir)};
+    f.If(head, ir.IEqual(ir.GetReg(IR::Reg::R5), ir.Imm32(0)), uniform_merge);
+    IR::IREmitter uniform{*f.Place()};
+    LoadStorage(uniform, uniform.IMul(lid, uniform.Imm32(4)));
+    f.EndIf(uniform_merge);
+    f.Place(uniform_merge);
+    IR::IREmitter before{*uniform_merge};
+    f.If(uniform_merge, before.ILessThan(lid, before.Imm32(4), false), forced_merge);
+    IR::IREmitter forced{*f.Place()};
+    forced.Barrier();
+    Store(forced, forced.IMul(lid, forced.Imm32(4)), forced.IAdd(lid, forced.Imm32(1)));
+    f.EndIf(forced_merge);
+    f.Place(forced_merge);
+    IR::IREmitter after{*forced_merge};
+    LoadStorage(after, after.IMul(lid, after.Imm32(4)));
+    after.SetReg(IR::Reg::R3, after.Imm32(0));
+    f.Loop(loop_body, continue_block, loop_merge);
+    f.Place(loop_body);
+    IR::IREmitter body{*loop_body};
+    const IR::U32 count{body.IAdd(body.GetReg(IR::Reg::R3), body.Imm32(1))};
+    body.SetReg(IR::Reg::R3, count);
+    f.If(loop_body, body.IEqual(body.GetReg(IR::Reg::R5), body.Imm32(0)), if_merge);
+    IR::Block* const breaking{f.Place()};
+    IR::IREmitter breaking_ir{*breaking};
+    f.Break(breaking, breaking_ir.IGreaterThanEqual(count, breaking_ir.Imm32(2), false), loop_merge,
+            skip);
+    f.Place(skip);
+    f.EndIf(if_merge);
+    f.Place(if_merge);
+    f.Place(continue_block);
+    f.Repeat(loop_body, loop_merge);
+    f.Place(loop_merge);
+    IR::IREmitter tail{*loop_merge};
+    LoadStorage(tail, tail.IMul(lid, tail.Imm32(4)));
+    Store(tail, tail.IAdd(tail.IMul(lid, tail.Imm32(4)), tail.Imm32(64)), tail.GetReg(IR::Reg::R3));
+    f.Return();
+}
+
+void BuildDivergentIfRightAfterEndIf(Fixture& f) {
+    IR::Block* const head{f.Place()};
+    IR::Block* const first_merge{f.New()};
+    IR::Block* const merge{f.New()};
+    IR::IREmitter ir{*head};
+    const IR::U32 lid{Lid(ir)};
+    f.If(head, ir.ILessThan(lid, ir.Imm32(6), false), first_merge);
+    IR::IREmitter first{*f.Place()};
+    Store(first, first.IMul(lid, first.Imm32(4)), lid);
+    f.EndIf(first_merge);
+    f.If(head, ir.ILessThan(lid, ir.Imm32(4), false), merge);
+    IR::IREmitter body{*f.Place()};
+    body.Barrier();
+    f.EndIf(merge);
+    f.Place(merge);
+    f.Return();
+}
+
+void BuildDivergentLoopRepeatingRightAfterBreak(Fixture& f) {
+    IR::Block* const head{f.Place()};
+    IR::Block* const loop_body{f.New()};
+    IR::Block* const skip{f.New()};
+    IR::Block* const loop_merge{f.New()};
+    IR::IREmitter ir{*head};
+    const IR::U32 lid{Lid(ir)};
+    ir.SetReg(IR::Reg::R3, ir.Imm32(0));
+    f.Loop(loop_body, loop_body, loop_merge);
+    f.Place(loop_body);
+    IR::IREmitter body{*loop_body};
+    const IR::U32 count{body.IAdd(body.GetReg(IR::Reg::R3), body.Imm32(1))};
+    body.SetReg(IR::Reg::R3, count);
+    body.Barrier();
+    f.Break(loop_body, body.IGreaterThanEqual(count, body.IAdd(lid, body.Imm32(1)), false),
+            loop_merge, skip);
+    f.Repeat(loop_body, loop_merge);
+    f.Place(loop_merge);
+    f.Return();
+}
+
+void BuildDivergentDoWhileBeforeForcedIf(Fixture& f) {
+    IR::Block* const head{f.Place()};
+    IR::Block* const loop_body{f.New()};
+    IR::Block* const continue_block{f.New()};
+    IR::Block* const loop_merge{f.New()};
+    IR::Block* const inner_merge{f.New()};
+    IR::Block* const forced_merge{f.New()};
+    IR::IREmitter ir{*head};
+    const IR::U32 lid{Lid(ir)};
+    ir.WriteShared(32, ir.IMul(lid, ir.Imm32(4)), ir.IAdd(lid, ir.Imm32(10)));
+    ir.SetReg(IR::Reg::R3, ir.Imm32(0));
+    f.Loop(loop_body, continue_block, loop_merge);
+    f.Place(loop_body);
+    IR::IREmitter body{*loop_body};
+    const IR::U32 count{body.GetReg(IR::Reg::R3)};
+    body.Barrier();
+    Store(body, body.IMul(body.IAdd(body.IMul(lid, body.Imm32(8)), count), body.Imm32(4)),
+          body.IAdd(lid, body.Imm32(100)));
+    body.SetReg(IR::Reg::R3, body.IAdd(count, body.Imm32(1)));
+    f.Place(continue_block);
+    IR::IREmitter next{*continue_block};
+    f.Repeat(loop_body, loop_merge,
+             next.ConditionRef(
+                 next.ILessThan(next.GetReg(IR::Reg::R3), next.IAdd(lid, next.Imm32(1)), false)));
+    f.Place(loop_merge);
+    IR::IREmitter after{*loop_merge};
+    Store(after, after.IAdd(after.IMul(lid, after.Imm32(4)), after.Imm32(1024)),
+          after.GetReg(IR::Reg::R3));
+    Store(after, after.IAdd(after.IMul(lid, after.Imm32(4)), after.Imm32(1536)),
+          IR::U32{after.LoadShared(32, false, after.IMul(lid, after.Imm32(4)))});
+    f.If(loop_merge, after.ILessThan(lid, after.Imm32(4), false), forced_merge);
+    IR::Block* const forced{f.Place()};
+    IR::IREmitter forced_ir{*forced};
+    forced_ir.SetReg(IR::Reg::R1, forced_ir.Imm32(7));
+    f.If(forced, forced_ir.IEqual(forced_ir.GetReg(IR::Reg::R1), forced_ir.Imm32(7)), inner_merge);
+    IR::IREmitter inner{*f.Place()};
+    inner.Barrier();
+    Store(inner, inner.IAdd(inner.IMul(lid, inner.Imm32(4)), inner.Imm32(2048)),
+          inner.IAdd(lid, inner.Imm32(1)));
+    f.EndIf(inner_merge);
+    f.Place(inner_merge);
+    f.EndIf(forced_merge);
+    f.Place(forced_merge);
+    IR::IREmitter tail{*forced_merge};
+    Store(tail, tail.IAdd(tail.IMul(lid, tail.Imm32(4)), tail.Imm32(2560)),
+          tail.GetReg(IR::Reg::R1));
+    f.Return();
+}
+
+Storage DoWhileStorage() {
+    Storage storage;
+    for (u32 lid = 0; lid < Invocations; ++lid) {
+        for (u32 count = 0; count <= lid; ++count) {
+            storage[(lid * 8 + count) * 4] = lid + 100;
+        }
+        storage[1024 + lid * 4] = lid + 1;
+        storage[1536 + lid * 4] = lid + 10;
+        if (lid < 4) {
+            storage[2048 + lid * 4] = lid + 1;
+        }
+        storage[2560 + lid * 4] = lid < 4 ? 7 : 0;
+    }
+    return storage;
+}
+
 constexpr u64 S2rTidX = 0xf0c8000002170000ULL;
 constexpr u64 IsetpLaneNotZero = 0x366a038000070007ULL;
 constexpr u64 ExitIfP0 = 0xe30000000000000fULL;
@@ -1236,6 +1396,48 @@ TEST_CASE("Uniform barrier pass rejects shapes it cannot keep in step",
     SECTION("subgroup ballot that would see the forced invocations") {
         check(BuildBallotUnderBarrier);
     }
+    SECTION("divergent condition that does not follow a block") {
+        check(BuildDivergentIfRightAfterEndIf);
+    }
+    SECTION("divergent loop that repeats right after its break") {
+        check(BuildDivergentLoopRepeatingRightAfterBreak);
+    }
+}
+
+TEST_CASE("Uniform barrier pass keeps uniform constructs around a forced one as they are",
+          "[video_core][shader][barrier]") {
+    Fixture f;
+    BuildForcedIfBetweenUniformConstructs(f);
+    REQUIRE(Shader::Optimization::DivergentBarriers(f.program).size() == 1);
+    REQUIRE(f.MakeUniform());
+    CHECK(Shader::Optimization::DivergentBarriers(f.program).empty());
+    const Outcome outcome{Simulate(f.program)};
+    CHECK(outcome.uniform);
+    CHECK(outcome.barriers == 1);
+    CHECK(outcome.faults == std::vector<std::string>{});
+    Storage expected;
+    for (u32 lid = 0; lid < Invocations; ++lid) {
+        if (lid < 4) {
+            expected[lid * 4] = lid + 1;
+        }
+        expected[64 + lid * 4] = 2;
+    }
+    CHECK(outcome.storage == expected);
+}
+
+TEST_CASE("Uniform barrier pass runs a divergent do-while in step and lets a later forced if "
+          "write registers for every invocation",
+          "[video_core][shader][barrier]") {
+    Fixture f;
+    BuildDivergentDoWhileBeforeForcedIf(f);
+    REQUIRE(Shader::Optimization::DivergentBarriers(f.program).size() == 2);
+    REQUIRE(f.MakeUniform());
+    CHECK(Shader::Optimization::DivergentBarriers(f.program).empty());
+    const Outcome outcome{Simulate(f.program)};
+    CHECK(outcome.uniform);
+    CHECK(outcome.barriers == 4 * Invocations + 1);
+    CHECK(outcome.faults == std::vector<std::string>{});
+    CHECK(outcome.storage == DoWhileStorage());
 }
 
 TEST_CASE("Uniform barrier pass forces conditions on shared loads after a partial return",

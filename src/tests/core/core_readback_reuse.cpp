@@ -6,6 +6,7 @@
 #include <thread>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
 
 #include "common/alignment.h"
 #include "common/page_table.h"
@@ -78,6 +79,8 @@ public:
 
 TEST_CASE("Core readback cache: a page read again after another page skips the GPU download",
           "[core][nx2][readback_cache][core_readback_reuse]") {
+    const int invalidations = GENERATE(range(0, 8));
+    const bool async_gpu = GENERATE(false, true);
     ScopedSystemTestContext context;
     const bool old_ampere = Tegra::g_nx2_ampere.load();
     const bool old_reactive = Settings::values.use_reactive_flushing.GetValue();
@@ -122,7 +125,7 @@ TEST_CASE("Core readback cache: a page read again after another page skips the G
     };
 
     HeadlessWindow window;
-    auto& gpu = system.EmplaceGPUForTest();
+    auto& gpu = system.EmplaceGPUForTest(async_gpu);
     auto renderer = std::make_unique<DownloadCountingRenderer>(window, gpu);
     auto& downloads = renderer->rasterizer.downloads;
     gpu.BindRenderer(std::move(renderer));
@@ -130,6 +133,9 @@ TEST_CASE("Core readback cache: a page read again after another page skips the G
     SCOPE_EXIT {
         gpu.NotifyShutdown();
     };
+    for (int i = 0; i < invalidations; ++i) {
+        gpu.InvalidateReadbackCache();
+    }
 
     device_memory.UpdatePagesCachedCount(base, 2 * YUZU_PAGESIZE, 1);
     REQUIRE(table.entries[page_a >> Core::Memory::YUZU_PAGEBITS].Type() ==
@@ -144,7 +150,9 @@ TEST_CASE("Core readback cache: a page read again after another page skips the G
         static_cast<void>(memory.Read32(Common::ProcessAddress{page_a}));
     });
     core_thread.join();
+    gpu.WaitForIdle();
 
+    INFO("readback generation " << gpu.ReadbackGeneration() << ", async GPU " << async_gpu);
     REQUIRE(after_both_pages == 2);
     CHECK(downloads.load() == 2);
 }

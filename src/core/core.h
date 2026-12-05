@@ -263,7 +263,7 @@ public:
     [[nodiscard]] Tegra::GPU& GPU();
 
 #if ORCHID_TEST_SEAMS
-    Tegra::GPU& EmplaceGPUForTest();
+    Tegra::GPU& EmplaceGPUForTest(bool is_async = false);
 #endif
 
     /// Gets an immutable reference to the GPU interface.

@@ -5,16 +5,24 @@
 #include <array>
 #include <barrier>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <future>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include "common/fs/path_util.h"
+#include "common/logging.h"
 #include "common/scope_exit.h"
 #include "core/core.h"
 #include "core/device_memory.h"
@@ -375,6 +383,54 @@ TEST_CASE("KeplerCompute: DLSS dispatch chain ticks on the native launch path",
         cache->EnableChannelState();
         constexpr u64 base = 0x80000000;
         CHECK(cache->Obtain(base + 0x1000, std::numeric_limits<u32>::max()));
+    }
+
+    SECTION("a storage buffer behind a disabled const buffer warns once, not on every bind") {
+        namespace fs = std::filesystem;
+        const auto previous_log_dir = Common::FS::GetEdenPath(Common::FS::EdenPath::LogDir);
+        SCOPE_EXIT {
+            Common::FS::SetEdenPath(Common::FS::EdenPath::LogDir, previous_log_dir);
+        };
+        static const auto log_dir = [] {
+            const auto logs = fs::temp_directory_path() / "orchid-buffer-cache-logs";
+            fs::create_directories(logs);
+            auto count = std::chrono::system_clock::now().time_since_epoch().count();
+            while (!fs::create_directory(logs / std::to_string(count))) {
+                ++count;
+            }
+            return logs / std::to_string(count);
+        }();
+        static const bool cleanup_registered = std::atexit([] {
+            std::error_code ignored;
+            fs::remove_all(log_dir, ignored);
+        }) == 0;
+        REQUIRE(cleanup_registered);
+        Common::FS::SetEdenPath(Common::FS::EdenPath::LogDir, log_dir);
+        Common::Log::Initialize();
+        const auto occurrences = [](std::string_view needle) {
+            Common::Log::Flush();
+            std::ifstream file{Common::Log::GetLogFilePath(), std::ios::binary};
+            const std::string text{std::istreambuf_iterator<char>{file}, {}};
+            size_t count = 0;
+            for (auto at = text.find(needle); at != std::string::npos;
+                 at = text.find(needle, at + needle.size())) {
+                ++count;
+            }
+            return count;
+        };
+        LOG_WARNING(HW_GPU, "buffer cache warning probe");
+        REQUIRE(occurrences("buffer cache warning probe") >= 1);
+
+        FixtureRuntime runtime;
+        auto cache = std::make_unique<NativeFixtureCache>(manager, runtime);
+        cache->SetKeplerCompute(&kepler);
+        cache->EnableChannelState();
+        kepler.launch_description.const_buffer_enable_mask.Assign(0);
+        const auto before = occurrences("Skipped binding SSBO: cbuf index");
+        for (int bind = 0; bind < 3; ++bind) {
+            cache->BindComputeStorageBuffer(0, 0, 0x50, true);
+        }
+        CHECK(occurrences("Skipped binding SSBO: cbuf index") - before <= 1);
     }
 
     SECTION("the DLSS trace records each bound SSBO with its resolved range and raw word") {

@@ -807,8 +807,8 @@ const Tegra::GPU& System::GPU() const {
 }
 
 #if ORCHID_TEST_SEAMS
-Tegra::GPU& System::EmplaceGPUForTest() {
-    return impl->gpu_core.emplace(*this, false, false);
+Tegra::GPU& System::EmplaceGPUForTest(bool is_async) {
+    return impl->gpu_core.emplace(*this, is_async, false);
 }
 #endif
 

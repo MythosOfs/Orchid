@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -18,6 +19,8 @@
 #include "common/common_funcs.h"
 #include "common/fs/path_util.h"
 #include "common/hex_util.h"
+#include "common/scope_exit.h"
+#include "common/settings.h"
 #include "core/core.h"
 #include "core/crypto/key_manager.h"
 #include "core/file_sys/content_archive.h"
@@ -27,9 +30,13 @@
 #include "core/file_sys/romfs.h"
 #include "core/file_sys/vfs/vfs_real.h"
 #include "core/file_sys/vfs/vfs_vector.h"
+#include "core/frontend/emu_window.h"
+#include "core/frontend/graphics_context.h"
 #include "core/hle/kernel/k_process.h"
+#include "core/hle/service/am/applet_manager.h"
 #include "core/loader/loader.h"
 #include "core/loader/nsp.h"
+#include "core/test_seam.h"
 #include "frontend_common/firmware_manager.h"
 #include "tests/core/system_test_context.h"
 
@@ -329,11 +336,14 @@ Service::Set::FirmwareVersionFormat PlatformVersion(u64 platform) {
 }
 
 void InstallSystemVersion(const std::filesystem::path& registered, u64 platform,
-                          VersionArchive kind) {
+                          VersionArchive kind, u8 major = 0) {
     if (kind == VersionArchive::None) {
         return;
     }
-    const auto version = PlatformVersion(platform);
+    auto version = PlatformVersion(platform);
+    if (major != 0) {
+        version.major = major;
+    }
     std::vector<u8> file(kind == VersionArchive::WrongSize ? 0x20 : sizeof(version));
     std::memcpy(file.data(), &version, file.size());
     const u64 title_id = platform | 0x809;
@@ -383,6 +393,16 @@ void InstallHomeMenu(const std::filesystem::path& registered, u64 platform, bool
                        MakeNca(platform | 0x1009, NcaHeader::ContentType::Program,
                                {{"main", {1}}, {"main.npdm", {2}}}));
 }
+
+class HeadlessWindow final : public Core::Frontend::EmuWindow {
+public:
+    std::unique_ptr<Core::Frontend::GraphicsContext> CreateSharedContext() const override {
+        return std::make_unique<Core::Frontend::GraphicsContext>();
+    }
+    bool IsShown() const override {
+        return true;
+    }
+};
 
 std::filesystem::path SystemRegistered() {
     const auto registered =
@@ -568,4 +588,42 @@ TEST_CASE("NCA opens a section only when it is used", "[core][file_sys][nca_head
     CHECK(nca.GetSubdirectories().size() == 2);
     CHECK(nca.GetFiles().empty());
     CHECK(nca.GetRomFS() == nullptr);
+}
+
+TEST_CASE("nvdbg:d is registered from installed firmware 10 on", "[core][nvdrv_firmware]") {
+    const auto [major, expected] = GENERATE(table<u8, bool>({{9, false}, {10, true}}));
+    ScopedSystemTestContext environment;
+    InstallSystemVersion(SystemRegistered(), Switch2, VersionArchive::Valid, major);
+    std::atomic<bool> nvdbg_registered{false};
+    Core::TestSeam::SetHandler([&nvdbg_registered](const std::string& point) {
+        if (point == "register:nvdbg:d") {
+            nvdbg_registered = true;
+        }
+    });
+    SCOPE_EXIT {
+        Core::TestSeam::SetHandler(nullptr);
+    };
+    const auto previous_renderer = Settings::values.renderer_backend.GetValue();
+    const auto previous_sink = Settings::values.sink_id.GetValue();
+    Settings::values.renderer_backend.SetValue(Settings::RendererBackend::Null);
+    Settings::values.sink_id.SetValue(Settings::AudioEngine::Null);
+    SCOPE_EXIT {
+        Settings::values.renderer_backend.SetValue(previous_renderer);
+        Settings::values.sink_id.SetValue(previous_sink);
+    };
+    ManualContentProvider manual;
+    Core::System system;
+    system.Initialize();
+    system.SetContentProvider(std::make_unique<ContentProviderUnion>());
+    LoadNand(system);
+    system.RegisterContentProvider(ContentProviderUnionSlot::FrontendManual, &manual);
+    HeadlessWindow window;
+    Service::AM::FrontendAppletParameters params{.applet_id = Service::AM::AppletId::Application};
+    REQUIRE(system.Load(window, std::string(ORCHID_NX_FIXTURE_DIR) + "/home_menu_native_extras.nx",
+                        params) == Core::SystemResultStatus::Success);
+    system.GetAppletManager().CreateAndInsertByFrontendAppletParameters(nullptr, params);
+    system.ShutdownMainProcess();
+
+    INFO("installed firmware major " << int(major));
+    CHECK(nvdbg_registered == expected);
 }

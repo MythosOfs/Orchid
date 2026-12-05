@@ -66,4 +66,7 @@ TEST_CASE("SetGameLog copies startup header, reopens the same game log, and reco
     CHECK(after_failure.find("second-run-marker") != std::string::npos);
     CHECK(after_failure.find("after-failed-switch-marker") != std::string::npos);
     CHECK(after_failure.find("Failed to open the file") == std::string::npos);
+
+    Common::Log::SetGameLog(0x0400000000000002ULL, "a b c d e f g h i j k l m n");
+    CHECK(Common::Log::GetLogFilePath() == log_dir / "orchid_ABCDEFGHIJKL_0400000000000002.txt");
 }

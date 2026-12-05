@@ -23,7 +23,8 @@ TEST_CASE("SetGameLog copies startup header, reopens the same game log, and reco
     };
 
     const auto read_log = [](const fs::path& path) {
-        Common::FS::IOFile file{path, Common::FS::FileAccessMode::Read, Common::FS::FileType::TextFile,
+        Common::FS::IOFile file{path, Common::FS::FileAccessMode::Read,
+                                Common::FS::FileType::TextFile,
                                 Common::FS::FileShareFlag::ShareReadWrite};
         return file.ReadString(file.GetSize());
     };

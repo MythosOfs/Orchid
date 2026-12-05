@@ -2066,6 +2066,22 @@ TEST_CASE("TextureCache: array descriptors keep their whole guest range past 4 G
         CHECK_FALSE(VideoCommon::IsValidEntry(f.memory,
                                               bc6h_array(ends_at_limit + 0x10000, 61440, 2, 1, 0)));
     }
+    SECTION("a volume joins the image cached at its second slice") {
+        auto slice_info = MakeImageInfo();
+        slice_info.size = {256, 256, 1};
+        auto volume_info = slice_info;
+        volume_info.type = VideoCommon::ImageType::e3D;
+        volume_info.size.depth = 4;
+        const auto slice_offsets = VideoCommon::CalculateSliceOffsets(volume_info);
+        REQUIRE(slice_offsets.size() == 4);
+        f.memory.Map(address, 0x100000, GpuPage, Tegra::PTEKind::PITCH, false);
+        Access::FindOrInsert(f.cache, slice_info, address + slice_offsets[1]);
+        REQUIRE(Access::PagedImages(f.cache, 0) == 1);
+        const auto& volume =
+            Access::GetImage(f.cache, Access::FindOrInsert(f.cache, volume_info, address));
+        CHECK(volume.info.type == VideoCommon::ImageType::e3D);
+        CHECK(Access::PagedImages(f.cache, 0) == 1);
+    }
     SECTION("a base layer that starts the image below address zero") {
         CHECK_FALSE(VideoCommon::IsValidEntry(f.memory, bc6h_array(address, 8192, 1, 1, 1)));
     }

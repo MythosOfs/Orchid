@@ -352,6 +352,70 @@ TEST_CASE("Loose add-on content resolves nested extracted program data", "[loose
     CHECK(Loader::FindLooseAOC(dir, 0x0100123400000000ULL).empty());
 }
 
+TEST_CASE("Loose add-on version names never abort the boot for any shape",
+          "[loose_directory][loose_addon_names]") {
+    struct Row {
+        std::string name;
+        bool valid;
+    };
+    const std::vector<Row> rows = {
+        {"0", true},
+        {"65536", true},
+        {"18446744073709551615", true},
+        {"18446744073709551616", false},
+        {"99999999999999999999999999", false},
+        {"", false},
+        {"-1", false},
+        {"+1", false},
+        {" 1", false},
+        {"1 ", false},
+        {"0x10", false},
+        {"1.2", false},
+        {"abc", false},
+        {"\xff\xfe", false},
+    };
+    for (const auto& row : rows) {
+        INFO("version folder name = '" << row.name << "'");
+        LooseTestDirectory t;
+        const auto game = t.root / "Game";
+        const auto exefs = game / "updates/196608/exefs";
+        LooseTestDirectory::ExeFS(exefs);
+        const auto addon = game / "dlc/0100ff500e34b001";
+        LooseTestDirectory::Put(addon / row.name / "romfs/data.bin", "payload");
+        LooseTestDirectory::Put(addon / row.name / "romfs/marker", row.name);
+        FileSys::RealVfsFilesystem vfs;
+        std::vector<std::pair<u64, FileSys::VirtualDir>> entries;
+        CHECK_NOTHROW(entries = Loader::FindLooseAOC(vfs.OpenDirectory(exefs.string()),
+                                                     0x0100FF500E34A000ULL));
+        if (row.valid) {
+            REQUIRE(entries.size() == 1);
+            const auto data = entries.front().second->GetFile("data.bin");
+            REQUIRE(data);
+            const auto bytes = data->ReadAllBytes();
+            CHECK(std::string(bytes.begin(), bytes.end()) == "payload");
+        } else {
+            CHECK(entries.empty());
+        }
+    }
+
+    LooseTestDirectory t;
+    const auto game = t.root / "Game";
+    const auto exefs = game / "updates/196608/exefs";
+    LooseTestDirectory::ExeFS(exefs);
+    const auto addon = game / "dlc/0100ff500e34b001";
+    LooseTestDirectory::Put(addon / "18446744073709551615/romfs/data.bin", "newest");
+    LooseTestDirectory::Put(addon / "1/romfs/data.bin", "oldest");
+    LooseTestDirectory::Put(addon / "99999999999999999999999999/romfs/data.bin", "invalid");
+    FileSys::RealVfsFilesystem vfs;
+    const auto entries = Loader::FindLooseAOC(vfs.OpenDirectory(exefs.string()),
+                                              0x0100FF500E34A000ULL);
+    REQUIRE(entries.size() == 1);
+    const auto data = entries.front().second->GetFile("data.bin");
+    REQUIRE(data);
+    const auto bytes = data->ReadAllBytes();
+    CHECK(std::string(bytes.begin(), bytes.end()) == "newest");
+}
+
 TEST_CASE("Loose sibling programs resolve by program index", "[loose_directory]") {
     LooseTestDirectory t;
     const auto programs = t.root / "Game/updates/196608/program";

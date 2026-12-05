@@ -151,10 +151,11 @@ struct TestRuntime {
         map.mapped_span = std::span<u8>{map.bytes}.first(size);
         return map;
     }
-    TestStagingMap UploadStagingBuffer(size_t size) {
+    TestStagingMap UploadStagingBuffer(size_t size, bool = false) {
         upload_steps.push_back("staging");
         return DownloadStagingBuffer(size);
     }
+    void FreeDeferredStagingBuffer(TestStagingMap&) {}
     void PrepareImageUpload(const TestImage& image) {
         upload_steps.push_back("prepare");
         if (image.gpu_addr == failing_upload) {
@@ -259,7 +260,7 @@ struct Policy {
     struct Framebuffer {
         Framebuffer(auto&&...) {}
     };
-    struct AsyncBuffer {};
+    using AsyncBuffer = TestStagingMap;
     struct BufferType {};
     static constexpr bool ENABLE_VALIDATION = false;
     static constexpr bool FRAMEBUFFER_BLITS = false;
@@ -454,6 +455,27 @@ struct TextureCacheTestAccess {
 
     static void AdvanceFrames(Cache& cache, u64 frames) {
         cache.frame_tick += frames;
+    }
+
+    static void LandAsyncDecode(Cache& cache, ImageId image_id, s32 levels) {
+        auto decode = std::make_unique<AsyncDecodeContext>();
+        decode->image_id = image_id;
+        decode->copies.resize(static_cast<size_t>(levels));
+        for (s32 level = 0; level < levels; ++level) {
+            decode->copies[level].image_subresource.base_level = level;
+        }
+        decode->complete = true;
+        cache.async_decodes.push_back(std::move(decode));
+        cache.TickAsyncDecode();
+    }
+
+    static void LandAsyncUnswizzle(Cache& cache, ImageId image_id) {
+        cache.unswizzle_queue.push_back(
+            {.image_id = image_id, .info = cache.slot_images[image_id].info});
+        cache.current_unswizzle_frame = 0;
+        cache.swizzle_chunk_size = cache.slot_images[image_id].guest_size_bytes;
+        cache.swizzle_slices_per_batch = 1;
+        cache.TickAsyncUnswizzle();
     }
 
     static auto& GetImage(Cache& cache, ImageId image_id) {
@@ -1769,6 +1791,36 @@ TEST_CASE("TextureCache: alias syncs keep every trimmed level current or older t
         model.Sync(0);
         INFO(model.failure);
         CHECK(model.failure.empty());
+    }
+    SECTION("a deferred decode lands over a copied alias") {
+        AliasModel model{f, 0, {{3, 0, 0}, {3, 0, 0}, {3, 0, 1}}};
+        model.Create();
+        model.Create();
+        model.Create();
+        model.Write(2);
+        model.Write(1);
+        model.Sync(0);
+        upload_version = ~u64{0};
+        AliasModel::Access::LandAsyncDecode(f.cache, model.ids[0], 3);
+        upload_version = 0;
+        REQUIRE(model.Image(0).level_version[0] == ~u64{0});
+        const size_t regions = f.runtime.copied_regions;
+        AliasModel::Access::Prepare(f.cache, model.ids[0]);
+        CHECK(f.runtime.copied_regions > regions);
+        CHECK(model.Image(0).level_version[0] == model.Image(1).level_version[0]);
+    }
+    SECTION("a deferred unswizzle lands over a copied alias") {
+        AliasModel model{f, 0, {{3, 0, 0}, {3, 0, 0}, {3, 0, 1}}};
+        model.Create();
+        model.Create();
+        model.Create();
+        model.Write(2);
+        model.Write(1);
+        model.Sync(0);
+        const size_t landed = f.runtime.copied_regions;
+        AliasModel::Access::LandAsyncUnswizzle(f.cache, model.ids[0]);
+        AliasModel::Access::Prepare(f.cache, model.ids[0]);
+        CHECK(f.runtime.copied_regions > landed);
     }
     SECTION("random sequences") {
         std::string failure;

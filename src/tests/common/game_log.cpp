@@ -22,6 +22,12 @@ TEST_CASE("SetGameLog copies startup header, reopens the same game log, and reco
         fs::remove_all(log_dir, ec);
     };
 
+    const auto read_log = [](const fs::path& path) {
+        Common::FS::IOFile file{path, Common::FS::FileAccessMode::Read, Common::FS::FileType::TextFile,
+                                Common::FS::FileShareFlag::ShareReadWrite};
+        return file.ReadString(file.GetSize());
+    };
+
     Common::FS::SetEdenPath(Common::FS::EdenPath::LogDir, log_dir);
     Common::Log::Initialize();
 
@@ -34,7 +40,7 @@ TEST_CASE("SetGameLog copies startup header, reopens the same game log, and reco
     LOG_INFO(Common, "first-run-marker");
     Common::Log::Flush();
 
-    const std::string first_run = Common::FS::ReadStringFromFile(game_log, Common::FS::FileType::TextFile);
+    const std::string first_run = read_log(game_log);
     CHECK(first_run.find("startup-header-marker") != std::string::npos);
     CHECK(first_run.find("first-run-marker") != std::string::npos);
 
@@ -43,7 +49,7 @@ TEST_CASE("SetGameLog copies startup header, reopens the same game log, and reco
     LOG_INFO(Common, "second-run-marker");
     Common::Log::Flush();
 
-    const std::string second_run = Common::FS::ReadStringFromFile(game_log, Common::FS::FileType::TextFile);
+    const std::string second_run = read_log(game_log);
     CHECK(second_run.find("startup-header-marker") != std::string::npos);
     CHECK(second_run.find("first-run-marker") == std::string::npos);
     CHECK(second_run.find("second-run-marker") != std::string::npos);
@@ -55,7 +61,7 @@ TEST_CASE("SetGameLog copies startup header, reopens the same game log, and reco
     LOG_INFO(Common, "after-failed-switch-marker");
     Common::Log::Flush();
 
-    const std::string after_failure = Common::FS::ReadStringFromFile(game_log, Common::FS::FileType::TextFile);
+    const std::string after_failure = read_log(game_log);
     CHECK(after_failure.find("second-run-marker") != std::string::npos);
     CHECK(after_failure.find("after-failed-switch-marker") != std::string::npos);
     CHECK(after_failure.find("Failed to open the file") == std::string::npos);

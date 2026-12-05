@@ -4184,7 +4184,7 @@ TEST_CASE("Packed edition programs follow the selection matrix", "[nup][edition-
         WriteMatrixDump(root, c);
         REQUIRE(FileSys::Nup::PackDump(root, archive) == FileSys::Nup::PackResult::Success);
         ++archives;
-        const auto file = vfs.OpenFile(archive.string(), FileSys::OpenMode::Read);
+        auto file = vfs.OpenFile(archive.string(), FileSys::OpenMode::Read);
         applet->launch_file = file;
         for (const bool allow_edition : {false, true}) {
             for (const bool allow_legacy : {false, true}) {
@@ -4324,6 +4324,8 @@ TEST_CASE("Packed edition programs follow the selection matrix", "[nup][edition-
             }
         }
         applet->launch_file.reset();
+        dispatched_launch.reset();
+        file.reset();
         fs::remove_all(root);
         fs::remove(archive);
     };
@@ -6439,7 +6441,7 @@ TEST_CASE("NUP refuses an update folder without a numeric title version and name
         INFO(name);
         REQUIRE(FileSys::Nup::PackDump(root, archive, options, {}, nullptr, &error) ==
                 FileSys::Nup::PackResult::InvalidSource);
-        REQUIRE(error.find((fs::path{"updates"} / name).string()) != std::string::npos);
+        REQUIRE(error.find((fs::path{"updates"} / name).generic_string()) != std::string::npos);
         REQUIRE(error.find("numeric title version") != std::string::npos);
         REQUIRE_FALSE(fs::exists(archive));
         REQUIRE(fs::exists(root / "updates" / name / "exefs/main"));

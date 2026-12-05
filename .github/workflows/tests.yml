@@ -18,7 +18,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - run: python3 tools/comments_test.py && python3 tools/comments.py check
+
+  lint:
+    name: Structural lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: python3 tools/lint_repo_test.py && python3 tools/lint_repo.py check
 
   tests:
     name: Unit tests (windows-x86_64)
